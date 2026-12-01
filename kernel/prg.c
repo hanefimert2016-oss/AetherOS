@@ -2,9 +2,7 @@
  *  FalconOS — `prg` package manager  (v5)
  * -----------------------------------------------------------------------------
  *  `prg` ("paket-yoneticisi" — "Falcon paket runner") is the unified package
- *  manager for FalconOS.  Its CLI deliberately mirrors Linux package managers
- *  (apt / pacman / dnf) so that future Linux-package compatibility shims can
- *  drop in seamlessly:
+ *  manager for FalconOS. Its native command interface supports:
  *
  *      prg list                 # all known packages
  *      prg search <term>        # substring filter on name + summary
@@ -36,11 +34,11 @@ static const prg_pkg_t CATALOG[] = {
     { "falcon-installer","1.0.0","8-step installer + 5 languages + USB image","core",   "falcon-shell",         28, true  },
     { "falcon-auth",    "1.0.0", "PBKDF2-HMAC-SHA256 100k + per-user salts",  "security","falcon-kernel",       16, true  },
     { "falcon-diskdb",  "1.0.0", "Persistent settings/users superblock",      "core",    "falcon-kernel",       12, true  },
-    { "linux-uapi",     "6.6.0", "Linux UAPI compatibility headers",          "compat",  "falcon-kernel",       14, true  },
-    { "ata-pio",        "1.2.0", "ATA PIO disk driver (libata-style)",        "drivers", "linux-uapi",          18, true  },
-    { "virtio-net",     "1.1.0", "Virtio 1.1 network driver (QEMU/KVM)",      "drivers", "linux-uapi",          24, true  },
-    { "usb-ohci-ehci",  "1.0.0", "USB OHCI/EHCI host controller driver",     "drivers", "linux-uapi",          32, true  },
-    { "hid-keymap",     "1.0.0", "PS/2 + HID scancode tables (TR/EN/DE/FR/ES)","drivers","linux-uapi",          11, true  },
+    { "falcon-drivers",     "1.0.0", "FalconOS native hardware API",              "drivers",  "falcon-kernel",       14, true  },
+    { "ata-pio",        "1.2.0", "Native ATA PIO disk driver",        "drivers", "falcon-drivers",          18, true  },
+    { "virtio-net",     "1.1.0", "Virtio 1.1 network driver (QEMU/KVM)",      "drivers", "falcon-drivers",          24, true  },
+    { "usb-ohci-ehci",  "1.0.0", "USB OHCI/EHCI host controller driver",     "drivers", "falcon-drivers",          32, true  },
+    { "hid-keymap",     "1.0.0", "PS/2 + HID scancode tables (TR/EN/DE/FR/ES)","drivers","falcon-drivers",          11, true  },
 
     /* Themes ----------------------------------------------------------- */
     { "theme-lumen",     "1.0.0","Lumen — bright off-white macOS-Big-Sur",     "themes",  "falcon-shell",        4, true  },
@@ -63,15 +61,15 @@ static const prg_pkg_t CATALOG[] = {
     { "app-network-cfg", "1.0.0","Network configuration GUI (virtio-net)",   "apps",    "virtio-net",         14, false },
     { "app-screensaver", "1.0.0","Aero starfield + clock screensaver",        "apps",    "falcon-aero",         7, false },
     { "app-dosbox-lite", "0.2.0","Tiny x86 real-mode interpreter (sandbox)",  "compat",  "falcon-apps",        86, false },
-    { "app-google-chrome","1.0.0","Chrome compatibility launcher bridge",      "compat",  "linux-uapi",         64, false },
-    { "app-heroic-launcher","1.0.0","Heroic Games Launcher compatibility shim", "compat",  "linux-uapi",         52, false },
+    { "app-google-chrome","1.0.0","Chrome compatibility launcher bridge",      "compat",  "falcon-drivers",         64, false },
+    { "app-heroic-launcher","1.0.0","Heroic Games Launcher compatibility shim", "compat",  "falcon-drivers",         52, false },
     { "lib-png",         "1.6.39","PNG decoder, derived from libpng",         "libraries","falcon-kernel",     54, false },
     { "lib-zlib",        "1.3.0","zlib compression — drop-in libz.so",        "libraries","falcon-kernel",     48, false },
     { "lib-jpeg",        "9.5.0","libjpeg-turbo SIMD decoder (planned)",      "libraries","falcon-kernel",     86, false },
     { "lib-freetype",    "2.13.0","FreeType anti-aliased font rasteriser",    "libraries","falcon-shell",     142, false },
     { "vim-tiny",        "9.0.0","Vim text editor, embedded subset",          "apps",    "falcon-apps",       128, false },
     { "nano-tiny",       "7.2",  "GNU nano subset for shfs",                  "apps",    "falcon-shell-sh",    36, false },
-    { "busybox-static",  "1.36.1","Statically linked busybox (planned ELF)",  "compat",  "linux-uapi",        780, false },
+    { "busybox-static",  "1.36.1","Statically linked busybox (planned ELF)",  "compat",  "falcon-drivers",        780, false },
     { "coreutils-min",   "9.4",  "Minimal coreutils (ls/cat/cp/mv/rm) shim",  "compat",  "falcon-shell-sh",    42, false },
     { "lang-pack-extra", "1.0.0","Italian + Portuguese + Polish (planned)",   "i18n",    "falcon-shell",        8, false },
     { "icon-pack-classic","1.0.0","Classic Lumen icon set (rounded)",         "themes",  "falcon-shell",        4, false },
@@ -138,8 +136,8 @@ static const prg_pkg_t CATALOG[] = {
     { "lib-cairo",       "1.18.0","Cairo 2D vector graphics (planned)",       "libraries","falcon-shell",      138, false },
 
     /* compat shims */
-    { "wine-tiny",       "9.0",  "Wine subset for win32 console apps (plan)", "compat",  "linux-uapi",        420, false },
-    { "qemu-user",       "8.2.0","qemu-user-static pieces (planned)",         "compat",  "linux-uapi",        260, false },
+    { "wine-tiny",       "9.0",  "Wine subset for win32 console apps (plan)", "compat",  "falcon-drivers",        420, false },
+    { "qemu-user",       "8.2.0","qemu-user-static pieces (planned)",         "compat",  "falcon-drivers",        260, false },
 
     /* ---- FalconOS 1.1 new additions ----------------------------------------- */
     /* browsers and internet */

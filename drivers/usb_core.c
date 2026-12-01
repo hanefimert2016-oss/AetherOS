@@ -12,7 +12,7 @@
  *
  *  License: FalconOS License
  * ============================================================================= */
-#include "uapi.h"
+#include "falcon.h"
 
 /* ---- USB controller types ------------------------------------------------ */
 #define USB_CTRL_OHCI   1

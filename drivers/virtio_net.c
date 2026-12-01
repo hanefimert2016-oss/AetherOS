@@ -12,7 +12,7 @@
  *
  *  License: FalconOS License
  * ============================================================================= */
-#include "uapi.h"
+#include "falcon.h"
 extern bool native_net_init(void);
 extern const u8 *rtl8139_mac(void);
 extern bool native_net_parse_ipv4(const char *,u8 out[4]);

@@ -3,8 +3,8 @@ on:
   push:
     branches: [v2-beta]
     paths:
-      - linux/rtl8139.c
-      - linux/pci_extended.c
+      - drivers/rtl8139.c
+      - drivers/pci_extended.c
       - kernel/net_native.c
       - kernel/main.c
       - tools/qemu_net_e2e.py

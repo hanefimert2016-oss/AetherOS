@@ -93,7 +93,7 @@ static const char *EXPLORER_TREE[] = {
     "    diskdb.c",
     "    rtc.c",
     "    locale.c",
-    "  linux/",
+    "  drivers/",
     "    ata_pio.c",
     "    hid_keymap.c",
     "  Makefile",

@@ -7,7 +7,7 @@
  *
  *  Boot sequence:
  *      1. parse Multiboot2 (framebuffer + memory map)
- *      2. install GDT/PIC/IDT/PIT, init mouse + Linux compat shim
+ *      2. install GDT/PIC/IDT/PIT, init mouse + native driver startup
  *      3. enable interrupts (sti)
  *      4. play boot splash (~700 ms, light/dark-aware fade)
  *      5. if !SET.installed → run installer wizard
@@ -458,7 +458,7 @@ void long_start(u64 magic, u64 info_ptr)
     mouse_init();
     /* Probe ATA controller BEFORE settings_init so its diskdb_load() can
      * see attached disks and try to restore SET from LBA0 superblock.     */
-    linux_compat_init();
+    falcon_drivers_init();
     pci_extended_probe();   /* NVMe/xHCI/VGA detection only, no DMA writes */
 #ifdef FALCON_QEMU_PCI_TEST
     outb(0xE9,pci_extended_count(1)>0&&pci_extended_mmio(1)?'V':'v');

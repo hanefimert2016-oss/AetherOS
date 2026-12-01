@@ -625,7 +625,7 @@ bool codedium_project_save(const char *source, u32 size);
 i32 codedium_project_load(char *dest, u32 capacity);
 void market_uninstall(i32 index);
 
-/* ---- ATA PIO (linux/ata_pio.c) ------------------------------------------- */
+/* ---- ATA PIO (drivers/ata_pio.c) ------------------------------------------- */
 void ata_init(void);
 bool ata_read_lba28 (i32 dev, u32 lba, u8 *buf512, u32 sectors);
 bool ata_write_lba28(i32 dev, u32 lba, const u8 *buf512, u32 sectors);
@@ -653,16 +653,16 @@ bool               prg_install(i32 i);
 bool               prg_remove(i32 i);
 i32                prg_installed_count(void);
 
-/* ---- Linux compatibility (drivers + UAPI shims) -------------------------- */
-void   linux_compat_init(void);
-const char *linux_compat_summary(void);
+/* ---- FalconOS native driver initialization -------------------------- */
+void   falcon_drivers_init(void);
+const char *falcon_drivers_summary(void);
 i32    ata_probe_count(void);          /* 0..2 ATA devices detected      */
 const char *ata_model(i32 idx);
 u64    ata_sectors(i32 idx);
 void   ata_stats(u32 *reads, u32 *writes, u32 *retries, u32 *failed);
 void   hid_keymap_dump(char *buf, u32 max);
 
-/* ---- USB host controller driver (linux/usb_core.c) ---------------------- */
+/* ---- USB host controller driver (drivers/usb_core.c) ---------------------- */
 void   usb_init(void);
 bool   usb_present(void);
 i32    usb_device_count(void);
@@ -670,7 +670,7 @@ bool   usb_keyboard_connected(void);
 bool   usb_storage_connected(void);
 const char *usb_summary(void);
 
-/* ---- virtio-net network driver (linux/virtio_net.c) ---------------------- */
+/* ---- virtio-net network driver (drivers/virtio_net.c) ---------------------- */
 bool   net_init(void);
 bool   net_present(void);
 bool   net_connected(void);

@@ -1,19 +1,7 @@
-/* =============================================================================
- *  FalconOS — ATA PIO (Linux libata-style) driver
- * -----------------------------------------------------------------------------
- *  Probe + IDENTIFY DEVICE + LBA28 PIO read for the primary IDE controller
- *  (IO base 0x1F0, control 0x3F6).  The driver layout mirrors how Linux's
- *  `drivers/ata/libata-core.c` partitions things:
- *
- *      ata_dev_init     – per-port reset + DRDY check
- *      ata_dev_identify – send IDENTIFY DEVICE, read 256 words
- *      ata_dev_read     – LBA28 PIO read of N sectors
- *
- *  This is a clean-room implementation against the AT-Attachment spec; no
- *  Linux source code was copied.  The naming is preserved so a real libata
- *  port-in can drop in alongside.
- * ============================================================================= */
-#include "uapi.h"
+/* FalconOS ATA PIO storage: AT-Attachment IDENTIFY and LBA28 I/O.
+ * Existing FalconOS implementation retained; see drivers/README.md.
+ */
+#include "falcon_hw.h"
 
 #define ATA_PRI_IO   0x1F0
 #define ATA_PRI_CTL  0x3F6
@@ -43,8 +31,8 @@ static void ata_io_wait(void)
 static bool ata_wait_not_busy(u32 spin)
 {
     while (spin--) {
-        u8 s = inb(ATA_PRI_IO + ATA_REG_STATUS);
-        if (!(s & ATA_SR_BSY)) return true;
+        u8 s = inb(ATA_PRI_IO + FALCON_ATA_REG_STATUS);
+        if (!(s & FALCON_ATA_SR_BSY)) return true;
     }
     return false;
 }
@@ -52,9 +40,9 @@ static bool ata_wait_not_busy(u32 spin)
 static bool ata_wait_drq(u32 spin)
 {
     while (spin--) {
-        u8 s = inb(ATA_PRI_IO + ATA_REG_STATUS);
-        if (s & ATA_SR_ERR)  return false;
-        if (s & ATA_SR_DRQ)  return true;
+        u8 s = inb(ATA_PRI_IO + FALCON_ATA_REG_STATUS);
+        if (s & FALCON_ATA_SR_ERR)  return false;
+        if (s & FALCON_ATA_SR_DRQ)  return true;
     }
     return false;
 }
@@ -64,32 +52,32 @@ static bool ata_wait_drq(u32 spin)
 static bool ata_dev_identify(ata_dev_t *dev)
 {
     /* Select master/slave  (LBA28: bit 6 = LBA, bit 4 = drive)              */
-    outb(ATA_PRI_IO + ATA_REG_HDDEVSEL, dev->slave ? 0xB0 : 0xA0);
+    outb(ATA_PRI_IO + FALCON_ATA_REG_HDDEVSEL, dev->slave ? 0xB0 : 0xA0);
     ata_io_wait();
 
     /* Zero out non-essential regs */
-    outb(ATA_PRI_IO + ATA_REG_SECCOUNT, 0);
-    outb(ATA_PRI_IO + ATA_REG_LBA0,     0);
-    outb(ATA_PRI_IO + ATA_REG_LBA1,     0);
-    outb(ATA_PRI_IO + ATA_REG_LBA2,     0);
+    outb(ATA_PRI_IO + FALCON_ATA_REG_SECCOUNT, 0);
+    outb(ATA_PRI_IO + FALCON_ATA_REG_LBA0,     0);
+    outb(ATA_PRI_IO + FALCON_ATA_REG_LBA1,     0);
+    outb(ATA_PRI_IO + FALCON_ATA_REG_LBA2,     0);
 
     /* IDENTIFY */
-    outb(ATA_PRI_IO + ATA_REG_COMMAND, ATA_CMD_IDENTIFY);
+    outb(ATA_PRI_IO + FALCON_ATA_REG_COMMAND, FALCON_ATA_CMD_IDENTIFY);
     ata_io_wait();
 
-    u8 s = inb(ATA_PRI_IO + ATA_REG_STATUS);
+    u8 s = inb(ATA_PRI_IO + FALCON_ATA_REG_STATUS);
     if (s == 0)            return false;        /* no device on bus      */
     if (!ata_wait_not_busy(100000)) return false;
 
     /* If LBA1 / LBA2 are non-zero this is a non-ATA device (ATAPI/SATA). */
-    if (inb(ATA_PRI_IO + ATA_REG_LBA1) != 0 ||
-        inb(ATA_PRI_IO + ATA_REG_LBA2) != 0) return false;
+    if (inb(ATA_PRI_IO + FALCON_ATA_REG_LBA1) != 0 ||
+        inb(ATA_PRI_IO + FALCON_ATA_REG_LBA2) != 0) return false;
 
     if (!ata_wait_drq(100000)) return false;
 
     /* Read 256 16-bit words of identify data ----------------------------- */
     u16 id[256];
-    for (i32 i = 0; i < 256; i++) id[i] = inw(ATA_PRI_IO + ATA_REG_DATA);
+    for (i32 i = 0; i < 256; i++) id[i] = inw(ATA_PRI_IO + FALCON_ATA_REG_DATA);
 
     /* model — words 27..46, byte-swapped pairs                            */
     for (i32 i = 0; i < 20; i++) {
@@ -121,33 +109,33 @@ static bool ata_dev_pio28(i32 idx, u32 lba, u8 *buf, u32 sectors, bool is_write)
 
     /* drive select (bit 6 = LBA, bit 4 = slave) + top 4 LBA bits           */
     u8 sel = (DEV[idx].slave ? 0xF0 : 0xE0) | ((lba >> 24) & 0x0F);
-    outb(ATA_PRI_IO + ATA_REG_HDDEVSEL, sel);
+    outb(ATA_PRI_IO + FALCON_ATA_REG_HDDEVSEL, sel);
     ata_io_wait();
 
-    outb(ATA_PRI_IO + ATA_REG_FEATURES, 0);
-    outb(ATA_PRI_IO + ATA_REG_SECCOUNT, (u8)sectors);
-    outb(ATA_PRI_IO + ATA_REG_LBA0,     (u8)(lba       & 0xFF));
-    outb(ATA_PRI_IO + ATA_REG_LBA1,     (u8)((lba >> 8) & 0xFF));
-    outb(ATA_PRI_IO + ATA_REG_LBA2,     (u8)((lba >>16) & 0xFF));
-    outb(ATA_PRI_IO + ATA_REG_COMMAND,
-         is_write ? ATA_CMD_WRITE_PIO : ATA_CMD_READ_PIO);
+    outb(ATA_PRI_IO + FALCON_ATA_REG_FEATURES, 0);
+    outb(ATA_PRI_IO + FALCON_ATA_REG_SECCOUNT, (u8)sectors);
+    outb(ATA_PRI_IO + FALCON_ATA_REG_LBA0,     (u8)(lba       & 0xFF));
+    outb(ATA_PRI_IO + FALCON_ATA_REG_LBA1,     (u8)((lba >> 8) & 0xFF));
+    outb(ATA_PRI_IO + FALCON_ATA_REG_LBA2,     (u8)((lba >>16) & 0xFF));
+    outb(ATA_PRI_IO + FALCON_ATA_REG_COMMAND,
+         is_write ? FALCON_ATA_CMD_WRITE_PIO : FALCON_ATA_CMD_READ_PIO);
 
     for (u32 s = 0; s < sectors; s++) {
         if (!ata_wait_not_busy(200000)) return false;
         if (!ata_wait_drq(200000))      return false;
         if (is_write) {
-            outsw(ATA_PRI_IO + ATA_REG_DATA, buf + s * 512, 256);
+            outsw(ATA_PRI_IO + FALCON_ATA_REG_DATA, buf + s * 512, 256);
             ata_io_wait();
         } else {
-            insw (ATA_PRI_IO + ATA_REG_DATA, buf + s * 512, 256);
+            insw (ATA_PRI_IO + FALCON_ATA_REG_DATA, buf + s * 512, 256);
         }
     }
     if (is_write) {
         /* flush write cache; many emulators (incl. QEMU) require this */
-        outb(ATA_PRI_IO + ATA_REG_COMMAND, ATA_CMD_CACHE_FLUSH);
+        outb(ATA_PRI_IO + FALCON_ATA_REG_COMMAND, FALCON_ATA_CMD_CACHE_FLUSH);
         if (!ata_wait_not_busy(400000)) return false;
-        u8 completion = inb(ATA_PRI_IO + ATA_REG_STATUS);
-        if (completion & (ATA_SR_ERR | 0x20u)) return false; /* ERR|DF */
+        u8 completion = inb(ATA_PRI_IO + FALCON_ATA_REG_STATUS);
+        if (completion & (FALCON_ATA_SR_ERR | 0x20u)) return false; /* ERR|DF */
 
     }
     return true;
@@ -174,25 +162,25 @@ void ata_init(void)
     dev0->slave = false;
 
     /* Try to identify master device */
-    outb(ATA_PRI_IO + ATA_REG_HDDEVSEL, 0xA0);
+    outb(ATA_PRI_IO + FALCON_ATA_REG_HDDEVSEL, 0xA0);
     ata_io_wait();
-    outb(ATA_PRI_IO + ATA_REG_SECCOUNT, 0);
-    outb(ATA_PRI_IO + ATA_REG_LBA0, 0);
-    outb(ATA_PRI_IO + ATA_REG_LBA1, 0);
-    outb(ATA_PRI_IO + ATA_REG_LBA2, 0);
-    outb(ATA_PRI_IO + ATA_REG_COMMAND, ATA_CMD_IDENTIFY);
+    outb(ATA_PRI_IO + FALCON_ATA_REG_SECCOUNT, 0);
+    outb(ATA_PRI_IO + FALCON_ATA_REG_LBA0, 0);
+    outb(ATA_PRI_IO + FALCON_ATA_REG_LBA1, 0);
+    outb(ATA_PRI_IO + FALCON_ATA_REG_LBA2, 0);
+    outb(ATA_PRI_IO + FALCON_ATA_REG_COMMAND, FALCON_ATA_CMD_IDENTIFY);
     ata_io_wait();
 
-    u8 s = inb(ATA_PRI_IO + ATA_REG_STATUS);
-    if (s & ATA_SR_BSY) {
+    u8 s = inb(ATA_PRI_IO + FALCON_ATA_REG_STATUS);
+    if (s & FALCON_ATA_SR_BSY) {
         return;
     }
-    if (!(s & ATA_SR_DRDY)) {
+    if (!(s & FALCON_ATA_SR_DRDY)) {
         return;
     }
 
     u16 id[256];
-    insw(ATA_PRI_IO + ATA_REG_DATA, id, 256);
+    insw(ATA_PRI_IO + FALCON_ATA_REG_DATA, id, 256);
 
     if (id[0] != 0 && id[0] != 0xFFFF) {
         for (i32 i = 0; i < 20; i++) {
@@ -214,13 +202,13 @@ void ata_init(void)
 
     DEV[1].present = false;
     DEV[1].slave = true;
-    outb(ATA_PRI_IO + ATA_REG_HDDEVSEL, 0xB0);
+    outb(ATA_PRI_IO + FALCON_ATA_REG_HDDEVSEL, 0xB0);
     ata_io_wait();
-    outb(ATA_PRI_IO + ATA_REG_COMMAND, ATA_CMD_IDENTIFY);
+    outb(ATA_PRI_IO + FALCON_ATA_REG_COMMAND, FALCON_ATA_CMD_IDENTIFY);
     ata_io_wait();
-    s = inb(ATA_PRI_IO + ATA_REG_STATUS);
-    if (!(s & ATA_SR_BSY) && (s & ATA_SR_DRDY)) {
-        insw(ATA_PRI_IO + ATA_REG_DATA, id, 256);
+    s = inb(ATA_PRI_IO + FALCON_ATA_REG_STATUS);
+    if (!(s & FALCON_ATA_SR_BSY) && (s & FALCON_ATA_SR_DRDY)) {
+        insw(ATA_PRI_IO + FALCON_ATA_REG_DATA, id, 256);
         if (id[0] != 0 && id[0] != 0xFFFF) {
             for (i32 i = 0; i < 20; i++) {
                 DEV[1].model[i*2] = (char)(id[27 + i] >> 8);

@@ -16,10 +16,10 @@ on:
       - kernel/falco_miniweb.c
       - kernel/falco_miniweb.h
       - tests/falco_miniweb_test.c
-      - linux/rtl8139.c
+      - drivers/rtl8139.c
       - kernel/falco_html_text.c
       - kernel/falco_html_text.h
-      - linux/pci_extended.c
+      - drivers/pci_extended.c
       - tests/falco_html_test.c
       - kernel/version.h
       - tools/falcon_os_update_bridge.py

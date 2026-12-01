@@ -712,7 +712,7 @@ static void render_about(i32 wx, i32 wy, i32 ww, i32 wh, u32 frame)
     /* Native subsystems strip */
     char buf[80];
     k_strcpy(buf, T("Storage: ", "Depolama: "));
-    k_strcat(buf, linux_compat_summary());
+    k_strcat(buf, falcon_drivers_summary());
     gfx_text_centered(cx, wy + 256, buf, PAL_TEXT_DIM);
 
     char hidsum[80];
@@ -3246,7 +3246,7 @@ static void render_settings(i32 wx, i32 wy, i32 ww, i32 wh, u32 frame)
     }
 
     /* Drivers status — one-line health summary built from runtime
-     * counters in kbd.c / linux/ata_pio.c.  The label gets a green dot
+     * counters in kbd.c / drivers/ata_pio.c.  The label gets a green dot
      * when nothing has gone wrong, an amber/red one when a driver
      * reports retries or hard failures.                              */
     {

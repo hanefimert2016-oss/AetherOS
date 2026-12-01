@@ -188,7 +188,7 @@ no external runtime, no libc, and no host OS dependency.
 - **Native driver labels** — the About panel and on-screen status
   strips no longer use "Linux"-prefixed names. Drivers are documented
   as native FalconOS subsystems (`ATA / 2 disks`, `Keymap: 13 keys`).
-  Source attribution for driver code lives in `linux/README.md` only.
+  Source attribution for driver code lives in `drivers/README.md` only.
 - **Doubled PBKDF2 (50 k → 100 k rounds)** + persistent fail counter
   + `failed_attempts / last_login_uptime / last_fail_uptime` survive
   reboots so the throttle window is not bypassable by power-cycling.
@@ -268,7 +268,7 @@ no external runtime, no libc, and no host OS dependency.
   LBA0–3 of the primary IDE disk on every change, with a custom
   `'FALC'`-magic superblock and a Fletcher-16 checksum. Cold reboots
   restore the user list and skip the installer. See `kernel/diskdb.c`
-  + `linux/ata_pio.c` (LBA28 PIO read/write).
+  + `drivers/ata_pio.c` (LBA28 PIO read/write).
 - **Multi-step installer wizard** — language (Türkçe / English), theme
   (Lumen / Nox), accent colour (5 presets), **keyboard layout
   (TR-Q / TR-F / US-QWERTY)**, then a repeating *user create* loop
@@ -298,29 +298,16 @@ no external runtime, no libc, and no host OS dependency.
   animations toggle, viewport (letterbox) resolution, password change,
   lock-now action.
 - **`prg` package manager + Store app** — unified package manager
-  with a Linux-style CLI shape (`prg list / search / info / install /
+  with a native CLI (`prg list / search / info / install /
   remove / installed`). Built-in catalog of 16 packages (6 OS
   built-ins, 10 user-installable extras across themes, apps, libs,
-  Linux-compat). The Store app browses, installs and uninstalls
+  native drivers). The Store app browses, installs and uninstalls
   packages live.
-- **Linux integration (real, not mocked)** — three concrete pieces of
-  Linux code are wired into the kernel:
-  1. **Linux UAPI shim** (`linux/uapi.h`) — clean-room
-     reimplementation of the small subset of `<linux/types.h>`,
-     `<linux/ata.h>` and `<linux/hid.h>` that the kernel uses.
-     Future Linux drivers can drop in unmodified.
-  2. **`libata`-style ATA PIO driver** (`linux/ata_pio.c`) —
-     port-style probe + `IDENTIFY DEVICE` + LBA28 PIO read/write
-     against the primary IDE controller, modelled after Linux's
-     `drivers/ata/libata-core.c`. Detected drives + model strings are
-     surfaced in Settings ▸ About.
-  3. **PS/2 ↔ Linux HID keymap** (`linux/hid_keymap.c`) — Linux
-     `KEY_*` codes mapped from PS/2 scancode set 1, modelled after
-     `drivers/input/keyboard/atkbd.c`.
-
-  All three are clean-room (specifications + public headers, no Linux
-  source code copied) and ship under the same MIT licence as the rest
-  of FalconOS.
+- **Native FalconOS drivers** — the `drivers/` directory is compiled
+  directly against FalconOS's kernel API. It contains ATA PIO, PCI,
+  USB controller discovery, Ethernet and native keyboard diagnostics.
+  The hardware register header and driver startup are FalconOS-owned.
+  No foreign kernel-module or UAPI compatibility layer is provided.
 
 ## Boot flow
 
@@ -336,7 +323,7 @@ boot/multiboot2.asm  (32-bit)
     ▼
 kernel/main.c long_start (64-bit)
     ├─ parse Multiboot2 framebuffer + memory map
-    ├─ install IDT / PIC / PIT / mouse / Linux-compat / Settings
+    ├─ install IDT / PIC / PIT / mouse / native drivers / Settings
     ├─ boot splash (~700 ms, palette-aware fade)
     │
     ├─ first boot? ─ yes ─▶  installer wizard
@@ -500,8 +487,7 @@ banner instead of triple-faulting.
 ## prg package manager
 
 `prg` is a unified package manager that ships with FalconOS. Its CLI
-deliberately mirrors `apt` / `pacman` so future Linux-package
-compatibility layers drop in seamlessly. Inside the Developer Kernel
+provides a native package command interface. Inside the Developer Kernel
 REPL:
 
 ```
@@ -540,25 +526,10 @@ buttons and a "yüklü" badge.
 |15 | Store      | prg package browser — search, install, uninstall            |
 |16 | About      | Version, native subsystem summary, ATA probe results        |
 
-## Driver source attribution
+## Native driver architecture
 
-FalconOS drivers ship as native subsystems with their own names
-(`ATA / 2 disks`, `Keymap: 13 keys`). The `linux/` directory in the
-repo is **source attribution only** — it documents which Linux public
-specifications and clean-room patterns the FalconOS drivers were
-modelled after, so the licence story stays correct:
-
-```
-linux/
-  README.md             ── what was modelled and from where, with credits
-  uapi.h                ── clean-room subset of <linux/types.h> et al.
-  ata_pio.c             ── libata-style PIO driver pattern (no copy)
-  hid_keymap.c          ── PS/2 set-1 → keycode table
-```
-
-None of these files copy Linux source code. They are MIT-licensed
-like the rest of FalconOS, and the runtime never advertises itself
-as "Linux"-anything to the user.
+See `drivers/README.md` for the hardware layer, its provenance policy,
+and the distinction between functional drivers and test-only diagnostics.
 
 ## Architecture (≈ 5 900 LOC)
 
@@ -600,13 +571,14 @@ kernel/
                      pins, dock
   launchpad.c        Full-screen 4 × 4 app grid (F2) with P-pin
   apps.c             apps + window chrome + per-app input (Settings,
-                     Store, About now palette- and Linux-aware)
+                     Store, About now palette- and driver-aware)
   dev.c              Developer Kernel — CPU / MEM / MMAP / LOG / REPL
   repl.c             Interactive command parser
-linux/
-  uapi.h             Linux UAPI shim (types, ATA, HID)
-  ata_pio.c          libata-style ATA PIO driver
-  hid_keymap.c       PS/2 set-1 → Linux KEY_* table
+drivers/
+  falcon_hw.h        FalconOS native hardware definitions
+  falcon_drivers.c   Driver startup and status
+  ata_pio.c          ATA PIO driver
+  hid_keymap.c       Native AT Set-1 scan-code inventory
 tools/
   genfont.py         regenerates font_data.c from DejaVu Sans Mono
 ```
@@ -617,8 +589,7 @@ tools/
 - [ ] Userland processes + cooperative scheduler
 - [ ] UEFI loader (gnu-efi)
 - [ ] PCI bus walk + AHCI driver
-- [ ] Real Linux driver port — `drivers/input/keyboard/atkbd.c` →
-      hooked through `linux/hid_keymap.c`
+- [ ] Expand native HID, Wi-Fi, and I2C/SPI input drivers`
 - [ ] Networking stack (RTL8139 + minimal TCP)
 website:https://falconos.tech/
 

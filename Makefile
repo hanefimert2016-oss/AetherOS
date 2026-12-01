@@ -93,12 +93,12 @@ endif
 CFLAGS      := $(CFLAGS_ARCH) -std=gnu11 -ffreestanding -fno-pic -fno-stack-protector \
                -fno-builtin -nostdlib -nostdinc \
                -Wall -Wextra -Wno-unused-parameter \
-               -O2 -Ikernel -Ilinux \
+               -O2 -Ikernel -Idrivers \
                -DFB_W=$(FB_W) -DFB_H=$(FB_H) -DARCH_$(ARCH)=1 $(EXTRA_CFLAGS) $(TLS_FLAGS) $(NATIVE_MARKET_FLAGS) $(RING3_DEFS) $(BOOT_GLB_FLAGS)
 LDFLAGS     := $(LDFLAGS_ARCH) -T linker.ld -nostdlib -z noexecstack
 NASMFLAGS   := -f $(NASMFMT) -DFB_W=$(FB_W) -DFB_H=$(FB_H) $(RING3_DEFS)
 
-C_SRCS      := $(filter-out kernel/contour_font_data.c,$(wildcard kernel/*.c)) kernel/contour_font_data.c $(wildcard linux/*.c)
+C_SRCS      := $(filter-out kernel/contour_font_data.c,$(wildcard kernel/*.c)) kernel/contour_font_data.c $(wildcard drivers/*.c)
 C_OBJS      := $(C_SRCS:%.c=$(BUILD)/%.o)
 ASM_OBJS    := $(BUILD)/boot/multiboot2.o $(BUILD)/boot/isr.o
 
@@ -164,7 +164,7 @@ kernel/contour_font_data.c: tools/gen_contour_font.py
 $(BUILD)/kernel/%.o: kernel/%.c kernel/falcon.h | $(BUILD)/kernel
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/linux/%.o: linux/%.c kernel/falcon.h | $(BUILD)/linux
+$(BUILD)/drivers/%.o: drivers/%.c kernel/falcon.h drivers/falcon_hw.h | $(BUILD)/drivers
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # ---- assemble nasm sources ----------------------------------------------------
@@ -349,10 +349,10 @@ wipe-disk:
 font:
 	python3 tools/genfont.py
 
-$(BUILD) $(BUILD)/kernel $(BUILD)/boot $(BUILD)/linux:
+$(BUILD) $(BUILD)/kernel $(BUILD)/boot $(BUILD)/drivers:
 	@mkdir -p $@
 
 clean:
-	@rm -rf $(BUILD)/kernel $(BUILD)/linux $(BUILD)/boot $(ISO_DIR)
+	@rm -rf $(BUILD)/kernel $(BUILD)/drivers $(BUILD)/boot $(ISO_DIR)
 	@rm -f $(KERNEL) $(ISO) $(KERNEL_BIN) $(UEFI_EFI) $(BUILD)/falcon-*.obj $(OVMF_VARS)
 	@echo "[OK] Build outputs cleaned; persistent disk images preserved"
