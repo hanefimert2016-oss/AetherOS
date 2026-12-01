@@ -207,6 +207,12 @@ $(BUILD)/kernel/boot_glb_animation.o: $(BUILD)/boot_model_frames.inc
 $(BUILD)/kernel/main.o: $(BUILD)/boot_model_frames.inc
 endif
 
+# Original Realtek v36 firmware embedded without modification.
+$(BUILD)/rtl8723be_firmware.inc: firmware/rtl8723befw_36.bin tools/embed_rtl8723be_fw.py | $(BUILD)
+	python3 tools/embed_rtl8723be_fw.py $< $@
+$(BUILD)/drivers/rtl8723be_firmware.o: $(BUILD)/rtl8723be_firmware.inc
+$(BUILD)/drivers/rtl8723be_firmware.o: CFLAGS += -I$(BUILD)
+
 # ---- link kernel --------------------------------------------------------------
 
 $(KERNEL): $(ASM_OBJS) $(C_OBJS) $(TLS_OBJECTS) $(TLS_LIBRARY) linker.ld
@@ -232,7 +238,7 @@ $(UEFI_EFI): $(KERNEL_BIN) boot/falcon_uefi/loader.c boot/falcon_uefi/uefi.h boo
 	  /out:$(UEFI_EFI) $(BUILD)/falcon-loader.obj $(BUILD)/falcon-handoff.obj
 	@echo "[OK] FalconBoot UEFI application $@"
 
-$(ISO): $(UEFI_EFI) $(KERNEL_BIN)
+$(ISO): $(UEFI_EFI) $(KERNEL_BIN) firmware/LICENCE.rtlwifi_firmware.txt
 	@rm -rf $(ISO_DIR)
 	@mkdir -p $(ISO_DIR)
 	@truncate -s 25165824 $(ISO_DIR)/falcon-esp.img
@@ -240,6 +246,8 @@ $(ISO): $(UEFI_EFI) $(KERNEL_BIN)
 	mmd -i $(ISO_DIR)/falcon-esp.img ::/EFI ::/EFI/BOOT ::/FALCONOS
 	mcopy -i $(ISO_DIR)/falcon-esp.img $(UEFI_EFI) ::/EFI/BOOT/BOOTX64.EFI
 	mcopy -i $(ISO_DIR)/falcon-esp.img $(KERNEL_BIN) ::/FALCONOS/KERNEL.BIN
+	mkdir -p $(ISO_DIR)/licenses
+	cp firmware/LICENCE.rtlwifi_firmware.txt $(ISO_DIR)/licenses/Realtek-Firmware.txt
 	xorriso -as mkisofs -r -J -V FALCONOS_V2 -e falcon-esp.img -no-emul-boot -o $(ISO) $(ISO_DIR)
 	@echo "[OK] GRUB-free FalconOS V2 UEFI ISO $@ (native FalconBoot/1)"
 
