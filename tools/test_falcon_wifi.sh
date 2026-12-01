@@ -18,3 +18,7 @@ ld -r "$tmp/fw.o" "$tmp/transport.o" -o "$tmp/hardware.o"
 test -z "$(nm -u "$tmp/hardware.o")"
 cc -std=c11 -Wall -Wextra -Werror -Idrivers tests/rtl8723be_transport_test.c "$tmp/hardware.o" -o "$tmp/transport-test"
 "$tmp/transport-test"
+
+cc "${flags[@]}" -c drivers/rtl8723be_platform.c -o "$tmp/platform.o"
+cc -std=c11 -Wall -Wextra -Werror -Idrivers tests/rtl8723be_platform_test.c "$tmp/platform.o" "$tmp/hardware.o" -o "$tmp/platform-test"
+"$tmp/platform-test"
