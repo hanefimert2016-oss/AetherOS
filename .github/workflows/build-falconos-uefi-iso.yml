@@ -156,6 +156,8 @@ jobs:
                   capture(mon,shot)
                   im=Image.open(shot); im.save('dist/FalconOS-Screenshot.png')
                   print('PASS: UEFI framebuffer screenshot',im.size)
+                  from qemu_installer_wifi_test import verify_wifi_skip
+                  verify_wifi_skip(mon,debug,proc,capture,shot)
               finally:
                   proc.terminate()
                   try:proc.communicate(timeout=4)

@@ -25,6 +25,7 @@ typedef enum {
     INST_THEME,
     INST_ACCENT,
     INST_KBD,
+    INST_WIFI,          /* optional wireless setup, never blocks offline use */
     INST_DISK,          /* FalconOS 1 — pick where to install the OS      */
     INST_USER_NAME,
     INST_USER_PASS,
@@ -35,6 +36,26 @@ typedef enum {
 
 static install_step_t g_step = INST_LANG;
 static i32 g_choice = 0;
+extern bool falcon_rtl8723be_detected(void);
+
+/* The physical Wi-Fi backend is not operational yet. Read actual PCI
+ * detection state, never populate synthetic access points or collect a
+ * password that cannot be used. */
+static bool installer_wifi_detected(void)
+{
+    if (falcon_rtl8723be_detected()) return true;
+    for (u32 i=0;i<pci_inventory_count();i++)
+        if ((pci_inventory_field(i,1)>>8)==0x0280u) return true;
+    return false;
+}
+static void installer_wifi_skip(void)
+{
+    g_step = INST_DISK;
+    /* Preserve the existing safe default: only the stamped companion disk
+     * is automatically selected, otherwise a RAM-only session. */
+    i32 companion = diskdb_companion_target();
+    g_choice = companion>=0 ? companion : ata_probe_count();
+}
 
 static char g_uname[FALCON_NAME_BYTES];
 static i32  g_uname_len = 0;
@@ -120,7 +141,15 @@ void installer_render(u32 frame)
      * QEMU debugcon 0xE9 is harmless without the emulator device. */
     static i32 last_reported = -1;
     if (last_reported != (i32)g_step) {
-        static const char steps[] = "LTAKDUPQOZ";
+        static const char steps[] = "LTAKWDUPQOZ";
+        static const char *const names[] = {"LANG","THEME","ACCENT","KBD","WIFI","DISK","NAME","PASS","PASS2","MORE","DONE"};
+        const char *prefix="\nSETUP:";
+        for (;*prefix;prefix++) outb(0xE9,(u8)*prefix);
+        if ((u32)g_step < sizeof names/sizeof names[0]) {
+            const char *name=names[g_step];
+            for (;*name;name++) outb(0xE9,(u8)*name);
+        }
+        outb(0xE9,'\n');
         if ((u32)g_step < sizeof steps - 1u) outb(0xE9, (u8)steps[(i32)g_step]);
         last_reported = (i32)g_step;
     }
@@ -244,6 +273,32 @@ void installer_render(u32 frame)
             gfx_text_centered(cx, cy - 100, headline, PAL_TEXT);
             draw_choice_row(cy - 40, items, 3, g_choice);
             gfx_text_centered(cx, cy + 76, helptext, PAL_TEXT_DIM);
+            break;
+        }
+        case INST_WIFI: {
+            const bool rtl = falcon_rtl8723be_detected();
+            const bool detected = installer_wifi_detected();
+            gfx_text_lg_centered(cx, cy-136, T("Connect to Wi-Fi","Wi-Fi ağına bağlan"), PAL_TEXT);
+            gfx_text_centered(cx, cy-99,
+                T("An internet connection is optional for setup.",
+                  "Kurulum için internet bağlantısı zorunlu değildir."), PAL_TEXT_DIM);
+            i32 panel_w=650, panel_x=cx-panel_w/2, panel_y=cy-75;
+            gfx_round_rect_a(panel_x,panel_y,panel_w,112,16,PAL_PANEL_DEEP,242);
+            gfx_round_outline(panel_x,panel_y,panel_w,112,16,PAL_HAIRLINE);
+            gfx_circle(panel_x+26,panel_y+27,6,COL_WARN);
+            gfx_text(panel_x+45,panel_y+18,
+                rtl ? T("Realtek RTL8723BE detected","Realtek RTL8723BE algılandı") :
+                detected ? T("Wireless adapter detected","Kablosuz ağ kartı algılandı") :
+                           T("No supported Wi-Fi adapter","Desteklenen Wi-Fi kartı bulunamadı"), PAL_TEXT);
+            gfx_text(panel_x+45,panel_y+43,
+                T("Wi-Fi driver is not ready. Network scanning is unavailable.",
+                  "Wi-Fi sürücüsü hazır değil. Ağ taraması kullanılamıyor."),PAL_TEXT_DIM);
+            gfx_round_rect(panel_x+45,panel_y+68,190,32,10,PAL_PANEL);
+            gfx_round_outline(panel_x+45,panel_y+68,190,32,10,PAL_HAIRLINE);
+            gfx_text_centered(panel_x+140,panel_y+77,T("Scan (unavailable)","Tara (kullanılamıyor)"),PAL_TEXT_FAINT);
+            gfx_round_rect(cx-205,cy+56,410,48,14,PAL_ACCENT);
+            gfx_text_centered(cx,cy+72,T("Continue without Wi-Fi [Enter]","Wi-Fi olmadan devam et [Enter]"),0xFFFFFF);
+            gfx_text_centered(cx,cy+108,T("You can set up a connection later.","Bağlantıyı daha sonra ayarlayabilirsin."),PAL_TEXT_DIM);
             break;
         }
         case INST_DISK: {
@@ -457,26 +512,33 @@ void installer_render(u32 frame)
         case INST_DONE: break;
     }
 
-    /* visual progress: 9 dots (extra one for the disk-target step)         */
+    /* visual progress includes the optional Wi-Fi step. */
     i32 step_idx = (i32)g_step;
-    if (step_idx > 8) step_idx = 8;
-    draw_progress(cx, cy + 124, step_idx, 9);
+    if (step_idx >= INST_DONE) step_idx = INST_DONE-1;
+    draw_progress(cx, cy + 132, step_idx, INST_DONE);
     char progress[20],n[8];
     k_strcpy(progress,"STEP ");
     k_itoa((u32)step_idx+1u,n,10);k_strcat(progress,n);
-    k_strcat(progress," OF 9");
+    k_strcat(progress," OF ");
+    k_itoa((u32)INST_DONE,n,10); k_strcat(progress,n);
     gfx_text_centered(cx,cy+179,progress,0x5578A6u);
     gfx_round_rect(cx-101,cy+199,202,5,4,0xC4D7F3u);
-    gfx_round_rect(cx-101,cy+199,(step_idx+1)*202/9,5,4,0x2E78EFu);
-    gfx_round_rect(cx+287,cy+95,143,43,16,0x2E72E7u);
-    gfx_text_centered(cx+358,cy+108,T("Next  [Enter]","Ileri [Enter]"),0xFFFFFFu);
+    gfx_round_rect(cx-101,cy+199,(step_idx+1)*202/INST_DONE,5,4,0x2E78EFu);
+    if (g_step != INST_WIFI) {
+        gfx_round_rect(cx+287,cy+95,143,43,16,0x2E72E7u);
+        gfx_text_centered(cx+358,cy+108,T("Next  [Enter]","Ileri [Enter]"),0xFFFFFFu);
+    }
     gfx_text_centered(cx,H-32,
         "FalconOS  |  No automatic partition formatting  |  QEMU first",
         0x516D93u);
     /* Mouse input works alongside the existing keyboard setup flow. */
     if(mouse_peek_click()){
         i32 mx,my;bool pressed;mouse_get(&mx,&my,&pressed);(void)pressed;
-        if(mx>=cx+287&&mx<cx+430&&my>=cy+95&&my<cy+138){
+        if(g_step==INST_WIFI){
+            (void)mouse_consume_click();
+            if(mx>=cx-205&&mx<cx+205&&my>=cy+56&&my<cy+104)
+                installer_input(KEY_ENTER);
+        } else if(mx>=cx+287&&mx<cx+430&&my>=cy+95&&my<cy+138){
             (void)mouse_consume_click();
             installer_input(KEY_ENTER);
         } else if(g_step==INST_LANG||g_step==INST_KBD||
@@ -527,6 +589,10 @@ static void commit_user(void)
 void installer_input(i32 key)
 {
     if (g_step == INST_DONE) return;
+    if (g_step == INST_WIFI) {
+        if (key == KEY_ENTER || key == KEY_ESC) installer_wifi_skip();
+        return;
+    }
 
     /* horizontal-choice steps -------------------------------------------- */
     if (g_step == INST_LANG  || g_step == INST_THEME  ||
@@ -566,11 +632,8 @@ void installer_input(i32 key)
                     g_step = INST_KBD;     g_choice = SET.kbd_layout;   return;
                 case INST_KBD:
                     SET.kbd_layout = (kbd_layout_t)g_choice;
-                    g_step = INST_DISK;
-                    /* Auto-persist only on the AppImage's explicitly stamped
-                     * 0xFA virtual disk; all ordinary disks remain opt-in. */
-                    i32 companion=diskdb_companion_target();
-                    g_choice=companion>=0?companion:ata_probe_count();
+                    g_step = INST_WIFI;
+                    g_choice = 0;
                     return;
                 case INST_DISK: {
                     i32 n_ata = ata_probe_count();
