@@ -1,0 +1,171 @@
+name: FalconOS UEFI ISO Builder
+
+on:
+  push:
+    branches: [ci/falconos-iso-build]
+  workflow_dispatch:
+    inputs:
+      with_intro:
+        description: '3D GLB boot animation'
+        type: boolean
+        default: true
+        required: true
+      overlay_url:
+        description: 'Optional HTTPS URL for a FalconOS driver ZIP'
+        type: string
+        default: ''
+        required: false
+      overlay_sha256:
+        description: 'SHA-256 of that optional ZIP (64 hex characters)'
+        type: string
+        default: ''
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-iso:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      WITH_INTRO: ${{ github.event_name == 'push' && '1' || (inputs.with_intro && '1' || '0') }}
+      OVERLAY_URL: ${{ inputs.overlay_url || '' }}
+      OVERLAY_SHA256: ${{ inputs.overlay_sha256 || '' }}
+    steps:
+      - name: Checkout FalconOS source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install all build and ISO utilities
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            build-essential binutils clang lld nasm make mtools xorriso \
+            qemu-system-x86 ovmf python3 python3-venv python3-pip \
+            ca-certificates curl unzip fonts-dejavu-core
+          python3 -m venv .falcon-ci-venv
+          . .falcon-ci-venv/bin/activate
+          python -m pip install -q --disable-pip-version-check --upgrade pip
+          python -m pip install -q --disable-pip-version-check \
+            'numpy>=1.26,<3' 'trimesh>=4,<5' \
+            'opencv-python-headless>=4.8,<5' 'Pillow>=10,<13'
+          python -c 'import PIL, cv2, trimesh, numpy; print("Python build dependencies OK")'
+
+      - name: Install optional verified local-driver overlay
+        if: ${{ inputs.overlay_url != '' }}
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$OVERLAY_URL" == https://* ]]
+          [[ "$OVERLAY_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]
+          curl --fail --location --retry 3 --max-time 180 \
+            "$OVERLAY_URL" -o /tmp/falcon-drivers.zip
+          printf '%s  %s\n' "$OVERLAY_SHA256" /tmp/falcon-drivers.zip | sha256sum -c -
+          mkdir -p /tmp/falcon-drivers
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          root = Path('/tmp/falcon-drivers').resolve()
+          with ZipFile('/tmp/falcon-drivers.zip') as archive:
+              infos = archive.infolist()
+              if len(infos) > 500 or sum(i.file_size for i in infos) > 16000000:
+                  raise ValueError('Driver ZIP exceeds limits')
+              for i in infos:
+                  p = (root / i.filename).resolve()
+                  if not p.is_relative_to(root) or ((i.external_attr >> 16) & 0o170000) == 0o120000:
+                      raise ValueError('Unsafe ZIP entry')
+              archive.extractall(root)
+          PY
+          overlay=$(find /tmp/falcon-drivers -name apply_native_drivers.py -type f -print -quit)
+          test -n "$overlay"
+          python3 "$overlay" "$PWD" --check
+          python3 "$overlay" "$PWD"
+
+      - name: Build FalconOS x86_64 UEFI ISO
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          . .falcon-ci-venv/bin/activate
+          make -j2 iso ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=0 2>&1 | tee actions-compile.log
+          test -s build/FalconOS.iso
+          test -s build/BOOTX64.EFI
+          test -s build/FALCON-KERNEL.BIN
+          mkdir -p dist
+          mcopy -n -i build/iso/falcon-esp.img ::/FALCONOS/KERNEL.BIN dist/verified-kernel.bin
+          cmp build/FALCON-KERNEL.BIN dist/verified-kernel.bin
+          mcopy -n -i build/iso/falcon-esp.img ::/EFI/BOOT/BOOTX64.EFI dist/verified-efi.bin
+          cmp build/BOOTX64.EFI dist/verified-efi.bin
+          xorriso -indev build/FalconOS.iso -report_el_torito plain | tee dist/eltorito.txt
+          cp build/FalconOS.iso dist/FalconOS-UEFI-x86_64.iso
+          cp build/BOOTX64.EFI dist/BOOTX64.EFI
+          printf 'commit=%s\nintro=%s\n' "$GITHUB_SHA" "$WITH_INTRO" > dist/BUILDINFO.txt
+          sha256sum dist/FalconOS-UEFI-x86_64.iso dist/BOOTX64.EFI > dist/SHA256SUMS.txt
+
+      - name: Boot-test ISO with UEFI firmware and capture real screenshot
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          . .falcon-ci-venv/bin/activate
+          python - <<'PY'
+          from pathlib import Path
+          import shutil, socket, subprocess, tempfile, time
+          from PIL import Image
+          roots=[Path('/usr/share/OVMF'),Path('/usr/share/edk2/x64')]
+          def firmware(name):
+              for root in roots:
+                  for fn in (name+'_4M.fd',name+'.fd',name+'.4m.fd'):
+                      path=root/fn
+                      if path.is_file():return path
+              raise FileNotFoundError(name)
+          code=firmware('OVMF_CODE')
+          with tempfile.TemporaryDirectory() as d:
+              td=Path(d); vars=td/'ovmf-vars.fd'; shutil.copy(firmware('OVMF_VARS'),vars)
+              mon=td/'monitor.sock'; shot=td/'screenshot.ppm'
+              debug=Path('dist/ovmf-debug.log').resolve()
+              cmd=['qemu-system-x86_64','-machine','q35,accel=tcg','-m','1024',
+                   '-drive',f'if=pflash,format=raw,unit=0,readonly=on,file={code}',
+                   '-drive',f'if=pflash,format=raw,unit=1,file={vars}',
+                   '-cdrom',str(Path('dist/FalconOS-UEFI-x86_64.iso').resolve()),
+                   '-boot','order=d','-display','none','-vga','std','-serial','none',
+                   '-debugcon',f'file:{debug}','-global','isa-debugcon.iobase=0xe9',
+                   '-monitor',f'unix:{mon},server=on,wait=off','-no-reboot']
+              proc=subprocess.Popen(cmd,stderr=subprocess.PIPE)
+              try:
+                  deadline=time.monotonic()+120
+                  while time.monotonic()<deadline:
+                      if proc.poll() is not None:raise RuntimeError('QEMU exited early')
+                      if debug.is_file() and b'FALCONBOOT/1 HANDOFF' in debug.read_bytes():break
+                      time.sleep(.5)
+                  else:raise RuntimeError('No UEFI kernel handoff in debug output')
+                  print('PASS: genuine FalconBoot UEFI handoff')
+                  time.sleep(4)
+                  with socket.socket(socket.AF_UNIX) as sock:
+                      sock.settimeout(20);sock.connect(str(mon))
+                      sock.sendall(f'screendump {shot}\n'.encode())
+                  for _ in range(60):
+                      if shot.is_file() and shot.stat().st_size>1024:break
+                      time.sleep(.25)
+                  if not shot.is_file():raise RuntimeError('No screenshot')
+                  im=Image.open(shot); im.save('dist/FalconOS-Screenshot.png')
+                  print('PASS: UEFI framebuffer screenshot',im.size)
+              finally:
+                  proc.terminate()
+                  try:proc.communicate(timeout=4)
+                  except subprocess.TimeoutExpired:
+                      proc.kill();proc.communicate()
+          PY
+
+      - name: Publish ISO and logs as a downloadable artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: FalconOS-UEFI-ISO-${{ github.run_number }}
+          path: |
+            dist/
+            actions-compile.log
+          retention-days: 30
+          if-no-files-found: warn
