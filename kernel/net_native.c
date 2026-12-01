@@ -48,6 +48,12 @@ bool native_net_bind_wifi(struct falcon_wifi_station *s){
     if(wifi||rtl8139_ready())return false;
     wifi=s;wifi_was_up=true;wifi_clear_route();net_backend_changed();return true;
 }
+void native_net_unbind_wifi(struct falcon_wifi_station *s){
+    if(wifi!=s||!s)return;
+    wifi_clear_route();wifi=0;wifi_was_up=false;
+    if(rtl8139_ready()){const u8 ip[]={10,0,2,15},mask[]={255,255,255,0},gw[]={10,0,2,2},dns[]={10,0,2,3};k_memcpy(guest_ip,ip,4);k_memcpy(guest_mask,mask,4);k_memcpy(gateway_ip,gw,4);k_memcpy(dns_ip,dns,4);}
+    net_backend_changed();
+}
 static bool native_send(const u8 *frame,u32 n){
     if(!wifi)return rtl8139_send(frame,n);
     if(!native_net_ready())return false;

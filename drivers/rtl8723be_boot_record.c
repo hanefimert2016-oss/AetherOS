@@ -2,6 +2,7 @@
 #include "rtl8723be_boot_record.h"
 static struct falcon_wifi_boot_record record;
 static bool valid;
+const struct falcon_wifi_boot_record *falcon_wifi_boot_evidence(void){return valid?&record:0;}
 void falcon_wifi_boot_record_take(const void*p,u32 n){
  if(!p||n!=sizeof record)return;
  struct falcon_wifi_boot_record copy;k_memcpy(&copy,p,sizeof copy);
@@ -32,5 +33,6 @@ void falcon_wifi_boot_report(char*out,u32 cap){
  if(record.flags&FWIFI_MMIO_READ){field(out,cap,"SYS_CFG: ",record.sys_cfg);field(out,cap,"MCUFWDL: ",record.firmware_status);add(out,cap,record.mac_valid?"MAC valid in chip registers.\n":"MAC not initialized.\n");}
  if(record.flags&FWIFI_DMA_MAP){field(out,cap,"UEFI DMA CPU: ",record.dma_cpu);field(out,cap,"UEFI DMA device: ",record.dma_device);field(out,cap,"UEFI DMA bytes: ",record.dma_len);add(out,cap,(record.flags&FWIFI_DMA_UNMAPPED)?"UEFI mapping released before handoff.\n":"UEFI unmap failed; no DMA permitted.\n");}
  else add(out,cap,"UEFI common-buffer mapping unavailable.\n");
- add(out,cap,"RF/packet I/O not enabled. No bus mastering enabled by probe.\n");
+ add(out,cap,(record.flags&FWIFI_DIRECT)?"Native DMA/uncached BAR admission passed.\n":"Native DMA admission refused.\n");
+ add(out,cap,"Boot probe itself did not enable bus mastering.\n");
 }

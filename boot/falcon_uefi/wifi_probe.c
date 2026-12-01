@@ -42,7 +42,13 @@ static void resources(BS*bs,PCI_IO*p,struct falcon_wifi_boot_record*r){
   * Record fields without assuming translation sign or host equivalence. */
  if(q[0]==0x8a&&q[1]==0x2b&&q[2]==0&&q[3]==0){
   uint64_t min=get64(q+14),len=get64(q+38),translation=get64(q+30);
-  if(len>=0x4000&&len<=0x1000000&&min<=UINT64_MAX-len){
+  uint64_t pci_bar=bar&~15u;
+  uint32_t high=0;
+  if((bar&6u)==4u){
+   if(!config32(p,0x1c,&high)){((FREE_POOL)bs->f[6])(list);return;}
+   pci_bar|=(uint64_t)high<<32;
+  }
+  if(len>=0x4000&&len<=0x1000000&&min<=UINT64_MAX-len&&(!translation?min==pci_bar:1)){
    r->resource_min=min;r->resource_len=len;r->translation=translation;r->bar_index=2;r->flags|=FWIFI_BAR;
   }
  }
@@ -93,4 +99,69 @@ void falcon_uefi_wifi_probe(BS*bs,struct falcon_wifi_boot_record*r){
  }
  if(selected&&!(r->flags&FWIFI_MULTIPLE)){resources(bs,selected,r);observe_regs(selected,r);dma_probe(selected,r);}
  ((FREE_POOL)bs->f[6])(handles);
+}
+
+/* Firmware ACPI tables are inspected only while Boot Services exist and
+ * only inside memory-map-backed ranges. Fail closed on missing/malformed
+ * ACPI, a remapping unit, unsupported page attributes or RAM aliasing. */
+struct config_entry { GUID guid; void *table; };
+static const GUID acpi2=GUID_VAL(0x8868e871,0xe4f1,0x11d3,0xbc,0x22,0,0x80,0xc7,0x3c,0x88,0x81);
+static int equal_bytes(const void*a,const void*b,unsigned n){const uint8_t*x=a,*y=b;while(n--)if(*x++!=*y++)return 0;return 1;}
+static uint32_t get32(const uint8_t*p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
+static int sum_ok(const uint8_t*p,unsigned n){unsigned s=0;while(n--)s+=*p++;return !(s&255u);}
+static int table_range(const uint8_t*map,uint64_t bytes,uint64_t stride,uint64_t address,uint64_t length){
+ if(!address||!length||address>=0x100000000ULL||length>0x100000000ULL-address||stride<sizeof(MEMDESC)||bytes%stride)return 0;
+ for(uint64_t pos=0;pos<bytes;pos+=stride){
+  const MEMDESC*d=(const MEMDESC*)(map+pos);
+  if(d->pages>UINT64_MAX/4096u)continue;
+  uint64_t size=d->pages*4096u;
+  if(d->physical>UINT64_MAX-size)continue;
+  if((d->type==0||d->type==5||d->type==6||d->type==9||d->type==10)&&
+     address>=d->physical&&address-d->physical<=size&&length<=size-(address-d->physical))return 1;
+ }
+ return 0;
+}
+static int no_remapper(ST*st,const uint8_t*map,uint64_t bytes,uint64_t stride){
+ if(!st||!st->config||st->nconfig>1024)return 0;
+ const struct config_entry*e=st->config;const uint8_t*r=0;
+ for(uint64_t i=0;i<st->nconfig;i++)if(equal_bytes(&e[i].guid,&acpi2,16))r=e[i].table;
+ if(!table_range(map,bytes,stride,(uint64_t)(uintptr_t)r,36)||!equal_bytes(r,"RSD PTR ",8)||r[15]<2||!sum_ok(r,20))return 0;
+ unsigned rn=get32(r+20);if(rn<36||rn>4096||!table_range(map,bytes,stride,(uint64_t)(uintptr_t)r,rn)||!sum_ok(r,rn))return 0;
+ uint64_t root=get64(r+24);if(!table_range(map,bytes,stride,root,36))return 0;
+ const uint8_t*x=(const uint8_t*)(uintptr_t)root;
+ unsigned n=get32(x+4);if(!equal_bytes(x,"XSDT",4)||n<36||n>65536||(n-36)%8||!table_range(map,bytes,stride,root,n)||!sum_ok(x,n))return 0;
+ for(unsigned off=36;off<n;off+=8){
+  uint64_t a=get64(x+off);if(!table_range(map,bytes,stride,a,36))return 0;
+  const uint8_t*t=(const uint8_t*)(uintptr_t)a;unsigned len=get32(t+4);
+  if(len<36||len>0x200000||!table_range(map,bytes,stride,a,len)||!sum_ok(t,len))return 0;
+  if(equal_bytes(t,"DMAR",4)||equal_bytes(t,"IVRS",4)||equal_bytes(t,"IORT",4))return 0;
+ }
+ return 1;
+}
+void falcon_uefi_wifi_direct(ST*st,const uint8_t*map,uint64_t bytes,uint64_t stride,uint64_t tables,struct falcon_wifi_boot_record*r){
+ r->flags&=~FWIFI_DIRECT;
+ unsigned needed=FWIFI_FOUND|FWIFI_BAR|FWIFI_DMA_MAP|FWIFI_DMA_UNMAPPED|FWIFI_DMA_FREED|FWIFI_DMA32|FWIFI_PM_D0;
+ if((r->flags&needed)!=needed||(r->flags&FWIFI_MULTIPLE)||(r->command&4)||r->translation||
+    r->dma_cpu!=r->dma_device||!r->dma_cpu||r->dma_len!=4096||!r->resource_len||
+    r->resource_min<0x10000000ULL||r->resource_min>=0x100000000ULL||
+    r->resource_len>0x100000000ULL-r->resource_min||!tables||tables>=0x100000000ULL-24576||
+    stride<sizeof(MEMDESC)||bytes%stride)return;
+ uint64_t start=r->resource_min&~0x1fffffULL,end=start+0x200000ULL;
+ if(r->resource_min+r->resource_len>end||!no_remapper(st,map,bytes,stride))return;
+ /* No RAM, ACPI or runtime data may share the 2 MiB MMIO mapping. */
+ for(uint64_t pos=0;pos<bytes;pos+=stride){
+  const MEMDESC*d=(const MEMDESC*)(map+pos);
+  if(d->pages>UINT64_MAX/4096u||d->physical>UINT64_MAX-d->pages*4096u)return;
+  if(d->physical<end&&start<d->physical+d->pages*4096u&&d->type!=0&&d->type!=11)return;
+ }
+ uint32_t eax=1,ebx,ecx,edx;
+ __asm__ volatile("cpuid":"+a"(eax),"=b"(ebx),"=c"(ecx),"=d"(edx));
+ if(!(edx&(1u<<16)))return;
+ uint32_t lo,hi;__asm__ volatile("rdmsr":"=a"(lo),"=d"(hi):"c"(0x277u));
+ (void)hi;if((lo>>24)!=0)return; /* PAT entry 3 must be UC */
+ uint64_t*pd=(uint64_t*)(uintptr_t)(tables+8192u+(start>>30)*4096u);
+ unsigned slot=(unsigned)((start>>21)&511u);
+ if(pd[slot]!=(start|0x83u)&&pd[slot]!=(start|0x9bu))return;
+ pd[slot]=start|0x9bu; /* Present/RW, 2 MiB, PCD/PWT -> UC */
+ r->flags|=FWIFI_DIRECT;
 }

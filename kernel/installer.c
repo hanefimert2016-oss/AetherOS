@@ -19,6 +19,7 @@
  *  next boot skips the wizard entirely.
  * ============================================================================= */
 #include "falcon.h"
+#include "rtl8723be_native.h"
 
 typedef enum {
     INST_LANG = 0,
@@ -38,9 +39,12 @@ static install_step_t g_step = INST_LANG;
 static i32 g_choice = 0;
 extern bool falcon_rtl8723be_detected(void);
 
-/* The physical Wi-Fi backend is not operational yet. Read actual PCI
- * detection state, never populate synthetic access points or collect a
- * password that cannot be used. */
+/* No fabricated SSIDs; only the native station's received beacons. */
+static i32 wifi_selected,wifi_pass_len;
+static char wifi_pass[64];
+static bool wifi_password,wifi_bound,wifi_dhcp,wifi_attempted;
+static const char *wifi_notice;
+static void wifi_wipe(void){k_explicit_bzero(wifi_pass,sizeof wifi_pass);wifi_pass_len=0;wifi_password=false;}
 static bool installer_wifi_detected(void)
 {
     if (falcon_rtl8723be_detected()) return true;
@@ -50,6 +54,13 @@ static bool installer_wifi_detected(void)
 }
 static void installer_wifi_skip(void)
 {
+    wifi_wipe();
+    if(!wifi_dhcp){
+        struct falcon_wifi_station *s=falcon_rtl_native_station();
+        if(wifi_bound&&s)native_net_unbind_wifi(s);
+        if(wifi_attempted)falcon_rtl_native_stop();
+        wifi_bound=false;
+    }
     g_step = INST_DISK;
     /* Preserve the existing safe default: only the stamped companion disk
      * is automatically selected, otherwise a RAM-only session. */
@@ -86,6 +97,48 @@ static bool buf_append_key(char *buf, i32 *len, i32 cap, i32 key)
     return true;
 }
 
+/* Scan is explicitly started by the user, never automatically at boot. */
+static void wifi_scan_start(void){
+    if(wifi_dhcp)return;
+    wifi_wipe();wifi_selected=0;wifi_notice=0;wifi_attempted=true;
+    if(!falcon_rtl_native_start()){wifi_notice=falcon_rtl_native_status();return;}
+    struct falcon_wifi_station *s=falcon_rtl_native_station();
+    if(!s)return;
+    if(wifi_bound){native_net_unbind_wifi(s);wifi_bound=false;}
+    falcon_station_disconnect(s);
+    if(!falcon_station_scan(s))wifi_notice="Scan could not start";
+}
+static void wifi_poll_setup(void){
+    struct falcon_wifi_station *s=falcon_rtl_native_station();
+    if(!s)return;
+    if(wifi_bound){native_net_poll();if(!native_net_ready()){wifi_dhcp=false;wifi_notice="Wireless link lost";native_net_unbind_wifi(s);wifi_bound=false;}return;}
+    falcon_station_poll(s,0,0);
+    if(s->state==FWS_ERROR)wifi_notice="Association / radio failed; scan again or skip";
+    if(s->state==FWS_UP){
+        if(!native_net_bind_wifi(s)){wifi_notice="Another network interface is active";falcon_station_disconnect(s);return;}
+        wifi_bound=true;
+        wifi_dhcp=net_dhcp();
+        wifi_notice=wifi_dhcp?"DHCP lease acquired":"Associated, but DHCP failed";
+    }
+}
+static void wifi_choose(void){
+    struct falcon_wifi_station *s=falcon_rtl_native_station();
+    if(!s||s->state!=FWS_SCAN_DONE||wifi_selected<0||(falcon_size)wifi_selected>=s->count)return;
+    const struct falcon_station_ap *a=&s->aps[wifi_selected];
+    if(!a->ap.privacy||!a->ap.rsn||!a->ap.psk||!a->ap.ccmp||!a->rsn_len){wifi_notice="Only WPA2-Personal AES/CCMP is supported";return;}
+    wifi_wipe();wifi_password=true;wifi_notice=0;
+}
+static void wifi_connect(void){
+    if(wifi_pass_len<8||wifi_pass_len>63){wifi_notice="WPA2 password must be 8-63 bytes";return;}
+    int ok=falcon_rtl_native_connect((falcon_size)wifi_selected,(const falcon_u8*)wifi_pass,(falcon_size)wifi_pass_len);
+    wifi_wipe();
+    wifi_notice=ok?"Authenticating...":"Connection could not start";
+}
+static void wifi_ssid(char out[33],const struct falcon_wifi_ap*a){
+    unsigned n=a->ssid_len;if(n>32)n=32;
+    for(unsigned j=0;j<n;j++){u8 ch=a->ssid[j];out[j]=ch>=32&&ch<127?(char)ch:'?';}
+    out[n]=0;
+}
 bool installer_is_done(void) { return g_step == INST_DONE; }
 
 /* --------------------------------------------------------------------------- */
@@ -276,29 +329,52 @@ void installer_render(u32 frame)
             break;
         }
         case INST_WIFI: {
-            const bool rtl = falcon_rtl8723be_detected();
-            const bool detected = installer_wifi_detected();
-            gfx_text_lg_centered(cx, cy-136, T("Connect to Wi-Fi","Wi-Fi ağına bağlan"), PAL_TEXT);
-            gfx_text_centered(cx, cy-99,
-                T("An internet connection is optional for setup.",
-                  "Kurulum için internet bağlantısı zorunlu değildir."), PAL_TEXT_DIM);
-            i32 panel_w=650, panel_x=cx-panel_w/2, panel_y=cy-75;
-            gfx_round_rect_a(panel_x,panel_y,panel_w,112,16,PAL_PANEL_DEEP,242);
-            gfx_round_outline(panel_x,panel_y,panel_w,112,16,PAL_HAIRLINE);
-            gfx_circle(panel_x+26,panel_y+27,6,COL_WARN);
-            gfx_text(panel_x+45,panel_y+18,
-                rtl ? T("Realtek RTL8723BE detected","Realtek RTL8723BE algılandı") :
-                detected ? T("Wireless adapter detected","Kablosuz ağ kartı algılandı") :
-                           T("No supported Wi-Fi adapter","Desteklenen Wi-Fi kartı bulunamadı"), PAL_TEXT);
-            gfx_text(panel_x+45,panel_y+43,
-                T("Wi-Fi driver is not ready. Network scanning is unavailable.",
-                  "Wi-Fi sürücüsü hazır değil. Ağ taraması kullanılamıyor."),PAL_TEXT_DIM);
-            gfx_round_rect(panel_x+45,panel_y+68,190,32,10,PAL_PANEL);
-            gfx_round_outline(panel_x+45,panel_y+68,190,32,10,PAL_HAIRLINE);
-            gfx_text_centered(panel_x+140,panel_y+77,T("Scan (unavailable)","Tara (kullanılamıyor)"),PAL_TEXT_FAINT);
+            wifi_poll_setup();
+            struct falcon_wifi_station *s=falcon_rtl_native_station();
+            bool supported=falcon_rtl_native_admitted();
+            gfx_text_lg_centered(cx,cy-146,T("Connect to Wi-Fi","Wi-Fi ağına bağlan"),PAL_TEXT);
+            gfx_text_centered(cx,cy-112,T("Experimental native Wi-Fi - optional setup","Deneysel Wi-Fi - isteğe bağlı"),PAL_TEXT_DIM);
+            if(wifi_dhcp){
+                gfx_text_centered(cx,cy-68,T("Wi-Fi associated - DHCP address acquired","Wi-Fi bağlı - DHCP adresi alındı"),PAL_TEXT);
+                gfx_text_centered(cx,cy-39,net_ip_addr(),PAL_ACCENT);
+                gfx_text_centered(cx,cy-12,T("Internet reachability has not been tested.","İnternet erişimi henüz test edilmedi."),PAL_TEXT_DIM);
+            }else if(wifi_password){
+                char ssid[33],masked[64];wifi_ssid(ssid,&s->aps[wifi_selected].ap);
+                gfx_text_centered(cx,cy-83,ssid,PAL_TEXT);
+                gfx_text_centered(cx,cy-58,T("WPA2 password (8-63 bytes)","WPA2 parolası (8-63 bayt)"),PAL_TEXT_DIM);
+                unsigned shown=wifi_pass_len>32?32:(unsigned)wifi_pass_len;
+                for(unsigned j=0;j<shown;j++)masked[j]='*';
+                masked[shown]=0;
+                gfx_round_rect(cx-280,cy-30,560,33,9,PAL_PANEL_DEEP);
+                gfx_text_centered(cx,cy-22,masked,PAL_TEXT);
+                gfx_round_rect(cx-90,cy+12,180,28,8,PAL_ACCENT);
+                gfx_text_centered(cx,cy+18,T("Connect [Enter]","Bağlan [Enter]"),0xffffff);
+            }else if(s&&s->state==FWS_SCAN_DONE&&s->count){
+                unsigned first=wifi_selected>=3?(unsigned)wifi_selected-2u:0;
+                for(unsigned row=0;row<3&&first+row<s->count;row++){
+                    unsigned at=first+row;char ssid[33];wifi_ssid(ssid,&s->aps[at].ap);
+                    i32 y=cy-83+(i32)row*28;
+                    gfx_round_rect(cx-320,y,640,25,7,(i32)at==wifi_selected?PAL_ACCENT:PAL_PANEL_DEEP);
+                    gfx_text(cx-305,y+4,ssid,(i32)at==wifi_selected?0xffffff:PAL_TEXT);
+                    const struct falcon_wifi_ap *a=&s->aps[at].ap;
+                    gfx_text(cx+205,y+4,a->rsn&&a->psk&&a->ccmp?"WPA2":"Unsupported",(i32)at==wifi_selected?0xffffff:PAL_TEXT_DIM);
+                }
+                gfx_text_centered(cx,cy+5,T("Up/Down to select - Enter for password","Yukarı/Aşağı - Enter ile parola"),PAL_TEXT_DIM);
+            }else if(s&&(s->state==FWS_SCAN||s->state==FWS_CONNECT)){
+                gfx_text_centered(cx,cy-45,s->state==FWS_SCAN?T("Scanning real channels...","Gerçek ağlar taranıyor..."):T("Connecting and authenticating...","Bağlanıyor..."),PAL_TEXT);
+            }else{
+                gfx_text_centered(cx,cy-75,installer_wifi_detected()?T("Wireless adapter detected","Kablosuz kart algılandı"):T("No supported Wi-Fi adapter","Desteklenen Wi-Fi kartı yok"),PAL_TEXT);
+                gfx_text_centered(cx,cy-47,supported?T("Select Scan to activate the experimental driver.","Tara ile deneysel sürücüyü başlat."):T("Native Wi-Fi unavailable on this platform.","Bu platformda Wi-Fi kullanılamıyor."),PAL_TEXT_DIM);
+            }
+            if(wifi_notice&&!wifi_password)gfx_text_centered(cx,cy+27,wifi_notice,PAL_TEXT_DIM);
+            if(wifi_notice&&wifi_password)gfx_text_centered(cx,cy-103,wifi_notice,COL_WARN);
+            if(!wifi_password&&!wifi_dhcp&&(!s||(s->state!=FWS_SCAN&&s->state!=FWS_CONNECT))&&supported){
+                gfx_round_rect(cx-380,cy+56,156,42,12,PAL_PANEL_DEEP);
+                gfx_round_outline(cx-380,cy+56,156,42,12,PAL_ACCENT);
+                gfx_text_centered(cx-302,cy+70,T("Scan [F5]","Tara [F5]"),PAL_TEXT);
+            }
             gfx_round_rect(cx-205,cy+56,410,48,14,PAL_ACCENT);
-            gfx_text_centered(cx,cy+72,T("Continue without Wi-Fi [Enter]","Wi-Fi olmadan devam et [Enter]"),0xFFFFFF);
-            gfx_text_centered(cx,cy+108,T("You can set up a connection later.","Bağlantıyı daha sonra ayarlayabilirsin."),PAL_TEXT_DIM);
+            gfx_text_centered(cx,cy+72,wifi_dhcp?T("Continue [Enter]","Devam et [Enter]"):T("Continue without Wi-Fi [Esc]","Wi-Fi olmadan devam et [Esc]"),0xffffff);
             break;
         }
         case INST_DISK: {
@@ -536,8 +612,17 @@ void installer_render(u32 frame)
         i32 mx,my;bool pressed;mouse_get(&mx,&my,&pressed);(void)pressed;
         if(g_step==INST_WIFI){
             (void)mouse_consume_click();
-            if(mx>=cx-205&&mx<cx+205&&my>=cy+56&&my<cy+104)
-                installer_input(KEY_ENTER);
+            if(mx>=cx-205&&mx<cx+205&&my>=cy+56&&my<cy+104)installer_wifi_skip();
+            else if(mx>=cx-380&&mx<cx-224&&my>=cy+56&&my<cy+98&&!wifi_password)installer_input(KEY_F5);
+            else if(wifi_password&&mx>=cx-90&&mx<cx+90&&my>=cy+12&&my<cy+40)wifi_connect();
+            else if(!wifi_password){
+                struct falcon_wifi_station *s=falcon_rtl_native_station();
+                if(s&&s->state==FWS_SCAN_DONE&&mx>=cx-320&&mx<cx+320&&my>=cy-83&&my<cy+1){
+                    unsigned first=wifi_selected>=3?(unsigned)wifi_selected-2u:0;
+                    unsigned row=(unsigned)(my-cy+83)/28u;
+                    if(row<3&&first+row<s->count){wifi_selected=(i32)(first+row);wifi_choose();}
+                }
+            }
         } else if(mx>=cx+287&&mx<cx+430&&my>=cy+95&&my<cy+138){
             (void)mouse_consume_click();
             installer_input(KEY_ENTER);
@@ -590,7 +675,23 @@ void installer_input(i32 key)
 {
     if (g_step == INST_DONE) return;
     if (g_step == INST_WIFI) {
-        if (key == KEY_ENTER || key == KEY_ESC) installer_wifi_skip();
+        if(key==KEY_ESC){installer_wifi_skip();return;}
+        if(wifi_password){
+            if(key==KEY_ENTER)wifi_connect();
+            else if(key==KEY_BACKSPACE)buf_pop_utf8(wifi_pass,&wifi_pass_len);
+            else if(key>=32&&key<127&&wifi_pass_len<63){wifi_pass[wifi_pass_len++]=(char)key;wifi_pass[wifi_pass_len]=0;}
+            return;
+        }
+        if(wifi_dhcp){if(key==KEY_ENTER)installer_wifi_skip();return;}
+        struct falcon_wifi_station *s=falcon_rtl_native_station();
+        if(key==KEY_F5&&falcon_rtl_native_admitted()&&(!s||(s->state!=FWS_SCAN&&s->state!=FWS_CONNECT))){wifi_scan_start();return;}
+        if(s&&s->state==FWS_SCAN_DONE&&s->count){
+            if(key==KEY_UP){if(--wifi_selected<0)wifi_selected=(i32)s->count-1;}
+            else if(key==KEY_DOWN){if(++wifi_selected>=(i32)s->count)wifi_selected=0;}
+            else if(key==KEY_ENTER)wifi_choose();
+            return;
+        }
+        if(key==KEY_ENTER)installer_wifi_skip();
         return;
     }
 

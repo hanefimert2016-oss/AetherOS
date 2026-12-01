@@ -190,6 +190,7 @@ static void prepare_info(uint8_t*mem,uint64_t size,uint64_t stride){
         w32(mm+4,16+count*24u);
         mbpos=pad8((uint32_t)(mm-bootinfo)+16+count*24u);
     }
+    falcon_uefi_wifi_direct(st,mem,size,stride,pgtable,&wifi_boot_record);
     uint8_t*wr=make_tag(FALCON_WIFI_BOOT_TAG,8+sizeof wifi_boot_record);
     if(wr)cp(wr+8,&wifi_boot_record,sizeof wifi_boot_record);
     make_tag(0,8);w32(bootinfo,mbpos);w32(bootinfo+4,0);

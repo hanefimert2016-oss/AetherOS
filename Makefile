@@ -210,6 +210,7 @@ endif
 # Original Realtek v36 firmware embedded without modification.
 $(BUILD)/rtl8723be_firmware.inc: firmware/rtl8723befw_36.bin tools/embed_rtl8723be_fw.py | $(BUILD)
 	python3 tools/embed_rtl8723be_fw.py $< $@
+$(BUILD)/drivers/rtl8723be_native.o: drivers/rtl8723be_bsd_tables.inc
 $(BUILD)/drivers/rtl8723be_firmware.o: $(BUILD)/rtl8723be_firmware.inc
 $(BUILD)/drivers/rtl8723be_firmware.o: CFLAGS += -I$(BUILD)
 

@@ -12,10 +12,14 @@
 #define FWIFI_MULTIPLE 64u
 #define FWIFI_DMA32 128u
 #define FWIFI_PM_D0 256u
+/* Boot-owned page tables mark this BAR uncached. ACPI remappers absent and
+ * firmware reported a released identity-mapped DMA32 common buffer. */
+#define FWIFI_DIRECT 512u
 struct falcon_wifi_boot_record {
  __UINT32_TYPE__ version,flags,bdf,subsystem,command,revision,bar_index,pm_state;
  __UINT64_TYPE__ resource_min,resource_len,translation,dma_cpu,dma_device,dma_len;
  __UINT32_TYPE__ sys_cfg,firmware_status,mac_valid,reserved;
 };
 _Static_assert(sizeof(struct falcon_wifi_boot_record)==96,"wifi boot ABI");
+const struct falcon_wifi_boot_record *falcon_wifi_boot_evidence(void);
 #endif
