@@ -14,11 +14,13 @@
  * ============================================================================= */
 #include "falcon.h"
 extern bool native_net_init(void);
-extern const u8 *rtl8139_mac(void);
+extern bool native_net_ready(void);
+extern bool native_net_is_wifi(void);
+extern const u8 *native_net_mac(void);
 extern bool native_net_parse_ipv4(const char *,u8 out[4]);
 extern void native_net_config(u8 ip[4],u8 mask[4],u8 gw[4]);
 extern bool native_dhcp_acquire(u8 ip[4],u8 mask[4],u8 gateway[4],u8 dns[4]);
-extern void rtl8139_stats(u32 *,u32 *,u32 *,u32 *,u32 *,u32 *);
+extern void native_net_stats(u32 *,u32 *,u32 *,u32 *,u32 *,u32 *);
 static void native_config_update(void);
 
 /* ---- Virtio registers (virtio 1.1 spec) ----------------------------------- */
@@ -104,6 +106,7 @@ typedef struct {
 
 static virtio_net_dev_t NET_DEV;
 static bool g_inited = false;
+void net_backend_changed(void){g_inited=false;}
 
 /* --------------------------------------------------------------------------- */
 /* PCI configuration space access helpers */
@@ -215,7 +218,7 @@ static bool virtio_net_probe(void)
 /* Network configuration API */
 bool net_init(void)
 {
-    if (g_inited) return NET_DEV.present;
+    if (g_inited) return native_net_ready();
 
     NET_DEV.present = false;
     NET_DEV.connected = false;
@@ -244,9 +247,13 @@ bool net_init(void)
     NET_DEV.present = native_net_init();
     NET_DEV.connected = NET_DEV.present;
     if (NET_DEV.present) {
-        k_memcpy(NET_DEV.mac_addr, rtl8139_mac(), 6);
-        k_strcpy(NET_DEV.ip_addr, "10.0.2.15");
-        k_strcpy(NET_DEV.gateway, "10.0.2.2");
+        k_memcpy(NET_DEV.mac_addr, native_net_mac(), 6);
+        if(!native_net_is_wifi()){
+            k_strcpy(NET_DEV.ip_addr, "10.0.2.15");
+            k_strcpy(NET_DEV.gateway, "10.0.2.2");
+        } else {
+            k_strcpy(NET_DEV.netmask, "0.0.0.0");
+        }
     }
     g_inited = true;
     return NET_DEV.present;
@@ -255,13 +262,13 @@ bool net_init(void)
 bool net_present(void)
 {
     if (!g_inited) net_init();
-    return NET_DEV.present;
+    return native_net_ready();
 }
 
 bool net_connected(void)
 {
     if (!g_inited) net_init();
-    return NET_DEV.connected;
+    return native_net_ready();
 }
 
 const u8 *net_mac_addr(void)
@@ -327,7 +334,7 @@ void net_stats(u32 *tx_pkt, u32 *rx_pkt, u32 *tx_by, u32 *rx_by,
                 u32 *tx_err, u32 *rx_err)
 {
     if (!g_inited) net_init();
-    if (NET_DEV.present) rtl8139_stats(&NET_DEV.tx_packets,&NET_DEV.rx_packets,
+    if (NET_DEV.present) native_net_stats(&NET_DEV.tx_packets,&NET_DEV.rx_packets,
         &NET_DEV.tx_bytes,&NET_DEV.rx_bytes,&NET_DEV.tx_errors,&NET_DEV.rx_errors);
     if (tx_pkt) *tx_pkt = NET_DEV.tx_packets;
     if (rx_pkt) *rx_pkt = NET_DEV.rx_packets;
@@ -365,7 +372,6 @@ bool net_dhcp(void){
 const char *net_summary(void)
 {
     if (!g_inited) net_init();
-    if (!NET_DEV.present) return "No network adapter";
-    if (!NET_DEV.connected) return "Not connected";
+    if (!native_net_ready()) return "Not connected";
     return NET_DEV.ip_addr;
 }

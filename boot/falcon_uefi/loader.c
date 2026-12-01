@@ -5,6 +5,8 @@
  * Experimental QEMU OVMF only. Do not install on physical disks.
  */
 #include "uefi.h"
+#include "wifi_probe.h"
+static struct falcon_wifi_boot_record wifi_boot_record;
 #ifndef FALCON_KERNEL_BYTES
 #error "Pass FALCON_KERNEL_BYTES"
 #endif
@@ -188,6 +190,8 @@ static void prepare_info(uint8_t*mem,uint64_t size,uint64_t stride){
         w32(mm+4,16+count*24u);
         mbpos=pad8((uint32_t)(mm-bootinfo)+16+count*24u);
     }
+    uint8_t*wr=make_tag(FALCON_WIFI_BOOT_TAG,8+sizeof wifi_boot_record);
+    if(wr)cp(wr+8,&wifi_boot_record,sizeof wifi_boot_record);
     make_tag(0,8);w32(bootinfo,mbpos);w32(bootinfo+4,0);
 }
 STATUS EfiMain(HANDLE image,ST*system){
@@ -205,6 +209,8 @@ STATUS EfiMain(HANDLE image,ST*system){
     if(!info_addr||!map_addr||!stack||!pgtable){
         trace("FALCONBOOT/1 FAIL ALLOC\n");return 3;
     }
+    falcon_uefi_wifi_probe(bs,&wifi_boot_record);
+    trace("FALCONBOOT/1 WIFI PROBE DONE\n");
     trace("FALCONBOOT/1 MENU DRAWN\n");
     ((STALL)bs->f[28])(2700000u);
     GET_MEMORY_MAP get=EFI_FN(bs,4,GET_MEMORY_MAP);

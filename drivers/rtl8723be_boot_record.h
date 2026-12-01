@@ -1,0 +1,21 @@
+#ifndef FALCON_RTL8723BE_BOOT_RECORD_H
+#define FALCON_RTL8723BE_BOOT_RECORD_H
+/* Observation only: a released firmware DMA mapping is NOT a live kernel mapping. */
+#define FALCON_WIFI_BOOT_TAG 0xfac023beu
+#define FALCON_WIFI_BOOT_VERSION 1u
+#define FWIFI_FOUND 1u
+#define FWIFI_BAR 2u
+#define FWIFI_MMIO_READ 4u
+#define FWIFI_DMA_MAP 8u
+#define FWIFI_DMA_UNMAPPED 16u
+#define FWIFI_DMA_FREED 32u
+#define FWIFI_MULTIPLE 64u
+#define FWIFI_DMA32 128u
+#define FWIFI_PM_D0 256u
+struct falcon_wifi_boot_record {
+ __UINT32_TYPE__ version,flags,bdf,subsystem,command,revision,bar_index,pm_state;
+ __UINT64_TYPE__ resource_min,resource_len,translation,dma_cpu,dma_device,dma_len;
+ __UINT32_TYPE__ sys_cfg,firmware_status,mac_valid,reserved;
+};
+_Static_assert(sizeof(struct falcon_wifi_boot_record)==96,"wifi boot ABI");
+#endif

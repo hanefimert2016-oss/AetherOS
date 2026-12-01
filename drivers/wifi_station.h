@@ -1,0 +1,45 @@
+#ifndef FALCON_WIFI_STATION_H
+#define FALCON_WIFI_STATION_H
+#include "wifi_scan.h"
+#include "wifi_link.h"
+enum falcon_station_state { FWS_IDLE,FWS_SCAN,FWS_SCAN_DONE,FWS_CONNECT,FWS_UP,FWS_ERROR };
+enum falcon_station_error { FWS_E_NONE,FWS_E_RADIO,FWS_E_TIMEOUT,FWS_E_AUTH,FWS_E_RANDOM,FWS_E_SECURITY };
+/* One caller, no reentrant callbacks. Radio TX must copy the complete MPDU
+ * before returning success; RX returns one FCS-stripped, CRC-checked MPDU.
+ * Tune is passive: never probe or transmit during scan. All callbacks must
+ * be bounded and fail on hardware error. rng must be cryptographically secure.
+ * No device is registered by a synthetic implementation in production. */
+struct falcon_wifi_radio {
+ void *ctx;
+ int (*ready)(void *);
+ int (*channel)(void *,unsigned);
+ int (*tx)(void *,const falcon_u8 *,falcon_size);
+ int (*rx)(void *,falcon_u8 *,falcon_size,falcon_size *,falcon_i16 *);
+ int (*rng)(void *,falcon_u8 *,falcon_size);
+ falcon_u32 (*ms)(void *);
+ falcon_u8 mac[6];falcon_u16 allowed_channels;
+};
+struct falcon_station_ap {
+ struct falcon_wifi_ap ap;
+ falcon_u8 rsn[FALCON_RSN_MAX];
+ falcon_u16 rsn_len;
+};
+struct falcon_wifi_station {
+ struct falcon_wifi_radio radio;
+ struct falcon_wifi_link link;
+ struct falcon_station_ap aps[FALCON_WIFI_SCAN_MAX];
+ falcon_size count;
+ enum falcon_station_state state;
+ enum falcon_station_error error;
+ falcon_u32 deadline,last_beacon;
+ unsigned channel;
+ falcon_u8 initialized,polling;
+};
+typedef void (*falcon_wifi_ethernet_rx)(void *,const falcon_u8 *,falcon_size);
+int falcon_station_init(struct falcon_wifi_station *,const struct falcon_wifi_radio *);
+int falcon_station_scan(struct falcon_wifi_station *);
+int falcon_station_connect(struct falcon_wifi_station *,falcon_size,const falcon_u8 *,falcon_size);
+void falcon_station_poll(struct falcon_wifi_station *,falcon_wifi_ethernet_rx,void *);
+int falcon_station_send(struct falcon_wifi_station *,const falcon_u8 *,falcon_size);
+void falcon_station_disconnect(struct falcon_wifi_station *);
+#endif

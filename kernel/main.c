@@ -22,6 +22,8 @@
 #include "falcon.h"
 #include "shfs.h"  /* RAM filesystem and persistent FalconFS mount/sync API */
 #include "version.h"
+#include "rtl8723be_boot_record.h"
+extern void falcon_wifi_boot_record_take(const void*,u32);
 
 #define MB2_MAGIC_BOOT      0x36D76289u
 #define MB2_TAG_END         0
@@ -62,8 +64,10 @@ static void parse_multiboot(u64 magic, u64 info_ptr)
 
     while (p < end) {
         mb2_tag_t *t = (mb2_tag_t *)p;
+        if ((u32)(end-p)<8u || t->size < 8u || t->size > (u32)(end-p)) break;
         if (t->type == MB2_TAG_END) break;
-        if (t->type == MB2_TAG_FRAMEBUFFER) {
+        if (t->type == FALCON_WIFI_BOOT_TAG) falcon_wifi_boot_record_take(p+8,t->size-8);
+        if (t->type == MB2_TAG_FRAMEBUFFER && t->size >= sizeof(mb2_fb_t)) {
             mb2_fb_t *f = (mb2_fb_t *)t;
             gfx_init((void *)(uintptr_t)f->addr, f->width, f->height, f->pitch, f->bpp);
         }

@@ -228,14 +228,15 @@ $(KERNEL_BIN): $(KERNEL)
 	objcopy -O binary $(KERNEL) $@
 	@test $$(wc -c < $@) -lt 67108864 || { echo "Kernel exceeds FalconBoot reserved 64MiB"; exit 1; }
 
-$(UEFI_EFI): $(KERNEL_BIN) boot/falcon_uefi/loader.c boot/falcon_uefi/uefi.h boot/falcon_uefi/handoff.S
+$(UEFI_EFI): $(KERNEL_BIN) boot/falcon_uefi/loader.c boot/falcon_uefi/uefi.h boot/falcon_uefi/handoff.S boot/falcon_uefi/wifi_probe.c boot/falcon_uefi/wifi_probe.h drivers/rtl8723be_boot_record.h
 	$(UEFI_CLANG) -target x86_64-pc-windows-msvc -ffreestanding -fshort-wchar -fno-stack-protector -fno-builtin -mno-red-zone -Wall -Wextra \
 	  -DFALCON_KERNEL_BYTES=$$(wc -c < $(KERNEL_BIN)) \
 	  -DFALCON_KERNEL_ENTRY=0x$$(nm -n $(KERNEL) | awk '$$3=="long_start"{print $$1;exit}')ULL \
 	  -c boot/falcon_uefi/loader.c -o $(BUILD)/falcon-loader.obj
+	$(UEFI_CLANG) -target x86_64-pc-windows-msvc -ffreestanding -fshort-wchar -fno-stack-protector -fno-builtin -mno-red-zone -Wall -Wextra -c boot/falcon_uefi/wifi_probe.c -o $(BUILD)/falcon-wifi-probe.obj
 	$(UEFI_CLANG) -target x86_64-pc-windows-msvc -c boot/falcon_uefi/handoff.S -o $(BUILD)/falcon-handoff.obj
 	$(UEFI_LINK) /subsystem:efi_application /entry:EfiMain /nodefaultlib \
-	  /out:$(UEFI_EFI) $(BUILD)/falcon-loader.obj $(BUILD)/falcon-handoff.obj
+	  /out:$(UEFI_EFI) $(BUILD)/falcon-loader.obj $(BUILD)/falcon-wifi-probe.obj $(BUILD)/falcon-handoff.obj
 	@echo "[OK] FalconBoot UEFI application $@"
 
 $(ISO): $(UEFI_EFI) $(KERNEL_BIN) firmware/LICENCE.rtlwifi_firmware.txt licenses/rtl8723b-calibration-BSD-2-Clause.txt

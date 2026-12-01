@@ -7,7 +7,8 @@
  * implementation until T1/T2 timers and link changes are handled.
  */
 #include "falcon.h"
-extern const u8 *rtl8139_mac(void);
+extern const u8 *native_net_mac(void);
+extern bool native_net_ready(void);
 extern bool native_net_dhcp_broadcast(const u8 *payload,u16 length);
 extern void native_net_dns_server(const u8 ip[4]);
 extern void native_net_config(u8 ip[4],u8 mask[4],u8 gw[4]);
@@ -43,7 +44,7 @@ static void send_message(u8 code){
     req[0]=1;req[1]=1;req[2]=6; /* BOOTREQUEST Ethernet MAC-48 */
     put32(req+4,tx_id);
     req[10]=0x80;               /* broadcast flag */
-    k_memcpy(req+28,rtl8139_mac(),6);
+    k_memcpy(req+28,native_net_mac(),6);
     put32(req+236,DHCP_MAGIC);
     u32 i=240;
     req[i++]=53;req[i++]=1;req[i++]=code;
@@ -55,7 +56,7 @@ static void send_message(u8 code){
     }
     req[i++]=55;req[i++]=3;req[i++]=1;req[i++]=3;req[i++]=6;
     req[i++]=61;req[i++]=7;req[i++]=1;
-    k_memcpy(req+i,rtl8139_mac(),6);i+=6;
+    k_memcpy(req+i,native_net_mac(),6);i+=6;
     req[i++]=255;
     if(i<300)i=300;
     (void)native_net_dhcp_broadcast(req,(u16)i);
@@ -67,7 +68,7 @@ void native_dhcp_receive(const u8 *payload,u32 length){
     if(!in_progress||!payload||length<BOOTP_FIXED+4u||length>1500u ||
        payload[0]!=2||payload[1]!=1||payload[2]!=6||
        be32(payload+4)!=tx_id||
-       !eq(payload+28,rtl8139_mac(),6) ||
+       !eq(payload+28,native_net_mac(),6) ||
        be32(payload+236)!=DHCP_MAGIC ||
        !valid_ip(payload+16))return;
     u8 type=0,srv[4]={0},mask[4]={0},router[4]={0},dns[4]={0};
@@ -107,24 +108,24 @@ void native_dhcp_receive(const u8 *payload,u32 length){
     }
 }
 bool native_dhcp_acquire(u8 ip[4],u8 mask[4],u8 router[4],u8 dns[4]){
-    if(in_progress || !ip||!mask||!router||!dns)return false;
+    if(in_progress || !ip||!mask||!router||!dns||!native_net_ready())return false;
     tx_id=(u32)rdtsc()^g_ticks^0xF41C0C01u;
     if(!tx_id)tx_id=1;
     received_type=0;in_progress=true;
     bool done=false;
-    for(u32 attempt=0;attempt<3 && received_type==0;attempt++){
+    for(u32 attempt=0;attempt<3 && native_net_ready() && received_type==0;attempt++){
         send_message(1); /* DHCP DISCOVER */
         u32 t=g_ticks;
-        while(received_type==0 && g_ticks-t<180u)native_net_poll();
+        while(native_net_ready() && received_type==0 && g_ticks-t<180u)native_net_poll();
     }
     if(received_type==2){
         received_type=3;
-        for(u32 attempt=0;attempt<3 && received_type==3;attempt++){
+        for(u32 attempt=0;attempt<3 && native_net_ready() && received_type==3;attempt++){
             send_message(3); /* DHCP REQUEST */
             u32 t=g_ticks;
-            while(received_type==3 && g_ticks-t<180u)native_net_poll();
+            while(native_net_ready() && received_type==3 && g_ticks-t<180u)native_net_poll();
         }
-        if(received_type==5){
+        if(received_type==5&&native_net_ready()){
             k_memcpy(ip,offered_ip,4);
             k_memcpy(mask,offer_mask,4);
             k_memcpy(router,offer_router,4);

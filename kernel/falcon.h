@@ -740,6 +740,11 @@ u32 xfs_count(void);
 bool xfs_fsck(u32 *files,u32 *bad_copies);
 
 /* Native IPv4/ICMP packet networking; not a TLS or full TCP stack. */
+struct falcon_wifi_station;
+bool native_net_bind_wifi(struct falcon_wifi_station *);
+bool native_net_ready(void);
+bool native_net_is_wifi(void);
+const u8 *native_net_mac(void);
 void native_net_poll(void);
 /* Guest-native TCP IPv4 client, single connection, QEMU-first. */
 bool native_net_ipv4_send(const u8 remote[4],u8 protocol,const u8 *payload,u16 bytes);

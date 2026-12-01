@@ -21,6 +21,7 @@
  * ============================================================================= */
 #include "falcon.h"
 extern bool falcon_rtl8723be_detected(void);
+extern void falcon_wifi_boot_report(char*,u32);
 #include "shfs.h"
 #include "falco_theme.h"
 #include "falco_html_text.h"
@@ -734,7 +735,7 @@ static void render_about(i32 wx, i32 wy, i32 ww, i32 wh, u32 frame)
         gfx_round_outline(left+cardw+gap,cy,cardw,124,14,PAL_HAIRLINE);
         gfx_text(left+16,cy+14,T("NETWORK","AG"),PAL_ACCENT);
         gfx_text(left+16,cy+43,net_present()?
-                 T("RTL8139 detected","RTL8139 algilandi"):
+                 (native_net_is_wifi()?T("Wi-Fi associated","Wi-Fi baglandi"):T("RTL8139 detected","RTL8139 algilandi")):
                  (falcon_rtl8723be_detected()?T("RTL8723BE: driver incomplete","RTL8723BE: surucu eksik"):T("No supported network card","Desteklenen ag karti yok")),PAL_TEXT);
         gfx_text(left+16,cy+76,
                  T("Native TLS not release-certified","Yerel TLS surum onayli degil"),
@@ -1372,7 +1373,7 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
             "FalconOS V2 Beta | help man doctor ver uname date cal\n"
             "Files: ls cd pwd cat cp mv rm mkdir touch grep find\n"
             "Apps: open falco search prg pkg\n"
-            "System: lspci hwcheck hwinfo lsblk df free update check\n"
+            "System: lspci hwcheck hwinfo wifiinfo lsblk df free update check\n"
             "Tip: man <command> | F2 Apps | F12 Power");
         return 0;
     }
@@ -1381,7 +1382,7 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
          * production disk safety or userspace process isolation. */
         sh_copy_bounded(out,cap,FALCON_RELEASE_LABEL " | QEMU test build\n");
         const char *facts[4] = {
-            net_present()?"NET: RTL8139 detected\n":"NET: NIC unavailable\n",
+            net_present()?(native_net_is_wifi()?"NET: Wi-Fi associated\n":"NET: RTL8139 detected\n"):"NET: NIC unavailable\n",
             diskdb_present()?"STORAGE: FalconFS test volume\n":"STORAGE: RAM-only session\n",
             "TLS: native trust not release-certified\n",
             "ISOLATION: no ring3 app sandbox\n"
@@ -1850,6 +1851,10 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
             k_strcat(out,"\n");
         }
         if(total>limit)k_strcat(out,"More devices detected; list truncated.\n");
+        return 0;
+    }
+    if(k_strcmp(cmd,"wifiinfo")==0){
+        falcon_wifi_boot_report(out,cap);
         return 0;
     }
     if(k_strcmp(cmd,"hwcheck")==0){
@@ -2507,7 +2512,7 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
             "less","xxd","hexdump","file","printf","yes","seq","expr","test",
             "[","sleep","history","hostname","id","groups","who","w","users",
             "uptime","cal","ps","top","jobs","kill","df","du","free","mount",
-            "lsblk","lspci","hwcheck","reboot","shutdown","poweroff","halt","which","type","hwinfo",
+            "lsblk","lspci","hwcheck","wifiinfo","reboot","shutdown","poweroff","halt","which","type","hwinfo",
             "uname","whoami","doctor","date","clear","help","true","false","exit",
             "man","open","xdg-open","prg","pkg","chrome","falco","heroic",
             "video","search","update","upgrade","ver","version","lscpu",NULL
@@ -3528,7 +3533,7 @@ static i32 falco_native_scroll;
 static char falco_native_result[4096];
 static void falco_native_open(void){
     if(!net_present()){
-        k_strcpy(falco_status,"Native Falco requires RTL8139 network");return;
+        k_strcpy(falco_status,"Native Falco requires an active network");return;
     }
     if(!falco_native_dhcp_started){
         falco_native_dhcp_started=true;(void)net_dhcp();
@@ -3592,7 +3597,7 @@ static void falco_search(void){
         return;
     }
     if(!net_present()){
-        k_strcpy(falco_status,"No RTL8139 network card is active");
+        k_strcpy(falco_status,"No network interface is active");
         return;
     }
     if(!falco_dhcp_done){falco_dhcp_done=true;(void)net_dhcp();}
@@ -4007,7 +4012,7 @@ static void browser_load(void){
         return;
     }
     if(!net_present()){
-        k_strcpy(browser_status,"No RTL8139 NIC. Set Virt-Manager network model to rtl8139.");
+        k_strcpy(browser_status,"No network link. For QEMU select rtl8139.");
         return;
     }
     if(!browser_dhcp_attempted){

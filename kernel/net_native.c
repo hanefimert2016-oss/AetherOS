@@ -3,6 +3,7 @@
  * TCP, DHCP and TLS are intentionally NOT implemented by this module.
  */
 #include "falcon.h"
+#include "wifi_station.h"
 extern bool rtl8139_init(void);
 extern bool rtl8139_ready(void);
 extern const u8 *rtl8139_mac(void);
@@ -25,6 +26,44 @@ static u16 dns_id;
 static u8 dns_reply[512];
 static u32 dns_reply_length;
 static u8 dns_ip[4]={10,0,2,3};
+static struct falcon_wifi_station *wifi;
+static bool wifi_was_up;
+static u32 wifi_tx,wifi_rx,wifi_tx_bytes,wifi_rx_bytes,wifi_tx_errors;
+extern void net_backend_changed(void);
+bool native_net_is_wifi(void){return wifi!=0;}
+bool native_net_ready(void){
+    return wifi ? wifi->state==FWS_UP && wifi->radio.ready(wifi->radio.ctx) : rtl8139_ready();
+}
+const u8 *native_net_mac(void){return wifi ? wifi->radio.mac : rtl8139_mac();}
+static void wifi_clear_route(void){
+    k_memset(guest_ip,0,4);k_memset(guest_mask,0,4);k_memset(gateway_ip,0,4);
+    k_memset(dns_ip,0,4);peer_known=false;dns_waiting=false;dns_received=false;echo_seen=false;
+}
+/* Explicit attachment of an authenticated, caller-owned station only.
+ * Do not silently switch a live Ethernet interface or existing sockets.
+ * The station and radio provider must remain alive until shutdown. */
+bool native_net_bind_wifi(struct falcon_wifi_station *s){
+    if(!s||!s->initialized||s->state!=FWS_UP||!s->radio.ready(s->radio.ctx))return false;
+    if(wifi==s)return true;
+    if(wifi||rtl8139_ready())return false;
+    wifi=s;wifi_was_up=true;wifi_clear_route();net_backend_changed();return true;
+}
+static bool native_send(const u8 *frame,u32 n){
+    if(!wifi)return rtl8139_send(frame,n);
+    if(!native_net_ready())return false;
+    if(!falcon_station_send(wifi,frame,n)){wifi_tx_errors++;return false;}
+    wifi_tx++;wifi_tx_bytes+=n;return true;
+}
+extern void rtl8139_stats(u32 *,u32 *,u32 *,u32 *,u32 *,u32 *);
+void native_net_stats(u32 *tx,u32 *rx,u32 *txb,u32 *rxb,u32 *txe,u32 *rxe){
+    if(!wifi){rtl8139_stats(tx,rx,txb,rxb,txe,rxe);return;}
+    if(tx)*tx=wifi_tx;
+    if(rx)*rx=wifi_rx;
+    if(txb)*txb=wifi_tx_bytes;
+    if(rxb)*rxb=wifi_rx_bytes;
+    if(txe)*txe=wifi_tx_errors;
+    if(rxe)*rxe=0;
+}
 
 
 static u16 rd16(const u8 *p){return (u16)(((u16)p[0]<<8)|p[1]);}
@@ -42,7 +81,7 @@ static u16 checksum(const u8 *p,u32 n){
 }
 static void ethernet(u8 *out,const u8 *dest,u16 protocol){
     k_memcpy(out,dest,6);
-    k_memcpy(out+6,rtl8139_mac(),6);
+    k_memcpy(out+6,native_net_mac(),6);
     wr16(out+12,protocol);
 }
 static void arp_request(const u8 target[4]){
@@ -52,21 +91,21 @@ static void arp_request(const u8 target[4]){
     ethernet(p,p,0x0806); /* broadcast destination is in first six bytes */
     wr16(p+14,1);wr16(p+16,0x0800);
     p[18]=6;p[19]=4;wr16(p+20,1);
-    k_memcpy(p+22,rtl8139_mac(),6);
+    k_memcpy(p+22,native_net_mac(),6);
     k_memcpy(p+28,guest_ip,4);
     k_memcpy(p+38,target,4);
-    (void)rtl8139_send(p,60);
+    (void)native_send(p,60);
 }
 static void arp_reply(const u8 incoming[42]){
     u8 p[60];k_memset(p,0,sizeof p);
     ethernet(p,incoming+22,0x0806);
     wr16(p+14,1);wr16(p+16,0x0800);
     p[18]=6;p[19]=4;wr16(p+20,2);
-    k_memcpy(p+22,rtl8139_mac(),6);
+    k_memcpy(p+22,native_net_mac(),6);
     k_memcpy(p+28,guest_ip,4);
     k_memcpy(p+32,incoming+22,6);
     k_memcpy(p+38,incoming+28,4);
-    (void)rtl8139_send(p,60);
+    (void)native_send(p,60);
 }
 static void native_receive(const u8 *frame,u32 n){
     if(n<14)return;
@@ -126,12 +165,12 @@ static void native_receive(const u8 *frame,u32 n){
            rd16(icmp+6)==echo_sequence)echo_seen=true;
     }
 }
-bool native_net_init(void){return rtl8139_init();}
+bool native_net_init(void){return wifi ? native_net_ready() : rtl8139_init();}
 void native_net_dns_server(const u8 addr[4]){
     if(addr)k_memcpy(dns_ip,addr,4);
 }
 bool native_net_dhcp_broadcast(const u8 *payload,u16 length){
-    if(!payload || length<240 || length>500 || !rtl8139_ready())return false;
+    if(!payload || length<240 || length>500 || !native_net_ready())return false;
     static u8 frame[14+20+8+500];
     static const u8 broadcast[6]={255,255,255,255,255,255};
     k_memset(frame,0,sizeof frame);
@@ -144,9 +183,18 @@ bool native_net_dhcp_broadcast(const u8 *payload,u16 length){
     u8 *udp=ip+20;wr16(udp,68);wr16(udp+2,67);
     wr16(udp+4,(u16)(8u+length));
     k_memcpy(udp+8,payload,length);
-    return rtl8139_send(frame,14u+20u+8u+length);
+    return native_send(frame,14u+20u+8u+length);
 }
-void native_net_poll(void){if(rtl8139_ready())rtl8139_poll(native_receive);}
+static void wifi_receive(void *ctx,const falcon_u8 *frame,falcon_size n){
+    (void)ctx;if(n>1514u)return;
+    wifi_rx++;wifi_rx_bytes+=(u32)n;native_receive(frame,(u32)n);
+}
+void native_net_poll(void){
+    if(!wifi){if(rtl8139_ready())rtl8139_poll(native_receive);return;}
+    falcon_station_poll(wifi,wifi_receive,0);
+    bool up=native_net_ready();
+    if(up!=wifi_was_up){wifi_clear_route();wifi_was_up=up;net_backend_changed();}
+}
 void native_net_config(u8 ip[4],u8 mask[4],u8 gw[4]){
     k_memcpy(guest_ip,ip,4);k_memcpy(guest_mask,mask,4);k_memcpy(gateway_ip,gw,4);
     peer_known=false;
@@ -155,7 +203,7 @@ bool native_net_arp_known(void){return peer_known;}
 void native_net_arp_mac(u8 out[6]){if(peer_known)k_memcpy(out,peer_mac,6);}
 u32 native_net_rx_count(void){return packets_seen;}
 bool native_net_ping(const u8 ip[4]){
-    if(!rtl8139_ready())return false;
+    if(!native_net_ready())return false;
     /* All addresses outside subnet are resolved through gateway. */
     const u8 *nexthop=ip;
     for(i32 i=0;i<4;i++)if((ip[i]&guest_mask[i])!=(guest_ip[i]&guest_mask[i])){
@@ -195,7 +243,7 @@ bool native_net_ping(const u8 ip[4]){
     ic[12]='o';ic[13]='n';ic[14]='O';ic[15]='S';
     wr16(ic+2,checksum(ic,16));
     echo_seen=false;
-    if(!rtl8139_send(packet,sizeof packet))return false;
+    if(!native_send(packet,sizeof packet))return false;
 #ifdef FALCON_QEMU_NET_TEST
     outb(0xE9,'t');
 #endif
@@ -264,7 +312,7 @@ static bool neighbor(const u8 target[4]) {
 }
 static bool udp_send(const u8 remote[4],u16 source_port,u16 dest_port,
                      const u8 *payload,u16 bytes){
-    if(!rtl8139_ready() || bytes>512u || !neighbor(remote))return false;
+    if(!native_net_ready() || bytes>512u || !neighbor(remote))return false;
     static u8 frame[14+20+8+512];
     u32 frame_size=14u+20u+8u+(u32)bytes;
     k_memset(frame,0,frame_size);
@@ -281,14 +329,14 @@ static bool udp_send(const u8 remote[4],u16 source_port,u16 dest_port,
     wr16(udp+4,(u16)(8u+(u32)bytes));
     /* Zero UDP checksum is permitted for IPv4. */
     if(bytes)k_memcpy(udp+8,payload,bytes);
-    return rtl8139_send(frame,frame_size);
+    return native_send(frame,frame_size);
 }
 
 /* Native IPv4 output for TCP sockets; shares the verified RTL8139 + ARP
  * transport with UDP/ICMP. No fragmentation, maximum TCP payload 1460. */
 bool native_net_ipv4_send(const u8 remote[4],u8 protocol,
                           const u8 *payload,u16 bytes){
-    if(!remote||!payload||!bytes||bytes>1460 || !rtl8139_ready() ||
+    if(!remote||!payload||!bytes||bytes>1460 || !native_net_ready() ||
        !neighbor(remote))return false;
     static u8 ethernet_frame[14+20+1460];
     u32 n=14u+20u+(u32)bytes;
@@ -302,14 +350,14 @@ bool native_net_ipv4_send(const u8 remote[4],u8 protocol,
     k_memcpy(ip+16,remote,4);
     wr16(ip+10,checksum(ip,20));
     k_memcpy(ip+20,payload,bytes);
-    return rtl8139_send(ethernet_frame,n);
+    return native_send(ethernet_frame,n);
 }
 void native_net_local_ipv4(u8 out[4]){
     if(out)k_memcpy(out,guest_ip,4);
 }
 
 bool native_net_dns_query(const char *hostname,u8 address[4]){
-    if(!hostname || !address || !rtl8139_ready())return false;
+    if(!hostname || !address || !native_net_ready())return false;
     static u8 request[512];
     k_memset(request,0,sizeof request);
     u32 at=12,seg=0;

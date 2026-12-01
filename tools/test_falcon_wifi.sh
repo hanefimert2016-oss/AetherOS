@@ -26,3 +26,10 @@ cc -std=c11 -Wall -Wextra -Werror -Idrivers tests/rtl8723be_platform_test.c "$tm
 cc "${flags[@]}" -c drivers/rtl8723be_rfcal.c -o "$tmp/rfcal.o"
 cc -std=c11 -Wall -Wextra -Werror -Idrivers tests/rtl8723be_rfcal_test.c "$tmp/rfcal.o" -o "$tmp/rfcal-test"
 "$tmp/rfcal-test"
+
+cc "${flags[@]}" -c drivers/wifi_station.c -o "$tmp/station.o"
+cc "${flags[@]}" -c drivers/rtl8723be_packet.c -o "$tmp/packet.o"
+cc -std=c11 -Wall -Wextra -Werror -Idrivers tests/wifi_station_test.c "$tmp/station.o" "$tmp/falcon_wifi_combined.o" -o "$tmp/station-test"
+"$tmp/station-test"
+cc -std=c11 -Wall -Wextra -Werror -Idrivers tests/rtl8723be_packet_test.c "$tmp/packet.o" "$tmp/platform.o" "$tmp/hardware.o" -o "$tmp/packet-test"
+"$tmp/packet-test"
