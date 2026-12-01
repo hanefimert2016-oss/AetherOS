@@ -1,0 +1,21 @@
+/* Original FalconOS infrastructure station frame assembly, IEEE 802.11.
+ * 802.2 LLC/SNAP (RFC 1042) encapsulation; Ethernet II only. */
+#include "wifi_link.h"
+#include "wpa2_psk.h"
+typedef falcon_u8 u8;typedef falcon_size sz;
+static void cp(u8*d,const u8*s,sz n){while(n--)*d++=*s++;}
+static void zero(u8*d,sz n){while(n--)*d++=0;}
+static int eq(const u8*a,const u8*b,sz n){while(n--)if(*a++!=*b++)return 0;return 1;}
+static unsigned le16(const u8*p){return p[0]|((unsigned)p[1]<<8);}
+static void put16(u8*p,unsigned v){p[0]=(u8)v;p[1]=(u8)(v>>8);}
+static const u8 snap[]={0xaa,0xaa,3,0,0,0};
+static const u8 eaptype[]={0x88,0x8e};
+static void hdr(struct falcon_wifi_link*l,u8*f,unsigned fc,const u8*dest){zero(f,24);put16(f,fc);cp(f+4,l->wpa.ap,6);cp(f+10,l->wpa.sta,6);cp(f+16,dest,6);put16(f+22,(l->sequence++&0xfffu)<<4);}
+void falcon_wifi_link_end(struct falcon_wifi_link*l){if(l)falcon_wifi_secret_clear(l,sizeof *l);}
+sz falcon_wifi_link_begin(struct falcon_wifi_link*l,const u8 pmk[32],const u8 ap[6],const u8 sta[6],const u8 snonce[32],const u8*ssid,sz sn,const u8*rsn,sz rn,u8*out,sz cap){if(!l||!ssid||!sn||sn>32||!out||cap<30)return 0;falcon_wifi_link_end(l);if(!falcon_wpa_begin(&l->wpa,pmk,ap,sta,snonce,rsn,rn))return 0;cp(l->ssid,ssid,sn);l->ssid_len=(u8)sn;l->state=FALCON_LINK_AUTH;hdr(l,out,0x00b0,l->wpa.ap);put16(out+24,0);put16(out+26,1);put16(out+28,0);return 30;}
+static int mgmt_from(const struct falcon_wifi_link*l,const u8*f,sz n){return f&&n>=24&&(f[0]&15)==0&&!(f[1]&0xc7)&&!(f[22]&15)&&eq(f+4,l->wpa.sta,6)&&eq(f+10,l->wpa.ap,6)&&eq(f+16,l->wpa.ap,6);}
+sz falcon_wifi_link_mgmt(struct falcon_wifi_link*l,const u8*f,sz n,u8*out,sz cap){if(!l||!mgmt_from(l,f,n))return 0;if((f[0]==0xa0||f[0]==0xc0)&&n>=26){falcon_wifi_link_end(l);return 0;}if(l->state==FALCON_LINK_AUTH&&f[0]==0xb0&&n>=30){if(le16(f+24)||le16(f+26)!=2||le16(f+28)){falcon_wifi_link_end(l);return 0;}static const u8 rates[]={1,8,0x82,0x84,0x8b,0x96,12,18,24,36,50,4,48,72,96,108};sz need=28+2+l->ssid_len+sizeof rates+22;if(!out||cap<need)return 0;hdr(l,out,0,l->wpa.ap);put16(out+24,0x11);put16(out+26,10);out[28]=0;out[29]=l->ssid_len;cp(out+30,l->ssid,l->ssid_len);sz pos=30+l->ssid_len;cp(out+pos,rates,sizeof rates);pos+=sizeof rates;pos+=falcon_wpa_station_rsn(out+pos,cap-pos);l->state=FALCON_LINK_ASSOC;return pos;}if(l->state==FALCON_LINK_ASSOC&&f[0]==0x10&&n>=30){unsigned aid=le16(f+28);if(le16(f+26)||(aid&0xc000)!=0xc000||!(aid&0x3fff)||(aid&0x3fff)>2007){falcon_wifi_link_end(l);return 0;}l->aid=(falcon_u16)(aid&0x3fff);l->state=FALCON_LINK_EAPOL;}return 0;}
+sz falcon_wifi_link_eapol(struct falcon_wifi_link*l,const u8*f,sz n,u8*out,sz cap){if(!l||(l->state!=FALCON_LINK_EAPOL&&l->state!=FALCON_LINK_UP)||!f||n<32||f[0]!=8||(f[1]&0xc7)!=2||(f[22]&15)||!eq(f+4,l->wpa.sta,6)||!eq(f+10,l->wpa.ap,6)||!eq(f+16,l->wpa.ap,6)||!eq(f+24,snap,6)||!eq(f+30,eaptype,2)||!out||cap<32)return 0;u8 r[FALCON_EAPOL_MAX];sz got=falcon_wpa_receive(&l->wpa,f+10,f+32,n-32,r,cap-32<sizeof r?cap-32:sizeof r);if(!got)return 0;hdr(l,out,0x0108,l->wpa.ap);cp(out+24,snap,6);cp(out+30,eaptype,2);cp(out+32,r,got);falcon_wifi_secret_clear(r,sizeof r);return 32+got;}
+int falcon_wifi_link_m4_sent(struct falcon_wifi_link*l){if(!l||!falcon_wpa_m4_sent(&l->wpa))return 0;l->state=FALCON_LINK_UP;return 1;}
+sz falcon_wifi_link_tx(struct falcon_wifi_link*l,const u8*eth,sz n,u8*out,sz cap){if(!l||l->state!=FALCON_LINK_UP||!eth||n<14||n>1514||!eq(eth+6,l->wpa.sta,6)||((unsigned)eth[12]*256+eth[13])<1536||eq(eth+12,eaptype,2)||!out||cap<n+34)return 0;u8 plain[1532];hdr(l,plain,0x0108,eth);cp(plain+24,snap,6);cp(plain+30,eth+12,n-12);sz got=falcon_wpa_protect(&l->wpa,plain,n+18,out,cap);falcon_wifi_secret_clear(plain,sizeof plain);return got;}
+sz falcon_wifi_link_rx(struct falcon_wifi_link*l,const u8*f,sz n,u8*out,sz cap){if(!l||l->state!=FALCON_LINK_UP||!f||!out||n<48||n>1550)return 0;u8 plain[1534];sz h=(f[0]&0x80)?26:24;if(n<h+24||cap<n-h-10)return 0;sz got=falcon_wpa_unprotect(&l->wpa,f,n,plain,sizeof plain);sz result=0;if(got>=h+8&&eq(plain+h,snap,6)&&!eq(plain+h+6,eaptype,2)&&((unsigned)plain[h+6]*256+plain[h+7])>=1536){result=got-h+6;if(result>1514||result>cap)result=0;else{cp(out,plain+4,6);cp(out+6,plain+16,6);cp(out+12,plain+h+6,got-h-6);}}falcon_wifi_secret_clear(plain,sizeof plain);return result;}

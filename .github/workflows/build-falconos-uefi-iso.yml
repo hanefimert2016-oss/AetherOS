@@ -2,7 +2,7 @@ name: FalconOS UEFI ISO Builder
 
 on:
   push:
-    branches: [ci/falconos-iso-build]
+    branches: [ci/falconos-iso-build, work/rtl8723be-wifi]
   workflow_dispatch:
     inputs:
       with_intro:
@@ -85,6 +85,13 @@ jobs:
           python3 "$overlay" "$PWD" --check
           python3 "$overlay" "$PWD"
 
+      - name: Test experimental Wi-Fi protocols
+        run: |
+          set -Eeuo pipefail
+          . .falcon-ci-venv/bin/activate
+          python -m pip install cryptography
+          bash tools/test_falcon_wifi.sh
+
       - name: Build FalconOS x86_64 UEFI ISO
         shell: bash
         run: |
@@ -132,7 +139,7 @@ jobs:
                    '-cdrom',str(Path('dist/FalconOS-UEFI-x86_64.iso').resolve()),
                    '-boot','order=d','-display','none','-vga','std','-serial','none',
                    '-debugcon',f'file:{debug}','-global','isa-debugcon.iobase=0xe9',
-                   '-monitor',f'unix:{mon},server=on,wait=off','-no-reboot']
+                   '-qmp',f'unix:{mon},server=on,wait=off','-monitor','none','-no-reboot']
               proc=subprocess.Popen(cmd,stderr=subprocess.PIPE)
               try:
                   deadline=time.monotonic()+120
@@ -143,13 +150,10 @@ jobs:
                   else:raise RuntimeError('No UEFI kernel handoff in debug output')
                   print('PASS: genuine FalconBoot UEFI handoff')
                   time.sleep(4)
-                  with socket.socket(socket.AF_UNIX) as sock:
-                      sock.settimeout(20);sock.connect(str(mon))
-                      sock.sendall(f'screendump {shot}\n'.encode())
-                  for _ in range(60):
-                      if shot.is_file() and shot.stat().st_size>1024:break
-                      time.sleep(.25)
-                  if not shot.is_file():raise RuntimeError('No screenshot')
+                  import sys
+                  sys.path.insert(0, 'tools')
+                  from uefi_qmp_capture import capture
+                  capture(mon,shot)
                   im=Image.open(shot); im.save('dist/FalconOS-Screenshot.png')
                   print('PASS: UEFI framebuffer screenshot',im.size)
               finally:

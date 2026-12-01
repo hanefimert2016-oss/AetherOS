@@ -6,6 +6,10 @@
  * no arbitrary unverified physical pointer is dereferenced.
  */
 #include "falcon.h"
+#include "rtl8723be_pci.h"
+static struct falcon_rtl8723be_pci rtl8723be_pci_info;
+static bool rtl8723be_seen;
+bool falcon_rtl8723be_detected(void){return rtl8723be_seen;}
 typedef struct {
     u16 vendor,device;
     u8 bus,dev,fun,revision;
@@ -112,6 +116,7 @@ void pci_extended_probe(void){
     k_memset(&gpu,0,sizeof gpu);
     found_nvme=found_usb3=found_gpu=0;
     inventory_used=0;
+    rtl8723be_seen=false;
     for(u32 bus=0;bus<256;bus++)for(u32 dev=0;dev<32;dev++){
         u32 head=config(bus,dev,0,0x0C);
         for(u32 fn=0;fn<8;fn++){
@@ -120,6 +125,8 @@ void pci_extended_probe(void){
             if((identity&65535u)==65535u || identity==0)continue;
             u32 cls=config(bus,dev,fn,8);
             u32 category=cls>>8;
+            if(!rtl8723be_seen && identity==0xb72310ecu)
+                rtl8723be_seen=falcon_rtl8723be_probe(config,bus,dev,fn,&rtl8723be_pci_info)!=0;
             if(inventory_used<PCI_INVENTORY_LIMIT){
                 pci_inventory_entry_t *entry=&inventory[inventory_used++];
                 entry->id=identity;

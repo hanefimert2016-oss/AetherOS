@@ -20,6 +20,7 @@
  *      Browser    - fake URL bar + bookmark cards
  * ============================================================================= */
 #include "falcon.h"
+extern bool falcon_rtl8723be_detected(void);
 #include "shfs.h"
 #include "falco_theme.h"
 #include "falco_html_text.h"
@@ -734,7 +735,7 @@ static void render_about(i32 wx, i32 wy, i32 ww, i32 wh, u32 frame)
         gfx_text(left+16,cy+14,T("NETWORK","AG"),PAL_ACCENT);
         gfx_text(left+16,cy+43,net_present()?
                  T("RTL8139 detected","RTL8139 algilandi"):
-                 T("No supported network card","Desteklenen ag karti yok"),PAL_TEXT);
+                 (falcon_rtl8723be_detected()?T("RTL8723BE: driver incomplete","RTL8723BE: surucu eksik"):T("No supported network card","Desteklenen ag karti yok")),PAL_TEXT);
         gfx_text(left+16,cy+76,
                  T("Native TLS not release-certified","Yerel TLS surum onayli degil"),
                  PAL_TEXT_DIM);
@@ -1829,12 +1830,13 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
                 vendor==0x1AF4u?"VirtIO ":
                 vendor==0x1234u?"QEMU ":"";
             k_strcat(out,maker);
+            if(id==0xb72310ecu)k_strcat(out,"RTL8723BE ");
             k_strcat(out,class_name);k_strcat(out," (class ");
             k_itoa(cls,n,16);k_strcat(out,n);
             u32 bound=pci_inventory_field(i,6);
             k_strcat(out,bound==2?") [RTL8139 ACTIVE]":
                              bound==1?") [RTL8139 pending]":
-                                      ") [probe only]");
+                             id==0xb72310ecu?") [driver incomplete]":") [probe only]");
             if(verbose){
                 u32 caps=pci_inventory_field(i,5);
                 if(caps){
