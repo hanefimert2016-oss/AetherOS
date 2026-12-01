@@ -238,7 +238,7 @@ $(UEFI_EFI): $(KERNEL_BIN) boot/falcon_uefi/loader.c boot/falcon_uefi/uefi.h boo
 	  /out:$(UEFI_EFI) $(BUILD)/falcon-loader.obj $(BUILD)/falcon-handoff.obj
 	@echo "[OK] FalconBoot UEFI application $@"
 
-$(ISO): $(UEFI_EFI) $(KERNEL_BIN) firmware/LICENCE.rtlwifi_firmware.txt
+$(ISO): $(UEFI_EFI) $(KERNEL_BIN) firmware/LICENCE.rtlwifi_firmware.txt licenses/rtl8723b-calibration-BSD-2-Clause.txt
 	@rm -rf $(ISO_DIR)
 	@mkdir -p $(ISO_DIR)
 	@truncate -s 25165824 $(ISO_DIR)/falcon-esp.img
@@ -248,6 +248,7 @@ $(ISO): $(UEFI_EFI) $(KERNEL_BIN) firmware/LICENCE.rtlwifi_firmware.txt
 	mcopy -i $(ISO_DIR)/falcon-esp.img $(KERNEL_BIN) ::/FALCONOS/KERNEL.BIN
 	mkdir -p $(ISO_DIR)/licenses
 	cp firmware/LICENCE.rtlwifi_firmware.txt $(ISO_DIR)/licenses/Realtek-Firmware.txt
+	cp licenses/rtl8723b-calibration-BSD-2-Clause.txt $(ISO_DIR)/licenses/
 	xorriso -as mkisofs -r -J -V FALCONOS_V2 -e falcon-esp.img -no-emul-boot -o $(ISO) $(ISO_DIR)
 	@echo "[OK] GRUB-free FalconOS V2 UEFI ISO $@ (native FalconBoot/1)"
 

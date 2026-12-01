@@ -22,3 +22,7 @@ cc -std=c11 -Wall -Wextra -Werror -Idrivers tests/rtl8723be_transport_test.c "$t
 cc "${flags[@]}" -c drivers/rtl8723be_platform.c -o "$tmp/platform.o"
 cc -std=c11 -Wall -Wextra -Werror -Idrivers tests/rtl8723be_platform_test.c "$tmp/platform.o" "$tmp/hardware.o" -o "$tmp/platform-test"
 "$tmp/platform-test"
+
+cc "${flags[@]}" -c drivers/rtl8723be_rfcal.c -o "$tmp/rfcal.o"
+cc -std=c11 -Wall -Wextra -Werror -Idrivers tests/rtl8723be_rfcal_test.c "$tmp/rfcal.o" -o "$tmp/rfcal-test"
+"$tmp/rfcal-test"
