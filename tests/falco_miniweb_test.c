@@ -41,6 +41,15 @@ int main(void){
     assert(falco_miniweb_parse(&page,"<body style=\"color:#ddeeff;background-color:#112233\"><p id=\"bodytext\">Text</p><a id=\"link\" href=\"/docs\">Docs</a></body>"));
     assert(page.page_bg==0x112233 && node(&page,"bodytext")->color==0xddeeff);
     assert(strcmp(node(&page,"link")->href,"/docs")==0);
-    puts("PASS: MiniWeb/3 CSS id/class + body color + links + safe JS literal DOM + native buttons");
+    assert(falco_miniweb_parse(&page,"<style>.r{display:flex;gap:12px;padding:0}.g{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;padding:0}@keyframes pulse{from{background-color:#000000;transform:translateX(0px)}to{background-color:#ffffff;transform:translateX(20px)}}.anim{animation:pulse 2s infinite}</style><div class='r'><p id='left'>Left</p><p id='right'>Right</p></div><div class='g'><p id='one'>One</p><p id='two'>Two</p><p id='three'>Three</p></div><p class='anim' id='animated'>Animation</p>"));
+    static fmw_box_t boxes[FMW_NODES];assert(fmw_layout(&page,640,boxes)>0);
+    i32 a=(i32)(node(&page,"left")-page.nodes),b=(i32)(node(&page,"right")-page.nodes);
+    assert(page.nodes[a].parent==page.nodes[b].parent&&boxes[a].y==boxes[b].y);
+    assert(boxes[b].x>=boxes[a].x+boxes[a].w+12);
+    a=(i32)(node(&page,"one")-page.nodes);b=(i32)(node(&page,"two")-page.nodes);i32 d=(i32)(node(&page,"three")-page.nodes);
+    assert(boxes[a].y==boxes[b].y&&boxes[d].y>boxes[a].y&&boxes[d].x==boxes[a].x);
+    a=(i32)(node(&page,"animated")-page.nodes);fmw_visual_t v=fmw_visual(&page,(u32)a,1000);
+    assert(v.dx==10&&v.bg==0x7f7f7fu);assert(fmw_visual(&page,(u32)a,2000).dx==0);
+    puts("PASS: MiniWeb/4 CSS, hierarchical Flex/Grid, animated color/translate, safe DOM");
     return 0;
 }

@@ -57,12 +57,43 @@ static u32 color(const char*v,u32 previous){
     if(eq(v,"transparent"))return 0xFFFFFFFFu;
     return previous;
 }
+static u32 number(const char*s,u32 limit){
+    u32 n=0;while(*s>='0'&&*s<='9'){if(n>limit/10u)return limit;n=n*10u+(u32)(*s++-'0');if(n>limit)return limit;}return n;
+}
+static u32 duration_ms(const char*s){
+    u32 whole=number(s,120000u);while(*s>='0'&&*s<='9')s++;
+    u32 fraction=0,scale=1;
+    if(*s=='.'){s++;while(*s>='0'&&*s<='9'){if(scale<1000u){scale*=10;fraction=fraction*10+(u32)(*s-'0');}s++;}}
+    if(eq(s,"ms"))return whole<=120000u?whole:0;
+    if(eq(s,"s")&&whole<=120u)return whole*1000u+fraction*1000u/scale;
+    return 0;
+}
+static i16 signed_px(const char*s){
+    bool neg=*s=='-';if(neg)s++;i16 v=(i16)number(s,1000u);return neg?-v:v;
+}
+static u8 columns(const char*s){
+    if(starts(s,"repeat(")){u32 n=number(s+7,12);return n?(u8)n:1;}
+    u8 n=0;const char*p=s;
+    while(*p){while(space(*p))p++;if(!*p)break;n++;while(*p&&!space(*p))p++;if(n>=12)return 12;}
+    return n?n:1;
+}
+static u8 alignment(const char*s){return eq(s,"center")?FMW_CENTER:(eq(s,"end")||eq(s,"flex-end"))?FMW_END:eq(s,"space-between")?FMW_BETWEEN:FMW_START;}
+static void animation_short(fmw_node_t*n,const char*v){
+    char part[40];const char*p=v;
+    while(*p){while(space(*p))p++;const char*b=p;while(*p&&!space(*p))p++;
+        slice(part,sizeof part,b,p);if(!part[0])break;
+        u32 ms=duration_ms(part);
+        if(ms)n->duration=ms;
+        else if(eq(part,"infinite"))n->repeat=1;
+        else if(!eq(part,"linear")&&!eq(part,"ease")&&!eq(part,"ease-in")&&!eq(part,"ease-out")&&!eq(part,"ease-in-out")&&!eq(part,"forwards")&&!eq(part,"normal")&&!eq(part,"both")&&!eq(part,"1"))strcopy(n->animation,sizeof n->animation,part);
+    }
+}
 static void declarations(fmw_node_t*n,const char*data,u32 len){
     const char*p=data,*end=data+len;
     for(u32 guard=0;guard<32&&p<end;guard++){
         const char*b=p;while(p<end&&*p!=':'&&*p!=';')p++;
         if(p>=end||*p!=':'){while(p<end&&*p!=';')p++;if(p<end)p++;continue;}
-        char key[32],value[42];slice(key,sizeof key,b,p++);b=p;
+        char key[32],value[100];slice(key,sizeof key,b,p++);b=p;
         while(p<end&&*p!=';')p++;
         slice(value,sizeof value,b,p);if(p<end)p++;
         if(eq(key,"color"))n->color=color(value,n->color);
@@ -73,24 +104,99 @@ static void declarations(fmw_node_t*n,const char*data,u32 len){
             if(px>=10&&px<=72)n->font_px=(u16)px;
         }else if(eq(key,"text-align"))n->align=eq(value,"center")?1:(eq(value,"right")?2:0);
         else if(eq(key,"font-weight"))n->bold=eq(value,"bold")||eq(value,"700");
-        else if(eq(key,"display")&&eq(value,"none"))n->hidden=1;
+        else if(eq(key,"display")){
+            n->hidden=eq(value,"none");
+            n->display=eq(value,"flex")?FMW_FLEX:eq(value,"grid")?FMW_GRID:FMW_BLOCK;
+        }else if(eq(key,"flex-direction"))n->column=eq(value,"column");
+        else if(eq(key,"flex-wrap"))n->wrap=eq(value,"wrap");
+        else if(eq(key,"gap"))n->gap=(u16)number(value,64);
+        else if(eq(key,"padding"))n->padding=(u16)number(value,64);
+        else if(eq(key,"width")){
+            n->width=(u16)number(value,2560);
+            u32 l=(u32)k_strlen(value);n->width_pct=l&&value[l-1]=='%';
+            if(n->width_pct&&n->width>100)n->width=100;
+        }else if(eq(key,"height")||eq(key,"min-height"))n->height=(u16)number(value,2000);
+        else if(eq(key,"flex-basis"))n->basis=(u16)number(value,2560);
+        else if(eq(key,"flex-grow")||eq(key,"flex"))n->grow=(u8)number(value,16);
+        else if(eq(key,"grid-template-columns"))n->grid_cols=columns(value);
+        else if(eq(key,"justify-content"))n->justify=alignment(value);
+        else if(eq(key,"align-items"))n->items=alignment(value);
+        else if(eq(key,"animation"))animation_short(n,value);
+        else if(eq(key,"animation-name"))strcopy(n->animation,sizeof n->animation,value);
+        else if(eq(key,"animation-duration"))n->duration=duration_ms(value);
+        else if(eq(key,"animation-iteration-count"))n->repeat=eq(value,"infinite");
+        else if(eq(key,"transform")){
+            if(starts(value,"translateX("))n->dx=signed_px(value+11);
+            if(starts(value,"translateY("))n->dy=signed_px(value+11);
+        }else if(eq(key,"opacity")){
+            u32 v=number(value,1);const char*q=value;
+            while(*q>='0'&&*q<='9')q++;
+            u32 a=0,scale=1;if(*q=='.'){q++;while(*q>='0'&&*q<='9'&&scale<1000){scale*=10;a=a*10+(u32)(*q++-'0');}}
+            n->opacity=(u8)(v?255:a*255u/scale);
+        }
     }
 }
 typedef struct{char selector[36];char decl[240];} rule_t;
 static rule_t rules[FMW_STYLES];
 static u32 rule_count;
+static const char *block_end(const char*p,const char*end){
+    u32 depth=1;char q=0;
+    while(p<end){char ch=*p;if(q){if(ch==q)q=0;}
+        else if(ch=='"'||ch==39)q=ch;
+        else if(ch=='{'){if(++depth>16)return end;}
+        else if(ch=='}'&&--depth==0)return p;
+        p++;
+    }return end;
+}
+static void node_defaults(fmw_node_t*n,i16 parent,u32 fg){
+    k_memset(n,0,sizeof *n);n->parent=parent;n->color=fg;n->bg=0xffffffffu;
+    n->font_px=16;n->gap=8;n->padding=6;n->grid_cols=2;n->opacity=255;
+}
+static u8 anim_mask(const fmw_node_t*n){
+    return (n->color!=0xffffffffu?1:0)|(n->bg!=0xffffffffu?2:0)|
+        (n->dx!=32767?4:0)|(n->dy!=32767?8:0)|(n->opacity!=254?16:0);
+}
+static void parse_keyframes(fmw_page_t*page,const char*name,const char*p,const char*end){
+    if(page->anim_count>=FMW_ANIMS||!*name)return;
+    fmw_animation_t*a=&page->anims[page->anim_count];
+    strcopy(a->name,sizeof a->name,name);
+    node_defaults(&a->from,-1,0xffffffffu);node_defaults(&a->to,-1,0xffffffffu);
+    a->from.dx=a->from.dy=a->to.dx=a->to.dy=32767;a->from.opacity=a->to.opacity=254;
+    while(p<end){
+        const char*b=p;while(p<end&&*p!='{')p++;if(p==end)break;
+        char key[24];slice(key,sizeof key,b,p++);const char*e=block_end(p,end);
+        fmw_node_t*n=eq(key,"from")||eq(key,"0%")?&a->from:eq(key,"to")||eq(key,"100%")?&a->to:0;
+        if(n)declarations(n,p,(u32)(e-p));
+        p=e<end?e+1:end;
+    }
+    a->from_mask=anim_mask(&a->from);a->to_mask=anim_mask(&a->to);
+    if(a->from_mask||a->to_mask)page->anim_count++;
+}
 static void parse_css(fmw_page_t*page,const char*begin,const char*end){
     const char*p=begin;
     while(p<end&&rule_count<FMW_STYLES){
+        while(p<end&&space(*p))p++;
+        if(end-p>=2&&p[0]=='/'&&p[1]=='*'){p+=2;while(end-p>=2&&!(p[0]=='*'&&p[1]=='/'))p++;p=end-p>=2?p+2:end;continue;}
         const char*b=p;
-        while(p<end&&*p!='{'&&*p!='}')p++;
+        while(p<end&&*p!='{'&&*p!='}'&&*p!=';')p++;
         if(p>=end)break;
-        if(*p=='}'){p++;continue;}
-        rule_t*r=&rules[rule_count];slice(r->selector,sizeof r->selector,b,p++);
-        b=p;while(p<end&&*p!='}')p++;
-        slice(r->decl,sizeof r->decl,b,p);
-        if(p<end)p++;
-        if(r->selector[0]&&r->decl[0])rule_count++;
+        if(*p!='{'){p++;continue;}
+        char selector[100];slice(selector,sizeof selector,b,p++);
+        const char*e=block_end(p,end);if(e==end)break;
+        if(starts(selector,"@keyframes ")){
+            char name[32];strcopy(name,sizeof name,selector+11);trim(name);parse_keyframes(page,name,p,e);
+        }else if(selector[0]!='@'){
+            /* Handle comma-separated simple selectors independently. */
+            const char*s=selector;
+            while(*s&&rule_count<FMW_STYLES){
+                const char*q=s;while(*q&&*q!=',')q++;
+                rule_t*r=&rules[rule_count];slice(r->selector,sizeof r->selector,s,q);
+                slice(r->decl,sizeof r->decl,p,e);
+                if(r->selector[0]&&r->decl[0])rule_count++;
+                s=*q?q+1:q;
+            }
+        }
+        p=e+1;
     }
     page->css_rules=rule_count;
 }
@@ -128,7 +234,7 @@ static void attr(const char*b,const char*end,const char*key,char*out,u32 cap){
 static bool is_node(const char*t){
     return eq(t,"h1")||eq(t,"h2")||eq(t,"h3")||eq(t,"p")||eq(t,"div")||
            eq(t,"section")||eq(t,"article")||eq(t,"li")||eq(t,"button")||
-           eq(t,"a")||eq(t,"blockquote")||eq(t,"label")||eq(t,"h4")||eq(t,"pre")||eq(t,"code");
+           eq(t,"a")||eq(t,"blockquote")||eq(t,"label")||eq(t,"h4")||eq(t,"pre")||eq(t,"code")||eq(t,"main")||eq(t,"header")||eq(t,"footer")||eq(t,"nav")||eq(t,"aside")||eq(t,"ul")||eq(t,"ol")||eq(t,"form");
 }
 static void push_text(fmw_node_t*n,const char*p,const char*end){
     u32 used=(u32)k_strlen(n->text);
@@ -186,7 +292,7 @@ static u32 mutate(fmw_page_t*page,const char*js,u32 length){
 bool falco_miniweb_parse(fmw_page_t*page,const char*html){
     if(!page||!html)return false;
     k_memset(page,0,sizeof *page);page->page_bg=0xFFFFFFu;page->page_fg=0x273346u;
-    rule_count=0;
+    rule_count=0;node_defaults(&page->root,-1,page->page_fg);page->root.padding=8;
     const char*p=html;
     /* First pass CSS. Limit all scans to input already bounded by host
      * bridge (browser_result has 4096 bytes). Scripts are never executed. */
@@ -199,11 +305,11 @@ bool falco_miniweb_parse(fmw_page_t*page,const char*html){
         parse_css(page,open,end);
         i=(u32)(end-p)+7u;
     }
-    char embedded_js[768]={0};u32 jslen=0;u32 cur=FMW_NODES;
+    char embedded_js[768]={0};u32 jslen=0;i32 cur=-1;u32 depth=0;
     for(u32 i=0;p[i]&&i<FMW_HTML_LIMIT-1u;){
         if(p[i]!='<'){
             const char*b=p+i;while(p[i]&&p[i]!='<'&&i<FMW_HTML_LIMIT-1u)i++;
-            if(cur<page->count)push_text(&page->nodes[cur],b,p+i);
+            if(cur>=0&&(u32)cur<page->count)push_text(&page->nodes[cur],b,p+i);
             continue;
         }
         if(starts(p+i,"<!--")){
@@ -239,22 +345,24 @@ bool falco_miniweb_parse(fmw_page_t*page,const char*html){
             continue;
         }
         if(closing){
-            if(cur<page->count&&eq(page->nodes[cur].tag,node_tag))cur=FMW_NODES;
+            i32 k=cur;while(k>=0&&!eq(page->nodes[k].tag,node_tag))k=page->nodes[k].parent;
+            if(k>=0){cur=page->nodes[k].parent;depth=0;for(i32 j=cur;j>=0;j=page->nodes[j].parent)depth++;}
             continue;
         }
         if(eq(node_tag,"body")){
             char style[160];attr(tag,gt,"style",style,sizeof style);
-            fmw_node_t body={0};body.bg=page->page_bg;body.color=page->page_fg;strcopy(body.tag,sizeof body.tag,"body");
+            fmw_node_t body=page->root;body.bg=page->page_bg;body.color=page->page_fg;strcopy(body.tag,sizeof body.tag,"body");
             attr(tag,gt,"class",body.klass,sizeof body.klass);
             apply_rules(&body);
             declarations(&body,style,(u32)k_strlen(style));
-            page->page_bg=body.bg;page->page_fg=body.color;continue;
+            page->root=body;page->page_bg=body.bg;page->page_fg=body.color;continue;
         }
-        if(!is_node(node_tag)||page->count>=FMW_NODES)continue;
-        cur=page->count++;
-        fmw_node_t*n=&page->nodes[cur];strcopy(n->tag,sizeof n->tag,node_tag);
+        if(!is_node(node_tag)||page->count>=FMW_NODES||depth>=16)continue;
+        i32 parent=cur;cur=(i32)page->count++;depth++;
+        fmw_node_t*n=&page->nodes[cur];node_defaults(n,(i16)parent,parent>=0?page->nodes[parent].color:page->page_fg);
+        strcopy(n->tag,sizeof n->tag,node_tag);
         strcopy(n->id,sizeof n->id,"");
-        n->color=eq(node_tag,"a")?0x1767C2u:page->page_fg;n->bg=0xFFFFFFFFu;
+        if(eq(node_tag,"a"))n->color=0x1767C2u;
         if(eq(node_tag,"button"))n->bg=0xE2EDFFu;
         n->font_px=eq(node_tag,"h1")?34:eq(node_tag,"h2")?26:eq(node_tag,"h3")?22:16;
         n->bold=eq(node_tag,"h1")||eq(node_tag,"h2")||eq(node_tag,"h3");
@@ -267,11 +375,12 @@ bool falco_miniweb_parse(fmw_page_t*page,const char*html){
         char inline_style[160];attr(tag,gt,"style",inline_style,sizeof inline_style);
         declarations(n,inline_style,(u32)k_strlen(inline_style));
         if(n->button)page->buttons++;
+        if(gt>tag&&gt[-1]=='/'){cur=parent;depth--;}
     }
     if(jslen)page->js_mutations=mutate(page,embedded_js,jslen);
     return page->count>0;
 }
 bool falco_miniweb_action(fmw_page_t*page,u32 index){
-    if(!page||index>=page->count||!page->nodes[index].button)return false;
+    if(!page||index>=page->count||!page->nodes[index].onclick[0])return false;
     return mutate(page,page->nodes[index].onclick,(u32)k_strlen(page->nodes[index].onclick))!=0;
 }
