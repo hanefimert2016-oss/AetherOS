@@ -40,8 +40,8 @@ static void flush(void){
         (void)inb(DATA);
     }
 }
-static bool reply(bool aux,u8*out){
-    for(u32 i=0;i<TIMEOUT;i++){
+static bool reply_wait(bool aux,u8*out,u32 budget){
+    for(u32 i=0;i<budget;i++){
         u8 s=inb(STATUS);
         if(s==0xff)return false;
         if(s&OBF){
@@ -51,6 +51,7 @@ static bool reply(bool aux,u8*out){
     }
     return false;
 }
+static bool reply(bool aux,u8*out){return reply_wait(aux,out,TIMEOUT);}
 static bool read_cfg(u8*out){return command(0x20)&&reply(false,out);}
 static bool write_cfg(u8 v){return command(0x60)&&data(v)&&ready_write();}
 static bool device_command(bool aux,u8 v){
@@ -67,10 +68,34 @@ static bool device_command(bool aux,u8 v){
     }
     return false;
 }
+static u8 auxiliary_id=255;
+static bool auxiliary_setup(void){
+    u8 bat=0,id=255;
+    (void)device_command(true,0xf5);
+    flush();
+    /* Reset the device (including touchpad vendor mode), then explicitly
+     * negotiate stream / 1:1 scaling / resolution / reporting rate. */
+    if(device_command(true,0xff)){
+        if(!reply_wait(true,&bat,600000u)||bat!=0xaa||
+           !reply_wait(true,&id,600000u))return false;
+    }
+    if(!device_command(true,0xf6))return false;
+    if(!device_command(true,0xea))return false;
+    if(!device_command(true,0xe6))return false;
+    if(!device_command(true,0xe8)||!device_command(true,2))return false;
+    if(!device_command(true,0xf3)||!device_command(true,80))return false;
+    if(!device_command(true,0xf2)||!reply(true,&id))return false;
+    if(id!=0&&id!=3&&id!=4)return false;
+    auxiliary_id=id;
+    mouse_set_protocol(id);
+    return device_command(true,0xf4);
+}
+u8 ps2_aux_id(void){return auxiliary_id;}
 static void trace(const char*s){for(;*s;s++)outb(0xe9,(u8)*s);}
 void ps2_init(void){
     u8 cfg=0;
     controller=keyboard_ok=mouse_ok=false;
+    auxiliary_id=255;mouse_set_protocol(255);
     if(inb(STATUS)==0xff){init_state="controller absent";return;}
     /* Both clocks off, drain firmware bytes, then take the config byte. */
     if(!command(0xad)||!command(0xa7)){init_state="controller busy";return;}
@@ -103,15 +128,14 @@ void ps2_init(void){
     (void)command(0xad);
     flush();
     if(command(0xa8)){
-        bool off=device_command(true,0xf5);
-        bool defaults=device_command(true,0xf6);
-        mouse_ok=device_command(true,0xf4);
-        if(!off||!defaults)trace("PS2: auxiliary config partial\n");
+        mouse_ok=auxiliary_setup();
+        if(!mouse_ok){(void)device_command(true,0xf5);trace("PS2: auxiliary setup/ID failed\n");}
     }
-    (void)command(0xae);(void)command(0xa8);
+    (void)command(0xae);
+    if(mouse_ok)(void)command(0xa8);else (void)command(0xa7);
     /* Never rely on inherited firmware clock or interrupt masks.
      * Translation retained, both clocks enabled, both IRQs enabled. */
-    cfg=(u8)((cfg&~0x30u)|0x43u);
+    cfg=(u8)((cfg&~0x32u)|0x41u|(mouse_ok?2u:0x20u));
     if(!write_cfg(cfg))init_state="IRQ config failed; polling";
     else init_state=keyboard_ok&&mouse_ok?"keyboard + aux ACK":
                     keyboard_ok?"keyboard ACK; aux no ACK":
@@ -126,7 +150,7 @@ void ps2_poll(void){
         u8 s=inb(STATUS);
         if(s==0xff||!(s&OBF))break;
         u8 b=inb(DATA);
-        if(s&BAD){errors++;continue;}
+        if(s&BAD){errors++;if(s&AUX)mouse_reset_packet();continue;}
         if(s&AUX){mouse_bytes++;mouse_receive_byte(b);}
         else{keyboard_bytes++;kbd_receive_byte(b);}
     }

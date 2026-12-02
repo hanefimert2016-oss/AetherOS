@@ -20,6 +20,7 @@
  * ============================================================================= */
 #include "falcon.h"
 #include "rtl8723be_native.h"
+#include "rtl8723be_boot_record.h"
 
 typedef enum {
     INST_LANG = 0,
@@ -366,6 +367,8 @@ void installer_render(u32 frame)
                 gfx_text_centered(cx,cy-75,installer_wifi_detected()?T("Wireless adapter detected","Kablosuz kart algılandı"):T("No supported Wi-Fi adapter","Desteklenen Wi-Fi kartı yok"),PAL_TEXT);
                 gfx_text_centered(cx,cy-47,supported?T("Select Scan to activate the experimental driver.","Tara ile deneysel sürücüyü başlat."):T("Native Wi-Fi unavailable on this platform.","Bu platformda Wi-Fi kullanılamıyor."),PAL_TEXT_DIM);
             }
+            if(!supported&&!wifi_notice&&!wifi_password)
+                gfx_text_centered(cx,cy+27,falcon_wifi_admission_status(),COL_WARN);
             if(wifi_notice&&!wifi_password)gfx_text_centered(cx,cy+27,wifi_notice,PAL_TEXT_DIM);
             if(wifi_notice&&wifi_password)gfx_text_centered(cx,cy-103,wifi_notice,COL_WARN);
             if(!wifi_password&&!wifi_dhcp&&(!s||(s->state!=FWS_SCAN&&s->state!=FWS_CONNECT))&&supported){
@@ -615,6 +618,10 @@ void installer_render(u32 frame)
         k_strcat(line," | KBD ");k_itoa(kb,num,10);k_strcat(line,num);
         k_strcat(line," | AUX ");k_itoa(aux,num,10);k_strcat(line,num);
         k_strcat(line," | ERR ");k_itoa(err,num,10);k_strcat(line,num);
+        k_strcat(line," | ID ");k_itoa(ps2_aux_id(),num,10);k_strcat(line,num);
+        u32 packets,dropped;mouse_stats(&packets,&dropped,0);
+        k_strcat(line," | PKT ");k_itoa(packets,num,10);k_strcat(line,num);
+        k_strcat(line," / ");k_itoa(dropped,num,10);k_strcat(line,num);
         gfx_text_centered(cx,H-52,line,0x516D93u);
     }
     /* Mouse input works alongside the existing keyboard setup flow. */

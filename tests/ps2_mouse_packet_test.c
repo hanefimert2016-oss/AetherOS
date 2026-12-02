@@ -1,0 +1,32 @@
+#include <assert.h>
+#include <stdio.h>
+#include "../kernel/falcon.h"
+fb_t FB={.width=1000,.height=800};
+static u32 now;
+u32 pit_ms(void){return now;}
+void ps2_init(void){}
+void ps2_poll(void){}
+static void pos(i32 x,i32 y,bool l){
+ i32 a,b;bool c;mouse_get(&a,&b,&c);assert(a==x&&b==y&&c==l);
+}
+static void packet(u8 a,u8 b,u8 c){
+ mouse_receive_byte(a);mouse_receive_byte(b);mouse_receive_byte(c);
+}
+int main(void){
+ mouse_set_protocol(0);pos(500,400,false);
+ packet(0x08,5,4);pos(505,396,false);
+ packet(0x38,251,252);pos(500,400,false);
+ packet(0x08,200,0);pos(540,400,false);
+ packet(0xc8,255,255);pos(540,400,false);
+ mouse_receive_byte(0xfa);packet(0x08,2,0);pos(542,400,false);
+ mouse_receive_byte(0x08);now+=100;packet(0x08,3,0);pos(545,400,false);
+ mouse_receive_byte(0x08);mouse_reset_packet();packet(0x09,0,0);
+ pos(545,400,true);assert(mouse_consume_click());assert(!mouse_consume_double());
+ mouse_set_protocol(3);pos(500,400,false);
+ packet(0x08,7,2);pos(500,400,false);
+ mouse_receive_byte(0x0f);pos(507,398,false);
+ packet(0x08,1,1);mouse_receive_byte(0);pos(508,397,false);
+ mouse_set_protocol(255);packet(0x09,10,10);pos(500,400,false);
+ puts("PASS: PS/2 relative motion, packet length, timeout, overflow and resync");
+ return 0;
+}

@@ -15,6 +15,13 @@
 /* Boot-owned page tables mark this BAR uncached. ACPI remappers absent and
  * firmware reported a released identity-mapped DMA32 common buffer. */
 #define FWIFI_DIRECT 512u
+#define FWIFI_PROBED 1024u
+/* Reason code in the previously reserved word; same 96-byte boot ABI. */
+enum falcon_wifi_gate {
+ FWG_OK=0,FWG_SKIPPED,FWG_NO_CARD,FWG_MULTIPLE,FWG_OWNER,
+ FWG_POWER,FWG_BAR,FWG_DMA_MAP,FWG_DMA_RELEASE,FWG_DMA_ADDRESS,
+ FWG_TABLES,FWG_ACPI,FWG_REMAPPER,FWG_MMIO_ALIAS,FWG_PAT,FWG_PAGE
+};
 struct falcon_wifi_boot_record {
  __UINT32_TYPE__ version,flags,bdf,subsystem,command,revision,bar_index,pm_state;
  __UINT64_TYPE__ resource_min,resource_len,translation,dma_cpu,dma_device,dma_len;
@@ -22,4 +29,5 @@ struct falcon_wifi_boot_record {
 };
 _Static_assert(sizeof(struct falcon_wifi_boot_record)==96,"wifi boot ABI");
 const struct falcon_wifi_boot_record *falcon_wifi_boot_evidence(void);
+const char *falcon_wifi_admission_status(void);
 #endif

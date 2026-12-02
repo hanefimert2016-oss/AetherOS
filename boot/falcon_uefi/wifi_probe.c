@@ -79,7 +79,7 @@ static void dma_probe(PCI_IO*p,struct falcon_wifi_boot_record*r){
  if(!((FREE_DMA)p->f[12])(p,1,cpu))r->flags|=FWIFI_DMA_FREED;
 }
 void falcon_uefi_wifi_probe(BS*bs,struct falcon_wifi_boot_record*r){
- clear(r,sizeof *r);r->version=FALCON_WIFI_BOOT_VERSION;r->pm_state=255;r->bar_index=255;
+ clear(r,sizeof *r);r->version=FALCON_WIFI_BOOT_VERSION;r->flags=FWIFI_PROBED;r->pm_state=255;r->bar_index=255;
  if(!bs)return;
  uint64_t n=0;HANDLE*handles=0;
  if(((LOCATE_HANDLES)bs->f[36])(2,&pci_id,0,&n,&handles)||!handles)return;
@@ -134,34 +134,45 @@ static int no_remapper(ST*st,const uint8_t*map,uint64_t bytes,uint64_t stride){
   uint64_t a=get64(x+off);if(!table_range(map,bytes,stride,a,36))return 0;
   const uint8_t*t=(const uint8_t*)(uintptr_t)a;unsigned len=get32(t+4);
   if(len<36||len>0x200000||!table_range(map,bytes,stride,a,len)||!sum_ok(t,len))return 0;
-  if(equal_bytes(t,"DMAR",4)||equal_bytes(t,"IVRS",4)||equal_bytes(t,"IORT",4))return 0;
+  if(equal_bytes(t,"DMAR",4)||equal_bytes(t,"IVRS",4)||equal_bytes(t,"IORT",4))return -1;
  }
  return 1;
 }
 void falcon_uefi_wifi_direct(ST*st,const uint8_t*map,uint64_t bytes,uint64_t stride,uint64_t tables,struct falcon_wifi_boot_record*r){
  r->flags&=~FWIFI_DIRECT;
- unsigned needed=FWIFI_FOUND|FWIFI_BAR|FWIFI_DMA_MAP|FWIFI_DMA_UNMAPPED|FWIFI_DMA_FREED|FWIFI_DMA32|FWIFI_PM_D0;
- if((r->flags&needed)!=needed||(r->flags&FWIFI_MULTIPLE)||(r->command&4)||r->translation||
-    r->dma_cpu!=r->dma_device||!r->dma_cpu||r->dma_len!=4096||!r->resource_len||
+ #define FAIL_GATE(n) do{r->reserved=(n);return;}while(0)
+ if(!(r->flags&FWIFI_PROBED))FAIL_GATE(FWG_SKIPPED);
+ if(!(r->flags&FWIFI_FOUND))FAIL_GATE(FWG_NO_CARD);
+ if(r->flags&FWIFI_MULTIPLE)FAIL_GATE(FWG_MULTIPLE);
+ if(r->command&4)FAIL_GATE(FWG_OWNER);
+ if(!(r->flags&FWIFI_PM_D0))FAIL_GATE(FWG_POWER);
+ if(!(r->flags&FWIFI_BAR)||r->translation||!r->resource_len||
     r->resource_min<0x10000000ULL||r->resource_min>=0x100000000ULL||
-    r->resource_len>0x100000000ULL-r->resource_min||!tables||tables>=0x100000000ULL-24576||
-    stride<sizeof(MEMDESC)||bytes%stride)return;
+    r->resource_len>0x100000000ULL-r->resource_min)FAIL_GATE(FWG_BAR);
+ if(!(r->flags&FWIFI_DMA_MAP))FAIL_GATE(FWG_DMA_MAP);
+ if((r->flags&(FWIFI_DMA_UNMAPPED|FWIFI_DMA_FREED))!=(FWIFI_DMA_UNMAPPED|FWIFI_DMA_FREED))FAIL_GATE(FWG_DMA_RELEASE);
+ if(!(r->flags&FWIFI_DMA32)||r->dma_cpu!=r->dma_device||!r->dma_cpu||r->dma_len!=4096)FAIL_GATE(FWG_DMA_ADDRESS);
+ if(!tables||tables>=0x100000000ULL-24576||stride<sizeof(MEMDESC)||bytes%stride)FAIL_GATE(FWG_TABLES);
  uint64_t start=r->resource_min&~0x1fffffULL,end=start+0x200000ULL;
- if(r->resource_min+r->resource_len>end||!no_remapper(st,map,bytes,stride))return;
+ if(r->resource_min+r->resource_len>end)FAIL_GATE(FWG_BAR);
+ int remap=no_remapper(st,map,bytes,stride);
+ if(remap<0)FAIL_GATE(FWG_REMAPPER);
+ if(!remap)FAIL_GATE(FWG_ACPI);
  /* No RAM, ACPI or runtime data may share the 2 MiB MMIO mapping. */
  for(uint64_t pos=0;pos<bytes;pos+=stride){
   const MEMDESC*d=(const MEMDESC*)(map+pos);
-  if(d->pages>UINT64_MAX/4096u||d->physical>UINT64_MAX-d->pages*4096u)return;
-  if(d->physical<end&&start<d->physical+d->pages*4096u&&d->type!=0&&d->type!=11)return;
+  if(d->pages>UINT64_MAX/4096u||d->physical>UINT64_MAX-d->pages*4096u)FAIL_GATE(FWG_TABLES);
+  if(d->physical<end&&start<d->physical+d->pages*4096u&&d->type!=0&&d->type!=11)FAIL_GATE(FWG_MMIO_ALIAS);
  }
  uint32_t eax=1,ebx,ecx,edx;
  __asm__ volatile("cpuid":"+a"(eax),"=b"(ebx),"=c"(ecx),"=d"(edx));
- if(!(edx&(1u<<16)))return;
+ if(!(edx&(1u<<16)))FAIL_GATE(FWG_PAT);
  uint32_t lo,hi;__asm__ volatile("rdmsr":"=a"(lo),"=d"(hi):"c"(0x277u));
- (void)hi;if((lo>>24)!=0)return; /* PAT entry 3 must be UC */
+ (void)hi;if((lo>>24)!=0)FAIL_GATE(FWG_PAT); /* PAT entry 3 must be UC */
  uint64_t*pd=(uint64_t*)(uintptr_t)(tables+8192u+(start>>30)*4096u);
  unsigned slot=(unsigned)((start>>21)&511u);
- if(pd[slot]!=(start|0x83u)&&pd[slot]!=(start|0x9bu))return;
+ if(pd[slot]!=(start|0x83u)&&pd[slot]!=(start|0x9bu))FAIL_GATE(FWG_PAGE);
  pd[slot]=start|0x9bu; /* Present/RW, 2 MiB, PCD/PWT -> UC */
- r->flags|=FWIFI_DIRECT;
+ r->flags|=FWIFI_DIRECT;r->reserved=FWG_OK;
+ #undef FAIL_GATE
 }

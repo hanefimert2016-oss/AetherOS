@@ -123,6 +123,8 @@ jobs:
           /tmp/falcon-paging64-test
           cc -std=gnu11 -Wall -Wextra -Wno-misleading-indentation -Ikernel tests/ps2_controller_test.c kernel/ps2.c -o /tmp/falcon-ps2-test
           /tmp/falcon-ps2-test
+          cc -std=gnu11 -Wall -Wextra -Ikernel tests/ps2_mouse_packet_test.c kernel/mouse.c -o /tmp/falcon-mouse-test
+          /tmp/falcon-mouse-test
 
       - name: Build FalconOS x86_64 UEFI ISO
         shell: bash

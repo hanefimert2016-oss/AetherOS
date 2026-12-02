@@ -1,15 +1,16 @@
-# HP physical input report, Build 14
-The user reached FalconOS in both normal and firmware Wi-Fi probe mode.
-Neither the built-in keyboard nor touchpad worked after boot. Wi-Fi
-association is not established by this report.
+# HP Build 16 physical result
+Installer photo: keyboard + aux ACK, KBD 8, AUX 0, ERR 0. Keyboard packets
+arrive. No AUX data bytes had arrived at the moment shown; a moving cursor
+cannot be inferred from the photo. User reports touchpad misbehavior.
+Wi-Fi PCI class detected, native DMA admission not available.
 
-Build 15 explicitly initializes both i8042 ports, selects keyboard Set 2
-with controller translation to existing Set 1, enables auxiliary streaming,
-uses one status-bit demultiplexer for keyboard/mouse IRQs and periodic PIT
-polling, and rejects timeout/parity data. Initialization is bounded.
-Installer displays live PS/2 ACK status and keyboard/aux byte counters.
+Next build explicitly resets and negotiates relative PS/2 stream mode,
+1:1 scaling, resolution and sample rate, reads the device ID and uses
+the corresponding 3- or 4-byte packet format. Unknown modes are rejected,
+corrupted/partial packets resynchronize and single-packet movement is
+bounded. Installer shows ID and packet counts. Absolute multitouch/I2C
+HID is not implemented. Model tests and QEMU are not physical HP tests.
 
-The touchpad is supported in relative PS/2 compatibility mode only. USB
-HID and I2C-HID are not implemented by this change; if the counters do not
-move on HP, collect actual ACPI/Windows hardware IDs before choosing the
-appropriate native bus driver. Do not install to a physical disk.
+Wi-Fi displays the precise admission reason rather than hiding it behind
+a generic message. No DMA or IOMMU checks were bypassed. A normal boot
+shows that W is required. Probe failure remains fail-closed.

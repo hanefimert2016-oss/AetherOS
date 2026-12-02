@@ -26,33 +26,21 @@ static volatile u32  m_pkt_count   = 0;
 static volatile u32  m_pkt_dropped = 0;
 static volatile u32  m_clicks      = 0;
 
-static u8 pkt[3];
-static i32 cyc = 0;
-
-/* PS/2 sign convention: dy positive = "mouse moved up" (away from user).
- * Screen Y grows downward. The natural mapping is therefore
- *     m_y -= dy
- * dx is straightforward: dx positive = "mouse moved right".
- *
- * Pointer scaling: the previous build had a quadratic acceleration
- * curve that felt nice on a 2K display BUT made the cursor jump in
- * unpredictable bursts whenever the IRQ rate dipped (a single missed
- * frame at 60 Hz would suddenly spit out a delta of 12, which the curve
- * scaled to 12×6 = 72 pixels — the 'bozuk' lurch users complained
- * about).  We replace it with a simple linear gain so motion stays
- * predictable, then add a tiny boost for genuinely large flicks so a
- * wrist sweep can still cross a 2K screen in one go.                */
-static i32 mouse_scale(i32 d)
-{
-    i32 a = d < 0 ? -d : d;
-    /* 1.5x baseline (round-half-up) — makes 1×1 movement reach the
-     * far corner of a 2K display in ~600 mickeys, which feels like a
-     * normal desk swipe.  Single-count moves still progress 1 px so
-     * fine pointing on tiny targets keeps working.                   */
-    i32 out = (d * 3 + (d > 0 ? 1 : -1)) / 2;
-    /* small extra punch on flicks (>= 6 counts in one packet)         */
-    if (a >= 6) out += d;
-    return out;
+static u8 pkt[4];
+static unsigned cyc=0,packet_bytes=0;
+static u32 last_byte_ms;
+void mouse_reset_packet(void){cyc=0;}
+void mouse_set_protocol(u8 id){
+    packet_bytes=id==0?3u:(id==3||id==4)?4u:0u;
+    cyc=0;m_l=m_r=false;
+    m_x=(i32)FB.width/2;m_y=(i32)FB.height/2;
+}
+/* Relative mode: no acceleration. Bound the impact of a corrupted
+ * packet while retaining small, precise movement. */
+static i32 mouse_scale(i32 d){
+    if(d>40)return 40;
+    if(d< -40)return -40;
+    return d;
 }
 
 #define DOUBLE_CLICK_MS  350
@@ -62,12 +50,16 @@ void mouse_init(void){ps2_init();}
 void mouse_irq(void){ps2_poll();}
 void mouse_receive_byte(u8 b)
 {
-    if (cyc == 0 && !(b & 0x08)) {                     /* desync — drop */
+    if(!packet_bytes)return;
+    u32 now=pit_ms();
+    if(cyc&&now-last_byte_ms>40u){cyc=0;m_pkt_dropped++;}
+    last_byte_ms=now;
+    if (cyc == 0 && (!(b & 0x08)||b==0xfa||b==0xfe||b==0xaa)) {                     /* desync — drop */
         m_pkt_dropped++;
         return;
     }
     pkt[cyc++] = b;
-    if (cyc < 3) return;
+    if (cyc < packet_bytes) return;
     cyc = 0;
 
     /* Drop packets the controller marks as overflow rather than letting
@@ -90,7 +82,7 @@ void mouse_receive_byte(u8 b)
         m_l_edge = true;
         m_clicks++;
         u32 now = pit_ms();
-        if (now - m_last_click_ms < DOUBLE_CLICK_MS) m_l_double_edge = true;
+        if (m_clicks>1&&now - m_last_click_ms < DOUBLE_CLICK_MS) m_l_double_edge = true;
         m_last_click_ms = now;
     }
     if (rn && !m_r) m_r_edge = true;

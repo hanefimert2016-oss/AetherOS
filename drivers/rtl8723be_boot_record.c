@@ -9,6 +9,28 @@ void falcon_wifi_boot_record_take(const void*p,u32 n){
  if(copy.version!=FALCON_WIFI_BOOT_VERSION)return;
  record=copy;valid=true;
 }
+const char *falcon_wifi_admission_status(void){
+ if(!valid)return "No boot evidence";
+ if(!(record.flags&FWIFI_PROBED))return "Restart and press W for Wi-Fi probe";
+ if(record.flags&FWIFI_DIRECT)return "Native PCI/DMA admitted";
+ switch(record.reserved){
+  case FWG_NO_CARD:return "UEFI: RTL8723BE not found";
+  case FWG_MULTIPLE:return "Multiple matching Wi-Fi cards";
+  case FWG_OWNER:return "PCI bus master already active";
+  case FWG_POWER:return "PCI device not in D0 power state";
+  case FWG_BAR:return "PCI BAR resource not validated";
+  case FWG_DMA_MAP:return "UEFI DMA mapping unavailable";
+  case FWG_DMA_RELEASE:return "UEFI DMA release failed";
+  case FWG_DMA_ADDRESS:return "DMA32 / identity mapping unavailable";
+  case FWG_TABLES:return "Boot memory map or page tables invalid";
+  case FWG_ACPI:return "ACPI DMA topology not validated";
+  case FWG_REMAPPER:return "IOMMU detected; native DMA driver required";
+  case FWG_MMIO_ALIAS:return "MMIO overlaps reserved or normal RAM";
+  case FWG_PAT:return "Uncached MMIO attribute unavailable";
+  case FWG_PAGE:return "MMIO page table mismatch";
+  default:return "Native DMA admission unavailable";
+ }
+}
 static void add(char*out,u32 cap,const char*s){
  u32 n=(u32)k_strlen(out);if(n>=cap)return;
  while(*s&&n+1<cap)out[n++]=*s++;
@@ -34,5 +56,6 @@ void falcon_wifi_boot_report(char*out,u32 cap){
  if(record.flags&FWIFI_DMA_MAP){field(out,cap,"UEFI DMA CPU: ",record.dma_cpu);field(out,cap,"UEFI DMA device: ",record.dma_device);field(out,cap,"UEFI DMA bytes: ",record.dma_len);add(out,cap,(record.flags&FWIFI_DMA_UNMAPPED)?"UEFI mapping released before handoff.\n":"UEFI unmap failed; no DMA permitted.\n");}
  else add(out,cap,"UEFI common-buffer mapping unavailable.\n");
  add(out,cap,(record.flags&FWIFI_DIRECT)?"Native DMA/uncached BAR admission passed.\n":"Native DMA admission refused.\n");
+ add(out,cap,falcon_wifi_admission_status());add(out,cap,"\n");
  add(out,cap,"Boot probe itself did not enable bus mastering.\n");
 }
