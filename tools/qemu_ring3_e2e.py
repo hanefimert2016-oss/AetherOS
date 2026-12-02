@@ -27,9 +27,10 @@ with tempfile.TemporaryDirectory() as tmp:
         while time.monotonic()<until:
             if proc.poll() is not None:raise RuntimeError("UEFI sandbox boot crashed: "+proc.stderr.read().decode(errors="replace")[-600:])
             content=debug.read_bytes() if debug.exists() else b""
-            if b"SANDBOX:FAIL" in content:raise AssertionError(repr(content[-1000:]))
-            if b"EUR" in content and b"SANDBOX:PASS" in content:
+            if b"SANDBOX:FAIL" in content or b"IMAGE:FAIL" in content:raise AssertionError(repr(content[-1000:]))
+            if b"EUR" in content and b"SANDBOX:PASS" in content and b"IMAGE:PASS" in content:
                 print("PASS UEFI CPU tests: CPL3, INT80, illegal opcode, I/O denial, guard and supervisor page faults, NX stack, RO code, timer timeout and kernel recovery")
+                print("PASS actual CPL3 PNG, JPEG, lossy and lossless WebP pixel decoding and malformed image rejection")
                 break
             time.sleep(.2)
         else:raise TimeoutError("Sandbox markers missing: "+repr(debug.read_bytes()[-1000:] if debug.exists() else b""))

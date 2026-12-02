@@ -30,7 +30,7 @@ static bool sandbox_enable_nx(void){
     a=0x80000001u;__asm__ volatile("cpuid":"+a"(a),"=b"(b),"=c"(c),"=d"(d));
     if(!(d&(1u<<20)))return false;
     u32 lo,hi;__asm__ volatile("rdmsr":"=a"(lo),"=d"(hi):"c"(0xc0000080u));
-    lo|=1u<<11;__asm__ volatile("wrmsr"::"a"(lo),"d"(hi),"c"(0xc0000080u):"memory");return true;
+    lo=(lo|(1u<<11))&~1u; /* NXE on, unsupported SYSCALL instruction off */__asm__ volatile("wrmsr"::"a"(lo),"d"(hi),"c"(0xc0000080u):"memory");return true;
 }
 extern void ring3_enter(u64 instruction_pointer,u64 stack_pointer);
 void ring3_gdt_install(void){
@@ -191,6 +191,7 @@ bool ring3_sandbox_demo(void){
  * No physical allocator exists yet: require the exact free firmware region. */
 static u64 image_pt[8][512] __attribute__((aligned(4096)));
 static u8 image_fpu[512] __attribute__((aligned(16)));
+static u8 worker_clean_fpu[512] __attribute__((aligned(16)));
 extern const u8 _binary_falco_image_worker_bin_start[],_binary_falco_image_worker_bin_end[];
 static bool fpu_begin(u64*oldcr0,u64*oldcr4){
     u32 a=1,b,c,d;__asm__ volatile("cpuid":"+a"(a),"=b"(b),"=c"(c),"=d"(d));
@@ -198,8 +199,10 @@ static bool fpu_begin(u64*oldcr0,u64*oldcr4){
     __asm__ volatile("mov %%cr0,%0; mov %%cr4,%1":"=r"(*oldcr0),"=r"(*oldcr4));
     u64 cr0=(*oldcr0&~12ull)|2ull,cr4=*oldcr4|0x600ull;
     __asm__ volatile("mov %0,%%cr0; mov %1,%%cr4"::"r"(cr0),"r"(cr4):"memory");
-    __asm__ volatile("fxsave64 (%0); fninit"::"r"(image_fpu):"memory");
-    u32 mxcsr=0x1f80;__asm__ volatile("ldmxcsr %0"::"m"(mxcsr));
+    __asm__ volatile("fxsave64 (%0)"::"r"(image_fpu):"memory");
+    k_memset(worker_clean_fpu,0,sizeof worker_clean_fpu);
+    worker_clean_fpu[0]=0x7f;worker_clean_fpu[1]=0x03;worker_clean_fpu[24]=0x80;worker_clean_fpu[25]=0x1f;
+    __asm__ volatile("fxrstor64 (%0)"::"r"(worker_clean_fpu):"memory");
     return true;
 }
 static void fpu_end(u64 cr0,u64 cr4){
@@ -253,6 +256,24 @@ bool falco_image_decode_isolated(const u8*data,u32 bytes,u32*pixels,u32*w,u32*h)
     k_memset((void*)(uintptr_t)FI_BASE,0,FI_ARENA);
     fpu_end(old0,old4);return ok;
 }
+#ifdef FALCON_QEMU_SANDBOX_SELFTEST
+#include "falco-image-fixtures.inc"
+bool falco_image_isolation_selftest(void){
+    static u32 pixels[FI_PIXELS];u32 w,h;
+    const u8*images[]={fixture_png,fixture_jpeg,fixture_webp,fixture_webp_lossy};
+    u32 lengths[]={sizeof fixture_png,sizeof fixture_jpeg,sizeof fixture_webp,sizeof fixture_webp_lossy};
+    for(u32 i=0;i<4;i++){
+        w=h=0;
+        if(!falco_image_decode_isolated(images[i],lengths[i],pixels,&w,&h)||w!=31||h!=19)return false;
+        for(u32 j=0;j<w*h;j++){
+            u32 p=pixels[j],r=(p>>16)&255,g=(p>>8)&255,b=p&255;
+            if((p>>24)!=255||r<218||r>236||g<40||g>58||b<70||b>88)return false;
+        }
+    }
+    const u8 malformed[]={137,'P','N','G',13,10,26,10,0,0,0,0};
+    return !falco_image_decode_isolated(malformed,sizeof malformed,pixels,&w,&h);
+}
+#endif
 #endif
 
 /* Constrained ELF64 loader: at most one executable PT_LOAD segment of one

@@ -4,6 +4,7 @@ SECTIONS {
  . = 0x22000000;
  .text : { KEEP(*(.text.entry)) *(.text .text.*) }
  .rodata : { *(.rodata .rodata.*) }
+ ASSERT(falco_image_entry == 0x22000000, "wrong image worker entry")
  ASSERT(. <= 0x22100000, "image worker exceeds RX region")
  . = 0x22100000;
  .data : { *(.data .data.*) *(.data.rel.ro .data.rel.ro.*) }

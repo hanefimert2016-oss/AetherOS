@@ -498,6 +498,11 @@ void long_start(u64 magic, u64 info_ptr)
         extern bool ring3_sandbox_demo(void);
         const char *result=ring3_sandbox_demo()?"\nSANDBOX:PASS\n":"\nSANDBOX:FAIL\n";
         while(*result)outb(0xE9,(u8)*result++);
+#if defined(FALCON_IMAGE_WORKER) && defined(FALCON_QEMU_SANDBOX_SELFTEST)
+        extern bool falco_image_isolation_selftest(void);
+        result=falco_image_isolation_selftest()?"\nIMAGE:PASS\n":"\nIMAGE:FAIL\n";
+        while(*result)outb(0xE9,(u8)*result++);
+#endif
     }
 #endif
 

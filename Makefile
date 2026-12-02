@@ -212,13 +212,19 @@ $(BUILD)/drivers/rtl8723be_firmware.o: $(BUILD)/rtl8723be_firmware.inc
 $(BUILD)/drivers/rtl8723be_firmware.o: CFLAGS += -I$(BUILD)
 
 ifeq ($(ENABLE_FALCO_IMAGE),1)
+$(BUILD)/falco-image-fixtures.inc: tools/gen_falco_image_fixtures.py | $(BUILD)
+	python3 tools/gen_falco_image_fixtures.py $@
+
+$(BUILD)/kernel/ring3_test.o: $(BUILD)/falco-image-fixtures.inc
+$(BUILD)/kernel/ring3_test.o: CFLAGS += -I$(BUILD)
+
 $(BUILD)/wuffs/wuffs-v0.4.c: tools/bootstrap_wuffs.py
 	python3 tools/bootstrap_wuffs.py
 
 $(BUILD)/falco-image-worker.elf: workers/falco_image_worker.c workers/falco_image_abi.h workers/falco_image.ld $(BUILD)/wuffs/wuffs-v0.4.c
 	gcc -std=c11 -O2 -ffreestanding -fno-builtin -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone -mno-avx -ffunction-sections -fdata-sections -I$(BUILD)/wuffs -Iworkers -c workers/falco_image_worker.c -o $(BUILD)/falco-image-raw.o
 	ld -m elf_x86_64 --gc-sections -T workers/falco_image.ld -o $@ $(BUILD)/falco-image-raw.o
-	test "$(nm -n $@ | awk '/ falco_image_entry$/{print $1}')" = 0000000022000000
+	nm -n $@ | grep -Eq '^0000000022000000 [Tt] falco_image_entry'
 
 $(BUILD)/falco-image-worker.bin: $(BUILD)/falco-image-worker.elf
 	objcopy -O binary $< $@
