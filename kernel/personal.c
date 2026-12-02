@@ -10,6 +10,18 @@
 /* Files, Falco, Browser, Codedium, Discover, Notes and Settings. */
 static const i32 SHELF_APPS[SHELF_SLOTS]={1,13,14,18,2,7,3};
 static i32 shelf_cursor;
+static i32 shelf_ids[15];
+static i32 shelf_count;
+static void shelf_collect(void){
+    shelf_count=0;
+    for(i32 i=0;i<SHELF_SLOTS;i++)shelf_ids[shelf_count++]=SHELF_APPS[i];
+    for(i32 j=0;j<apps_window_count()&&shelf_count<15;j++){
+        i32 id=apps_window_id(j);bool present=false;
+        for(i32 i=0;i<shelf_count;i++)if(shelf_ids[i]==id)present=true;
+        if(!present&&id>=0)shelf_ids[shelf_count++]=id;
+    }
+    if(shelf_cursor>=shelf_count)shelf_cursor=shelf_count-1;
+}
 static bool window_overview;
 static i32 window_selected;
 static void overview_set(bool open){window_overview=open;window_selected=apps_window_count()-1;if(window_selected<0)window_selected=0;apps_window_modal(open);}
@@ -23,6 +35,9 @@ static u32 surface(void){return is_dark()?0x29344Cu:0xFBFDFFu;}
 static void use_app(i32 id){if(id>=0&&id<apps_count())apps_open(id);}
 void mode_personal_input(i32 key){
     if(key==KEY_F3){overview_set(!window_overview);return;}
+    if((kbd_mod_state()&(KMOD_CTRL|KMOD_ALT))==(KMOD_CTRL|KMOD_ALT)&&(key=='d'||key=='D')){
+        overview_set(false);apps_show_desktop();return;
+    }
     if(key==KEY_TAB&&(kbd_mod_state()&(1u<<2))){
         overview_set(false);apps_window_cycle();return;
     }
@@ -35,9 +50,10 @@ void mode_personal_input(i32 key){
         return;
     }
     if(apps_active()>=0){apps_input_active(key);return;}
+    shelf_collect();
     if(key==KEY_LEFT&&shelf_cursor>0)shelf_cursor--;
-    if(key==KEY_RIGHT&&shelf_cursor<SHELF_SLOTS-1)shelf_cursor++;
-    if(key==KEY_ENTER||key==' ')use_app(SHELF_APPS[shelf_cursor]);
+    if(key==KEY_RIGHT&&shelf_cursor<shelf_count-1)shelf_cursor++;
+    if(key==KEY_ENTER||key==' ')use_app(shelf_ids[shelf_cursor]);
 }
 /* AeroFlow desktop header; real activity and clock only. */
 static void backdrop(void){
@@ -45,18 +61,19 @@ static void backdrop(void){
     /* AeroFlow wallpaper artwork: Falcon wing-lines (native vector pixels,
      * no wallpaper bitmap or fake Windows background). Hide on narrow
      * screens so the functional cards always get priority. */
-    if(w>=1350){
+    if(w>=1350&&SET.widgets_shown){
         const i32 ax=w-575, ay=h-335;
         for(i32 i=0;i<8;i++){
             gfx_line(ax+9*i,ay+12*i,w-156+7*i,h-485+11*i,PAL_BG_HINT);
             gfx_line(w-156+7*i,h-485+11*i,w-94+5*i,h-524+7*i,
                      PAL_ACCENT_DIM);
         }
-        gfx_text_lg(w-385,h-304,"AeroFlow",PAL_TEXT_DIM);
+        if(SET.widgets_shown)gfx_text_lg(w-385,h-304,"AeroFlow",PAL_TEXT_DIM);
         gfx_rect(w-385,h-268,210,3,PAL_ACCENT_DIM);
         gfx_text(w-383,h-250,T("FALCONOS VISUAL SYSTEM",
                                "FALCONOS GORSEL SISTEM"),PAL_TEXT_DIM);
     }
+    if(!SET.widgets_shown||apps_active()>=0)return;
     aero_panel(31,53,w-62,113,24);
     gfx_round_rect(53,76,61,61,20,aero_accent());
     gfx_text_lg_centered(83,86,"F",aero_accent_ink());
@@ -173,11 +190,15 @@ static void quick_cards(void){
 /* Floating launcher/taskbar: keeps the existing OS-level input pipeline. */
 static void shelf(void){
     const i32 W=(i32)FB.width,H=(i32)FB.height;
+    shelf_collect();
     i32 tile=50+SET.dock_size*3;
     if(tile>70)tile=70;
     if(tile<46)tile=46;
     const i32 gap=9;
-    const i32 ideal=76+SHELF_SLOTS*(tile+gap)+184;
+    /* Reserve two system controls and a compact tray. Shrink app tiles
+     * to fit, then rely on the overview for any non-visible windows. */
+    while(tile>40&&128+shelf_count*(tile+gap)+154>W-24)tile--;
+    const i32 ideal=128+shelf_count*(tile+gap)+154;
     i32 w=ideal;
     if(w>W-24)w=W-24;
     const i32 x=(W-w)/2,y=H-97;
@@ -191,10 +212,17 @@ static void shelf(void){
     if(hot&&click){
         (void)mouse_consume_click();launchpad_open();click=false;
     }
-    for(i32 i=0;i<SHELF_SLOTS;i++){
-        const i32 bx=x+77+i*(tile+gap);
-        if(bx+tile>x+w-176)break;
-        const i32 id=SHELF_APPS[i];
+    const bool taskhot=within(mx,my,x+68,y+11,46,54);
+    aero_card(x+68,y+11,46,54,13,taskhot||window_overview);
+    gfx_round_outline(x+78,y+24,18,15,3,aero_text());
+    gfx_round_outline(x+85,y+31,18,15,3,aero_text());
+    char count[12];k_itoa((u32)apps_window_count(),count,10);
+    gfx_text_centered(x+91,y+49,count,aero_dim());
+    if(taskhot&&click){(void)mouse_consume_click();overview_set(true);click=false;}
+    for(i32 i=0;i<shelf_count;i++){
+        const i32 bx=x+128+i*(tile+gap);
+        if(bx+tile>x+w-151)break;
+        const i32 id=shelf_ids[i];
         const bool hover=within(mx,my,bx,y+10,tile,54);
         const bool running=apps_is_open(id)||apps_minimized()==id;
         if(hover||running||i==shelf_cursor)
@@ -204,10 +232,12 @@ static void shelf(void){
             gfx_round_rect(bx+tile/2-11,y+65,22,4,2,
                 apps_active()==id?aero_accent():aero_dim());
         if(hover&&click){
-            (void)mouse_consume_click();use_app(id);click=false;
+            (void)mouse_consume_click();
+            if(apps_active()==id)apps_window_minimize();else use_app(id);
+            click=false;
         }
     }
-    const i32 tray=x+w-169;
+    const i32 tray=x+w-144;
     gfx_rect(tray,y+17,1,42,aero_line());
     gfx_circle(tray+20,y+37,6,
         net_connected()?0x22B88Du:0xD49A43u);
@@ -220,10 +250,9 @@ static void shelf(void){
     k_strcat(date," ");k_strcat(date,loc_month_short(now.month));
     gfx_text(tray+41,y+44,date,aero_dim());
     if(capture_studio_recording()){
-        gfx_circle(tray+137,y+24,5,COL_ERR);
-        gfx_text(tray+119,y+39,"REC",COL_ERR);
+        gfx_circle(tray+125,y+12,5,COL_ERR);
     }
-    if(click&&within(mx,my,tray,y+8,163,58)){
+    if(click&&within(mx,my,tray,y+8,140,58)){
         (void)mouse_consume_click();use_app(10);
     }
 }
@@ -278,11 +307,11 @@ void mode_personal_render(u32 frame){
     }
     if(!window_overview&&apps_active()<0&&mouse_peek_click()&&!launchpad_is_open()){
         i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
-        if(my>70&&my<(i32)FB.height-110&&!within(mx,my,
+        if(my>70&&my<(i32)FB.height-110&&
+           (!SET.widgets_shown||!within(mx,my,
               ((i32)FB.width-1060)/2,(i32)FB.height/2-178,
-              1060,330)){
-            (void)mouse_consume_click();
-            desktop_pins_input_click(mx,my);
+              1060,330))){
+            if(desktop_pins_input_click(mx,my))(void)mouse_consume_click();
         }
     }
     apps_render_active(frame);

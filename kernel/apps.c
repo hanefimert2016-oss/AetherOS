@@ -107,6 +107,14 @@ static void wm_minimize_top(void) {
     wm_load_top();
     wm_dragging=wm_resizing=false;
 }
+void apps_window_minimize(void){wm_minimize_top();}
+void apps_show_desktop(void){
+    wm_store_top();
+    for(i32 j=0;j<wm_slot_count;j++)wm_slots[j].minimized=true;
+    if(active_app>=0)minimized_app=active_app;
+    wm_load_top();
+    wm_dragging=wm_resizing=false;
+}
 i32 apps_window_count(void) {return wm_slot_count;}
 i32 apps_window_id(i32 j){return j>=0&&j<wm_slot_count?wm_slots[j].app:-1;}
 bool apps_window_hidden(i32 j){return j>=0&&j<wm_slot_count&&wm_slots[j].minimized;}
@@ -146,10 +154,7 @@ void apps_open(i32 app) {
             return;
         }
     }
-    if(wm_slot_count==WM_MAX_WINDOWS) {
-        for(i32 j=1;j<wm_slot_count;j++)wm_slots[j-1]=wm_slots[j];
-        wm_slot_count--;
-    }
+    if(wm_slot_count==WM_MAX_WINDOWS)return; /* never silently discard open windows */
     /* Stagger windows across the desktop instead of stacking every title
      * bar on top of the same place.  Keeps background windows selectable. */
     static const i32 x_off[8]={-190,145,-115,220,-240,70,-75,175};
@@ -175,7 +180,7 @@ i32 apps_minimized(void) {return minimized_app;}
 void apps_close_all(void) {
     wm_slot_count=0;wm_dx=wm_dy=wm_dw=wm_dh=0;
     active_app=-1;minimized_app=-1;wm_max=false;
-    wm_dragging=wm_resizing=false;
+    wm_dragging=wm_resizing=wm_modal=false;
 }
 
 /* ===== icon glyphs ======================================================== */

@@ -42,23 +42,24 @@ bool desktop_pin_toggle(i32 app_id)
 }
 
 /* --------------------------------------------------------------------------- */
-/* Layout: column on the left, just below the menu bar.                        */
-static void pin_geometry(i32 *x, i32 *y0, i32 *tile)
+/* Shared draw/hit-test grid fits the actual desktop work area. */
+static void pin_geometry(i32 index,i32 *x,i32 *y,i32 *tile)
 {
-    *x    = 22;
-    *y0   = 100;
-    *tile = 78;
+    *tile=78;
+    i32 top=SET.widgets_shown?180:52;
+    i32 rows=((i32)FB.height-112-top)/94;
+    if(rows<1)rows=1;
+    *x=22+(index/rows)*108;
+    *y=top+(index%rows)*94;
 }
 
 void desktop_pins_render(u32 frame)
 {
     if (g_pin_n == 0) return;
 
-    i32 x, y0, tile;
-    pin_geometry(&x, &y0, &tile);
-
     for (i32 i = 0; i < g_pin_n; i++) {
-        i32 ty = y0 + i * (tile + 16);
+        i32 x,ty,tile;pin_geometry(i,&x,&ty,&tile);
+        if(x+tile>(i32)FB.width)break;
         i32 cx = x + tile / 2;
         i32 cy = ty + tile / 2;
 
@@ -75,12 +76,10 @@ void desktop_pins_render(u32 frame)
 bool desktop_pins_input_click(i32 mx, i32 my)
 {
     if (g_pin_n == 0) return false;
-    i32 x, y0, tile;
-    pin_geometry(&x, &y0, &tile);
-    if (mx < x || mx > x + tile) return false;
     for (i32 i = 0; i < g_pin_n; i++) {
-        i32 ty = y0 + i * (tile + 16);
-        if (my >= ty && my < ty + tile) {
+        i32 x,ty,tile;pin_geometry(i,&x,&ty,&tile);
+        if(x+tile>(i32)FB.width)break;
+        if (mx>=x&&mx<x+tile&&my>=ty&&my<ty+tile) {
             apps_open(g_pin_ids[i]);
             return true;
         }

@@ -36,7 +36,7 @@ void settings_init(void)
     SET.viewport_h    = 0;
     SET.wallpaper_style = 0;
     SET.update_channel = 1; /* Beta: existing users keep the beta channel */
-    SET.widgets_shown = true;
+    SET.widgets_shown = false; /* clean desktop on fresh installs; saved choice wins */
     SET.center_circle = false;          /* removed in v5 by user request */
     k_strcpy(SET.password, "");
     k_strcpy(SET.owner,    "Falcon");

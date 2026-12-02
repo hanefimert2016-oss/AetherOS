@@ -430,6 +430,8 @@ void         apps_window_focus(i32 index);
 void         apps_window_cycle(void);
 void         apps_window_modal(bool open);
 void         apps_window_snap(i32 side);
+void         apps_window_minimize(void);
+void         apps_show_desktop(void);
 void         apps_close_all(void);
 i32          apps_minimized(void);
 bool         apps_is_open(i32 app); /* any visible native window */

@@ -1,6 +1,6 @@
 /* FalconOS native RTL8723BE PCIe experimental driver.
  * Original PCI/MMIO/EFUSE/LLT/queue code, common PHY tables from BSD rtwn.
- * Restricted identity-DMA x86_64, S1 antenna and legacy 2.4GHz WPA2 only.
+ * Restricted identity-DMA x86_64, S0/S1 single antenna and legacy 2.4GHz WPA2 only.
  * No Linux source linked. No automatic hardware activation at boot.
  */
 #include "falcon.h"
@@ -26,7 +26,7 @@ struct card {
  volatile u8 *bar;
  u32 bar_len,arena_used,mailbox;
  u16 original_cmd;
- u8 mac[6],rom[512],channel;
+ u8 mac[6],rom[512],channel,antenna;
  bool configured,live,owns,failed,bound;
  const char *status;
 };
@@ -140,11 +140,10 @@ static const char*board_read(struct card*c){
  if(result!=RE_OK)return board_reason("eFuse read/decode failure at",pos,(unsigned)result);
  if(c->rom[0]!=0x29||c->rom[1]!=0x81)
     return board_reason("Invalid eFuse logical signature",0,c->rom[0]|((unsigned)c->rom[1]<<8));
- /* A valid signature alone does not establish safe TX parameters.
-  * Continue only for the antenna path already calibrated by our driver. */
+ /* Use the actual single-antenna board selection, never guess a path. */
  u8 bt=c->rom[0xc3],plan=c->rom[0xb8]&0x7fu;
- if(bt==255)return board_reason("eFuse antenna option missing",0xc3,bt);
- if(bt&0x40u)return board_reason("S0 antenna needs separate calibration",0xc3,bt);
+ c->antenna=(u8)rtl_antenna_from_efuse(bt);
+ if(!c->antenna)return board_reason("Unknown/multiple antenna board",0xc3,bt);
  if(c->rom[0xb9]==255)return board_reason("Crystal calibration missing",0xb9,c->rom[0xb9]);
  if(c->rom[0xba]==255)return board_reason("Thermal calibration missing",0xba,c->rom[0xba]);
  if(plan!=0x20&&plan!=0x21&&plan!=0x22&&plan!=0x25&&plan!=0x32&&plan!=0x41&&plan!=0x7f)
@@ -188,6 +187,16 @@ static int mac_init(struct card*c){
  for(unsigned j=0;j<6;j++)if(!w8(c,0x610+j,c->mac[j]))return 0;
  return 1;
 }
+static int select_antenna(struct card*c){
+ u32 route=rtl_antenna_route(c->antenna),readback;u8 local;
+ if(route==0xffffffffu)return 0;
+ /* Firmware local antenna descriptor: one internal switch, one antenna;
+  * bit zero records board inversion. Preserve unrelated bits. */
+ if(!b8(c,0x384,7u,(u8)rtl_antenna_inverse(c->antenna))||
+    !w32(c,0x948,route)||!r32(c,0x948,&readback)||readback!=route||
+    !r8(c,0x384,&local)||(local&7u)!=rtl_antenna_inverse(c->antenna))return 0;
+ return 1;
+}
 static int phy_init(struct card*c){
  /* Standard active-high GPIO9 RF enable. Unknown or low state is
   * treated as hardware radio disabled, not overridden. */
@@ -206,13 +215,16 @@ static int phy_init(struct card*c){
   delay(c,1);
   if(a==0xb6||a==0xb2){unsigned k;for(k=0;k<7;k++){u32 read;if(!rf_read(c,0,a,&read))return 0;if((a==0xb6?(read&~255u)==(v&~255u):read==v))break;if(!rf_write(c,0,a,v))return 0;}if(k==7)return 0;}
  }
- /* S1 path only. Calibration firmware mailbox and RF/BB callbacks are
-  * actual MMIO now; require two agreeing full measurements. */
+ /* Select the single antenna from eFuse. Require two agreeing full
+  * measurements on that selected path before any data transmission. */
  if(!b32(c,0x40,0x18,8)||!b32(c,0x4c,0x01800000,0x00800000)||!b32(c,0x944,3,3)||
-    !b32(c,0x930,255,0x77)||!b32(c,0x38,0x800,0x800)||!w32(c,0x948,0x280))return 0;
- struct falcon_rtl_cal_io cal={c,r8,w8,r32,w32,rf_read,rf_write,delay,calibration_fw,1,1,1,1,1,1};
+    !b32(c,0x930,255,0x77)||!b32(c,0x38,0x800,0x800)||!select_antenna(c)){c->status="Antenna route readback failed";return 0;}
+ struct falcon_rtl_cal_io cal={c,r8,w8,r32,w32,rf_read,rf_write,delay,calibration_fw,1,1,1,1,1,c->antenna};
  struct falcon_rtl_iq_result iq;
- if(falcon_rtl_lc_calibrate(&cal)!=RTL_CAL_OK||falcon_rtl_iq_calibrate_s1(&cal,&iq)!=RTL_CAL_OK)return 0;
+ if(falcon_rtl_lc_calibrate(&cal)!=RTL_CAL_OK){c->status="LC calibration failed";return 0;}
+ int measured=c->antenna==RTL_ANT_S0?falcon_rtl_iq_calibrate_s0(&cal,&iq):falcon_rtl_iq_calibrate_s1(&cal,&iq);
+ if(measured!=RTL_CAL_OK){c->status=c->antenna==RTL_ANT_S0?"S0 IQ calibration failed":"S1 IQ calibration failed";return 0;}
+ if(!select_antenna(c)){c->status="Post-IQ antenna route failed";return 0;}
  c->io.rf_calibrated=1;return 1;
 }
 static int dma_alloc(void*p,sz n,unsigned align,struct falcon_rtl_dma_region*r){
@@ -314,7 +326,7 @@ int falcon_rtl_native_start(void){
  if(!mac_init(&C))return stop_error("MAC packet buffer init failed");
  sz fwlen;const u8*fw=falcon_rtl_firmware_image(&fwlen);
  if(falcon_rtl_fw_upload(&C.io,fw,fwlen)!=FALCON_RTL_FW_OK)return stop_error("Firmware MCU did not start");
- if(!phy_init(&C))return stop_error("RF/BB or IQK calibration failed");
+ if(!phy_init(&C))return stop_error(C.status?C.status:"RF/BB initialization failed");
  /* Kernel-owned reserved memory; no firmware DMA mapping is reused. */
  struct falcon_rtl_dma_ops ops={&C,dma_alloc,dma_release};
  if(!falcon_rtl_dma_allocate(&C.pool,&ops)||!falcon_rtl_dma_program(&C.pool,&C.io)||

@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  * See licenses/rtl8723b-calibration-BSD-2-Clause.txt.
  *
- * Restricted S1 experimental RTL8723B PHY bring-up. The USB reference
+ * Restricted single-antenna experimental RTL8723B PHY bring-up. The USB reference
  * is not evidence of PCIe hardware acceptance. This code has no Linux
  * dependency and must not be called until board prerequisites are proven.
  */
@@ -14,7 +14,7 @@
 typedef falcon_u32 U;typedef falcon_u8 B;
 #define COUNT(a) (sizeof(a)/sizeof((a)[0]))
 static int gate(struct falcon_rtl_cal_io *i){
- return i&&i->exclusive&&i->powered&&i->bb_initialized&&i->firmware_running&&i->dma_stopped&&i->antenna_s1&&i->read8&&i->write8&&i->read32&&i->write32&&i->rf_read&&i->rf_write&&i->delay_us&&i->firmware_calibration;
+ return i&&i->exclusive&&i->powered&&i->bb_initialized&&i->firmware_running&&i->dma_stopped&&(i->antenna==RTL_ANT_S0||i->antenna==RTL_ANT_S1)&&i->read8&&i->write8&&i->read32&&i->write32&&i->rf_read&&i->rf_write&&i->delay_us&&i->firmware_calibration;
 }
 static int r8(struct falcon_rtl_cal_io*i,U a,B*v){return i->read8(i->ctx,a,v);}
 static int w8(struct falcon_rtl_cal_io*i,U a,B v){return i->write8(i->ctx,a,v);}
@@ -73,15 +73,19 @@ static int measure(struct falcon_rtl_cal_io*i,unsigned stage,unsigned *a,unsigne
  static const U rxpi[]={0x28110000,0x28110000,0x2816001f};
  static const U agc[]={0x00462911,0x0046a911,0x0046a8d1};
  if(stage>2)return -1;
- U antenna,grant,flags,x,y;
+ U antenna,grant,flags,x,y,verify;
+ const int s0=i->antenna==RTL_ANT_S0;
+ const U route=rtl_antenna_route(i->antenna);
  if(!r32(i,0x948,&antenna)||!r32(i,0x764,&grant)||!bb_mask(i,0xe28,~0xffu,0)||
+    !w32(i,0x948,route)||!r32(i,0x948,&verify)||verify!=route||
     !rf_mask(i,0xef,0x80000,0x80000)||!rw(i,0x30,stage?0x30000:0x20000)||
     !rw(i,0x31,stage?0x1f:0x3f)||!rw(i,0x32,gain[stage]))return -1;
+ if(s0&&stage==0&&!rf_mask(i,0xed,0x20,0))return -1;
  if(stage<2){if(!w32(i,0xe40,0x01007c00))return -1;}
  else if(!rw(i,0xdf,0xf80)||!rw(i,0x55,0x4021f))return -1;
- const struct step writes[]={{0xe44,0x01004800},{0xe30,stage==2?0x38008c1c:0x18008c1c},{0xe34,stage==2?0x18008c1c:0x38008c1c},{0xe50,0x38008c1c},{0xe54,0x38008c1c},{0xe38,txpi[stage]},{0xe3c,rxpi[stage]},{0xe58,0x82110000},{0xe5c,0x28110000},{0xe4c,agc[stage]}};
+ const struct step writes[]={{0xe44,0x01004800},{0xe30,stage==2?0x38008c1c:0x18008c1c},{0xe34,stage==2?0x18008c1c:0x38008c1c},{0xe50,0x38008c1c},{0xe54,0x38008c1c},{0xe38,txpi[stage]},{0xe3c,s0&&stage==0?0x28160000:rxpi[stage]},{0xe58,0x82110000},{0xe5c,0x28110000},{0xe4c,agc[stage]}};
  if(!batch(i,writes,COUNT(writes))||!bb_mask(i,0xe28,~0xffu,0x80800000)||
-    !w32(i,0x948,0x280)||!w32(i,0x764,0x800)||!w32(i,0xe48,0xf9000000)||!w32(i,0xe48,0xf8000000))return -1;
+    !w32(i,0x948,route)||!w32(i,0x764,0x800)||!w32(i,0xe48,0xf9000000)||!w32(i,0xe48,0xf8000000))return -1;
  i->delay_us(i->ctx,20000);
  if(!w32(i,0x948,antenna)||!w32(i,0x764,grant)||!bb_mask(i,0xe28,~0xffu,0)||!r32(i,0xeac,&flags))return -1;
  if(stage==2){if(!r32(i,0xea4,&x)||!rw(i,0xdf,0x780))return -1;y=flags;if(flags&(1u<<27))return 0;}
@@ -95,7 +99,7 @@ static int run(struct falcon_rtl_cal_io*i,const struct saved*s,struct falcon_rtl
     !w32(i,0xc04,0x03a05600)||!w32(i,0xc08,0x000800e4)||!w32(i,0x874,0x22204000)||
     !bb_mask(i,0xe28,~0xffu,0)||!rf_mask(i,0xef,0x80000,0x80000)||
     !rw(i,0x30,0x30000)||!rw(i,0x31,0x1f)||!rw(i,0x32,0xf7fb7)||
-    !rf_mask(i,0xed,0x20,0x20)||!rw(i,0x43,0x60fbd))return -1;
+    !rf_mask(i,0xed,0x20,i->antenna==RTL_ANT_S0?0:0x20)||!rw(i,0x43,0x60fbd))return -1;
  unsigned a=0,b=0;int tx=0,rx=0;
  for(unsigned k=0;k<2&&!tx;k++){tx=measure(i,0,&a,&b);if(tx<0)return -1;}
  if(!tx)return 0;
@@ -130,7 +134,7 @@ static int apply(struct falcon_rtl_cal_io*i,const struct falcon_rtl_iq_result*v)
  }
  return RTL_CAL_OK;
 }
-int falcon_rtl_iq_calibrate_s1(struct falcon_rtl_cal_io*i,struct falcon_rtl_iq_result*out){
+static int calibrate_selected(struct falcon_rtl_cal_io*i,struct falcon_rtl_iq_result*out){
  if(!gate(i)||!out)return RTL_CAL_UNAVAILABLE;
  struct saved s;struct falcon_rtl_iq_result runs[3];unsigned valid=0;
  if(!snapshot(i,&s)||(s.bb[9]&~0xffu))return RTL_CAL_UNAVAILABLE;
@@ -148,4 +152,11 @@ int falcon_rtl_iq_calibrate_s1(struct falcon_rtl_cal_io*i,struct falcon_rtl_iq_r
  if(!i->firmware_calibration(i->ctx,0)){i->powered=0;return RTL_CAL_RESTORE_FAILED;}
  if(result==RTL_CAL_OK){result=apply(i,&chosen);if(result==RTL_CAL_OK)*out=chosen;}
  return result;
+}
+
+int falcon_rtl_iq_calibrate_s1(struct falcon_rtl_cal_io*i,struct falcon_rtl_iq_result*out){
+ return i&&i->antenna==RTL_ANT_S1?calibrate_selected(i,out):RTL_CAL_UNAVAILABLE;
+}
+int falcon_rtl_iq_calibrate_s0(struct falcon_rtl_cal_io*i,struct falcon_rtl_iq_result*out){
+ return i&&i->antenna==RTL_ANT_S0?calibrate_selected(i,out):RTL_CAL_UNAVAILABLE;
 }
