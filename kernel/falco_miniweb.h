@@ -21,6 +21,9 @@ enum {FMW_STATIC,FMW_RELATIVE,FMW_ABSOLUTE,FMW_FIXED};
 enum {FMW_TOP,FMW_RIGHT,FMW_BOTTOM,FMW_LEFT};
 #define FMW_SVG_PATHS 3
 #define FMW_SVG_POINTS 40
+#define FMW_GRID_TRACKS 12
+/* A fixed minimum (px or basis-point percentage) and an optional fr weight. */
+typedef struct {u16 base,fr;u8 percent;} fmw_grid_track_t;
 typedef struct {i16 x[FMW_SVG_POINTS],y[FMW_SVG_POINTS];u32 color;u8 count,opacity;} fmw_svg_path_t;
 typedef struct {
     char id[32],klass[128],tag[12],text[224],onclick[192],href[224];
@@ -37,6 +40,8 @@ typedef struct {
     i16 parent;
     u8 align,hidden,button,bold,display,column,wrap,grid_cols,justify,items;
     u8 width_pct,grow,repeat,opacity;
+    u8 grid_explicit,grid_auto;
+    fmw_grid_track_t grid_tracks[FMW_GRID_TRACKS];
     u16 pad[4],margin_left,margin_right,aspect_milli;
     u8 pos,offset_set,offset_pct,height_unit,clip,ignore_pointer,margin_auto_left,margin_auto_right,radius_pct;
     i16 offset[4],z_index;

@@ -62,6 +62,41 @@ static void intrinsic(const fmw_page_t*p){
         natural[i]=max(1,min(w,8192));
     }
 }
+/* Distribute flexible columns using their fr weights, freezing tracks
+ * whose minimum exceeds their weighted share. Fixed minima may overflow
+ * the grid (as CSS does); the renderer clips the viewport. */
+static i32 grid_sizes(const fmw_node_t*s,i32 width,i32 gap,i32 items,i32*out){
+    i32 count=max(1,min(s->grid_cols,FMW_GRID_TRACKS));
+    if(s->grid_explicit&&s->grid_auto){
+        i32 base=s->grid_tracks[0].base;
+        count=max(1,min(FMW_GRID_TRACKS,(width+gap)/max(1,base+gap)));
+        if(s->grid_auto==1)count=max(1,min(count,items));
+    }
+    count=min(count,max(1,width)); /* bounded small viewport */
+    i32 available=max(0,width-gap*(count-1));
+    i32 remaining=available,weight=0,minimum[FMW_GRID_TRACKS],fr[FMW_GRID_TRACKS];
+    for(i32 i=0;i<count;i++){
+        fmw_grid_track_t track={0,1000,0};
+        if(s->grid_explicit)track=s->grid_tracks[s->grid_auto?0:i];
+        minimum[i]=max(1,track.percent?(i32)((i64)width*track.base/10000):track.base);
+        fr[i]=track.fr;out[i]=minimum[i];
+        if(fr[i])weight+=fr[i];else remaining-=out[i];
+    }
+    /* At most count passes; no new allocations or recursion. */
+    for(i32 pass=0;pass<count&&weight>0;pass++){
+        bool froze=false;
+        for(i32 i=0;i<count;i++)if(fr[i]&&((i64)remaining*fr[i]<(i64)minimum[i]*weight)){
+            remaining-=minimum[i];weight-=fr[i];fr[i]=0;froze=true;
+        }
+        if(!froze)break;
+    }
+    remaining=max(0,remaining);
+    for(i32 i=0;i<count;i++)if(fr[i]&&weight>0){
+        i32 share=(i32)((i64)remaining*fr[i]/weight);
+        out[i]=max(minimum[i],share);remaining=max(0,remaining-out[i]);weight-=fr[i];
+    }
+    return count;
+}
 static i32 children(const fmw_page_t*,fmw_box_t*,i32,const fmw_node_t*,i32,i32,i32,i32,u32);
 static i32 node(const fmw_page_t*p,fmw_box_t*b,i32 id,i32 x,i32 y,i32 w,i32 parent_height,u32 depth){
     const fmw_node_t*n=&p->nodes[id];if(n->hidden||depth>16)return 0;
@@ -124,15 +159,18 @@ static i32 children(const fmw_page_t*p,fmw_box_t*b,i32 parent,const fmw_node_t*s
             if(h)cy+=h+gap+n->margin_top+n->margin_bottom;
         }return cy>y?cy-y-gap:0;
     }
+    i32 grid_widths[FMW_GRID_TRACKS],grid_count=0,grid_total=0;
+    if(style->display==FMW_GRID){
+        grid_count=grid_sizes(style,w,gap,count,grid_widths);
+        grid_total=(grid_count-1)*gap;for(i32 i=0;i<grid_count;i++)grid_total+=grid_widths[i];
+    }
     i32 j=0;
     while(j<count){
-        i32 cols=style->display==FMW_GRID?max(1,min(style->grid_cols,w)):count-j;
         i32*widths=child_widths[depth],first=j,nrow=0,total=0,grow=0;
         if(style->display==FMW_GRID){
-            cols=min(cols,max(1,(w+gap)/(gap+1)));
-            i32 cell=max(1,(w-gap*(cols-1))/cols);
-            while(nrow<cols&&j<count){widths[nrow++]=cell;j++;}
-            total=nrow*cell+(nrow-1)*gap;
+            while(nrow<grid_count&&j<count){widths[nrow]=grid_widths[nrow];nrow++;j++;}
+            /* Empty cells in a short final row do not change track positions. */
+            total=grid_total;
         }else{
             /* Flex bases reflect real text and descendants rather than an
              * equal-width column for each item. Shrink an overflowing
@@ -161,7 +199,7 @@ static i32 children(const fmw_page_t*p,fmw_box_t*b,i32 parent,const fmw_node_t*s
         i32 auto_space=autos?free/autos:0;if(autos)free=0;
         if(style->justify==FMW_CENTER)offset=free/2;
         else if(style->justify==FMW_END)offset=free;
-        else if(style->justify==FMW_BETWEEN&&nrow>1)extra_gap+=free/(nrow-1);
+        else if(style->justify==FMW_BETWEEN&&(grid_count?grid_count:nrow)>1)extra_gap+=free/((grid_count?grid_count:nrow)-1);
         i32 cx=x+offset,rowh=0;
         for(i32 k=0;k<nrow;k++){
             i32 id=ids[first+k];const fmw_node_t*n=&p->nodes[id];i32 cell=widths[k],cw=cell,dx=0;

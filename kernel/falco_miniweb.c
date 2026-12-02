@@ -287,11 +287,79 @@ static u32 duration_ms(const char*s){
 static i16 signed_px(const char*s){
     bool neg=*s=='-';if(neg)s++;i16 v=(i16)number(s,1000u);return neg?-v:v;
 }
-static u8 columns(const char*s){
-    if(starts(s,"repeat(")){u32 n=number(s+7,12);return n?(u8)n:1;}
-    u8 n=0;const char*p=s;
-    while(*p){while(space(*p))p++;if(!*p)break;char part[160];const char*q=css_component(p,part,sizeof part);if(q<=p||!part[0])return n?n:1;n++;p=q;if(n>=12)return 12;}
-    return n?n:1;
+/* Bounded CSS grid track subset. Retain a previously valid declaration
+ * on unsupported/invalid syntax, rather than silently changing its count.
+ * auto tracks use an equal fractional share; no min-content measurement. */
+static bool grid_fraction(const char*s,u16*out){
+    u32 n=0,frac=0,scale=1;bool digits=false;
+    while(*s>='0'&&*s<='9'){digits=true;n=n*10u+(u32)(*s++-'0');if(n>32)return false;}
+    if(*s=='.'){s++;while(*s>='0'&&*s<='9'){digits=true;if(scale<1000u){frac=frac*10u+(u32)(*s-'0');scale*=10u;}s++;}}
+    if(!digits||!eq(s,"fr"))return false;
+    n=n*1000u+frac*1000u/scale;if(n>32000u)return false;
+    *out=(u16)n;return true;
+}
+static bool grid_base(const char*s,u32 em,fmw_grid_track_t*out){
+    i32 n=k_strlen(s);if(n<1)return false;
+    bool pct=s[n-1]=='%';
+    if(eq(s,"auto")||eq(s,"min-content")){out->base=0;out->percent=0;return true;}
+    if(!pct&&!eq(s,"0")&&!find_ci(s,"px")&&!find_ci(s,"rem")&&!find_ci(s,"em")&&!find_ci(s,"vw"))return false;
+    i32 value=css_length(s,pct?10000u:em,pct?10000u:8192u,0);
+    if(value<0)return false;
+    out->base=(u16)value;out->percent=pct;return true;
+}
+static bool grid_args(const char*s,u32 prefix,char*left,u32 lc,char*right,u32 rc){
+    const char*b=s+prefix,*comma=0,*p=b;u32 depth=0;
+    while(*p){if(*p=='(')depth++;else if(*p==')'){if(!depth)break;depth--;}else if(*p==','&&!depth){if(comma)return false;comma=p;}p++;}
+    if(!comma||*p!=')'||p[1]||comma-b>=lc||p-comma-1>=rc)return false;
+    slice(left,lc,b,comma);slice(right,rc,comma+1,p);return left[0]&&right[0];
+}
+static bool grid_track(const char*s,u32 em,fmw_grid_track_t*out){
+    k_memset(out,0,sizeof *out);
+    if(grid_fraction(s,&out->fr))return true;
+    if(eq(s,"auto")){out->fr=1000;return true;}
+    if(starts(s,"minmax(")){
+        char lo[128],hi[128];
+        return grid_args(s,7,lo,sizeof lo,hi,sizeof hi)&&grid_base(lo,em,out)&&grid_fraction(hi,&out->fr)&&out->fr>0;
+    }
+    /* Bare min-content is not supported as a fixed track. */
+    if(eq(s,"min-content"))return false;
+    return grid_base(s,em,out);
+}
+static bool grid_list(const char*s,u32 em,fmw_grid_track_t*out,u32*used,u8*automatic,bool repeat_ok){
+    while(*s){
+        while(space(*s))s++;if(!*s)break;
+        char token[512];const char*q=css_component(s,token,sizeof token);
+        if(q<=s||!token[0]||*used>=FMW_GRID_TRACKS||*automatic)return false;
+        s=q;
+        if(starts(token,"repeat(")){
+            if(!repeat_ok)return false;
+            char times[32],inside[480];
+            if(!grid_args(token,7,times,sizeof times,inside,sizeof inside))return false;
+            fmw_grid_track_t group[FMW_GRID_TRACKS];u32 n=0;u8 nested=0;
+            if(!grid_list(inside,em,group,&n,&nested,false)||!n||nested)return false;
+            if(eq(times,"auto-fit")||eq(times,"auto-fill")){
+                /* The single-track auto-repeat case covers fluid card grids. */
+                if(*used||n!=1||!group[0].base||group[0].percent||!group[0].fr)return false;
+                while(space(*s))s++;if(*s)return false;
+                out[0]=group[0];*used=1;*automatic=eq(times,"auto-fit")?1:2;return true;
+            }
+            u32 copies=0;const char*p=times;
+            while(*p>='0'&&*p<='9'){copies=copies*10u+(u32)(*p++-'0');if(copies>FMW_GRID_TRACKS)return false;}
+            if(*p||!copies||copies*n>FMW_GRID_TRACKS-*used)return false;
+            for(u32 i=0;i<copies;i++)for(u32 j=0;j<n;j++)out[(*used)++]=group[j];
+        }else{
+            if(!grid_track(token,em,&out[*used]))return false;
+            (*used)++;
+        }
+    }
+    return *used>0;
+}
+static void grid_columns(fmw_node_t*n,const char*v){
+    fmw_grid_track_t tracks[FMW_GRID_TRACKS];u32 count=0;u8 automatic=0;
+    if(eq(v,"none")){n->grid_cols=1;n->grid_explicit=0;n->grid_auto=0;return;}
+    if(!grid_list(v,n->font_px,tracks,&count,&automatic,true))return;
+    n->grid_cols=(u8)count;n->grid_explicit=1;n->grid_auto=automatic;
+    for(u32 i=0;i<count;i++)n->grid_tracks[i]=tracks[i];
 }
 static u8 alignment(const char*s){return eq(s,"center")?FMW_CENTER:(eq(s,"end")||eq(s,"flex-end"))?FMW_END:eq(s,"space-between")?FMW_BETWEEN:FMW_START;}
 static void animation_short(fmw_node_t*n,const char*v){
@@ -409,7 +477,7 @@ static void declarations(fmw_node_t*n,const char*data,u32 len){
         else if(eq(key,"min-height"))n->min_height=(u16)length_or(value,n->font_px,3000,n->min_height);
         else if(eq(key,"flex-basis"))n->basis=(u16)number(value,2560);
         else if(eq(key,"flex-grow")||eq(key,"flex"))n->grow=(u8)number(value,16);
-        else if(eq(key,"grid-template-columns"))n->grid_cols=columns(value);
+        else if(eq(key,"grid-template-columns"))grid_columns(n,value);
         else if(eq(key,"justify-content"))n->justify=alignment(value);
         else if(eq(key,"align-items"))n->items=alignment(value);
         else if(eq(key,"place-items"))n->items=n->justify=alignment(value);

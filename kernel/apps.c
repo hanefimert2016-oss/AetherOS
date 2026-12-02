@@ -4151,7 +4151,7 @@ static void browser_page_from_http(void){
     browser_loaded=true;
     browser_scroll=0;browser_started=pit_ms();
     k_strcpy(browser_status,browser_miniweb?
-        "Authenticated HTML | MiniWeb/11 | Bounded CSS + JS":
+        "Authenticated HTML | MiniWeb/12 | Bounded CSS + JS":
         "Authenticated HTML | SemanticText/2 fallback");
 }
 /* Direct HTTPS .app.pkg download. CA and redirect policy are checked by
@@ -4413,7 +4413,7 @@ static void browser_load_inner(void){
             "HOST-verified HTTPS | local VM link plaintext | read-only");
     else if(browser_loaded){
         browser_tls_verified=true;
-        k_strcpy(browser_status,browser_miniweb?"NATIVE TLS verified | MiniWeb/11 CSS + JS subset":"NATIVE TLS verified | SemanticText/2 fallback (unsupported HTML)");
+        k_strcpy(browser_status,browser_miniweb?"NATIVE TLS verified | MiniWeb/12 CSS + JS subset":"NATIVE TLS verified | SemanticText/2 fallback (unsupported HTML)");
         const char *tag="FALCON_NATIVE_HTTPS_OK\n";
         while(*tag)outb(0xE9,(u8)*tag++);
     }
@@ -4817,70 +4817,93 @@ static void render_web_downloads(i32 x,i32 y,i32 w,i32 h){
     gfx_text(x+16,y+h-38,browser_status,0x416184u);
     gfx_text(x+16,y+h-18,"Up to 2 GiB on FalconFS; RAM files are temporary.",0x416184u);
 }
+static void falco_toolbar_text(i32 x,i32 y,i32 w,const char*label,u32 color){
+    if(w<1||!label)return;
+    gfx_web_text(x,y,label,16,color,false,x,y,x+w,y+24);
+}
+static void falco_nav_icon(i32 x,i32 y,i32 dir,u32 color){
+    i32 cx=x+16,cy=y+16;
+    gfx_line(cx-7,cy,cx+7,cy,color);
+    gfx_line(cx+dir*7,cy,cx,cy-6,color);
+    gfx_line(cx+dir*7,cy,cx,cy+6,color);
+}
 static void render_browser(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
     (void)frame;
     if(web_downloads){render_web_downloads(wx+8,wy+8,ww-16,wh-16);return;}
     i32 margin=18,bar=wy+54;
     i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
+    i32 nav=wx+margin,button_y=wy+6;
+    bool can_back=web_pos>0||active_app==13,can_forward=web_pos>=0&&web_pos+1<web_count;
     if(wm_click_enabled()&&mx>=wx+margin&&mx<wx+ww-margin){
-        if(my>=wy+7&&my<wy+41){
+        if(my>=button_y&&my<button_y+32&&mx>=nav&&mx<nav+110){
             (void)mouse_consume_click();
-            if(mx<wx+100){
-                if(active_app==13)falco_web_view=false;
-                else web_step(-1);
-            }else if(mx<wx+196){if(browser_base[0])k_strcpy(browser_request,browser_base);browser_load();browser_request[0]=0;}
-            else if(mx>=wx+ww-160){
-                if(native_net_is_wifi()){browser_host_gateway=false;return;}
-                browser_host_gateway=!browser_host_gateway;
-                browser_loaded=false;browser_tls_verified=false;
-                k_strcpy(browser_status,browser_host_gateway?
-                    "HOST TLS via companion bridge enabled":
-                    "NATIVE TLS (BearSSL) enabled");
-            }else browser_address_focus=true;
+            if(mx<nav+32){if(web_pos>0)web_step(-1);else if(active_app==13)falco_web_view=false;}
+            else if(mx>=nav+38&&mx<nav+70){if(can_forward)web_step(1);}
+            else if(mx>=nav+76&&mx<nav+108){if(browser_base[0])k_strcpy(browser_request,browser_base);browser_load();browser_request[0]=0;}
             return;
         }
         if(my>=bar&&my<bar+34){
-            (void)mouse_consume_click();
-            browser_address_focus=true;
-            return;
+            (void)mouse_consume_click();browser_address_focus=true;return;
         }
     }
     const falco_theme_t style=falco_theme_current();
     gfx_rect(wx,wy,ww,44,style.chrome);
     gfx_rect(wx,wy+43,ww,1,style.chrome_border);
-    gfx_round_rect(wx+margin,wy+7,80,32,10,style.tab);
-    gfx_round_outline(wx+margin,wy+7,80,32,10,style.chrome_border);
-    gfx_text(wx+margin+10,wy+15,"< Back",style.text);
-    gfx_round_rect(wx+104,wy+7,88,32,10,style.tab_inactive);
-    gfx_text(wx+114,wy+15,"Reload",style.muted);
-    gfx_text(wx+211,wy+16,active_app==13?"Falco Web":"Falcon Browser",style.text);
-    gfx_rect(wx+208,wy+42,114,2,style.accent);
-    gfx_round_rect(wx+ww-160,wy+7,141,32,10,style.tab_inactive);
-    gfx_round_outline(wx+ww-160,wy+7,141,32,10,style.chrome_border);
-    gfx_text(wx+ww-150,wy+15,
-        browser_host_gateway?"HOST HTTPS":"NATIVE HTTPS",style.muted);
+    for(i32 i=0;i<3;i++){
+        i32 px=nav+i*38;
+        bool hover=mx>=px&&mx<px+32&&my>=button_y&&my<button_y+32;
+        gfx_round_rect(px,button_y,32,32,9,hover?style.tab:style.tab_inactive);
+    }
+    falco_nav_icon(nav,button_y,-1,can_back?style.text:style.muted);
+    falco_nav_icon(nav+38,button_y,1,can_forward?style.text:style.muted);
+    i32 cx=nav+92,cy=button_y+16;
+    gfx_circle_outline(cx,cy,7,style.text);
+    gfx_rect(cx+4,cy-9,6,7,style.tab_inactive);
+    gfx_line(cx+7,cy-7,cx+7,cy-1,style.text);
+    gfx_line(cx+7,cy-1,cx+1,cy-1,style.text);
+    /* The TLS indicator is informational, never a toggle. Companion bridge
+     * remains a deliberate F6 action, not an accidental security downgrade. */
+    i32 badge_w=ww>=540?136:100,badge_x=wx+ww-margin-badge_w;
+    if(badge_x>nav+122){
+        gfx_round_rect(badge_x,button_y,badge_w,32,10,style.tab_inactive);
+        gfx_circle(badge_x+13,button_y+16,4,browser_loaded&&browser_tls_verified&&!browser_host_gateway?style.secure:style.muted);
+        const char*security=browser_host_gateway?"Bridge TLS":browser_loaded&&browser_tls_verified?"Verified TLS":"Native TLS";
+        falco_toolbar_text(badge_x+23,button_y+5,badge_w-27,security,style.muted);
+        i32 title_x=nav+122;
+        const char*title=browser_loaded&&browser_miniweb&&browser_dom.title[0]?browser_dom.title:"Falco";
+        falco_toolbar_text(title_x,button_y+5,badge_x-title_x-10,title,style.text);
+    }else falco_toolbar_text(nav+122,button_y+5,wx+ww-margin-nav-122,"Falco",style.text);
     gfx_rect(wx,wy+45,ww,56,style.surface_alt);
     i32 sx=wx+margin,sy=bar,sw=ww-margin*2;
     gfx_round_rect(sx,sy,sw,34,11,style.omnibox);
     gfx_round_outline(sx,sy,sw,34,11,
                       browser_address_focus?style.accent:style.hairline);
-    gfx_circle(sx+15,sy+17,5,browser_loaded&&browser_tls_verified?style.secure:style.muted);
-    gfx_text(sx+27,sy+11,browser_address,style.text);
+    gfx_circle(sx+15,sy+17,5,browser_loaded&&browser_tls_verified&&!browser_host_gateway&&!browser_address_focus?style.secure:style.muted);
+    /* Keep long input inside its address box and expose the editable tail.
+     * Never let page text or a long URL overwrite surrounding controls. */
+    const char*address=browser_address;i32 room=sw-42;
+    if(browser_address_focus)while(*address&&gfx_web_text_width(address,16)>room){
+        address++;while(((u8)*address&0xc0u)==0x80u)address++;
+    }
+    falco_toolbar_text(sx+27,sy+5,room,address,style.text);
+    if(browser_address_focus&&(frame/30u)%2u==0&&room>0){
+        i32 advance=gfx_web_text_width(address,16);
+        if(advance<room)gfx_rect(sx+27+advance,sy+9,1,16,style.accent);
+    }
     gfx_rect(wx,wy+102,ww,34,style.chrome);
-    gfx_text(wx+margin,wy+113,browser_status,
-             browser_loaded?style.secure:style.muted);
+    falco_toolbar_text(wx+margin,wy+106,sw,browser_status,browser_loaded?style.secure:style.muted);
     i32 py=wy+146;
     i32 height=wh-184;
     if(height<70)height=70;
     gfx_round_rect(sx,py,sw,height,12,style.surface);
     gfx_round_outline(sx,py,sw,height,12,style.hairline);
     if(!browser_loaded){
-        gfx_text_lg(sx+20,py+26,"Falcon Browser",PAL_TEXT);
+        gfx_text_lg(sx+20,py+26,"Falco",style.text);
         gfx_text(sx+20,py+76,"Open a real HTTPS page using Enter.",PAL_TEXT);
         gfx_text(sx+20,py+102,
             "Certificates validated by BearSSL, no HTTP fallback.",PAL_TEXT_DIM);
         gfx_text(sx+20,py+128,
-            "MiniWeb/11: Flex, Grid, responsive CSS and bounded DOM.",PAL_TEXT_DIM);
+            "MiniWeb/12: Flex, Grid, responsive CSS and bounded DOM.",PAL_TEXT_DIM);
     }else if(browser_miniweb){
         browser_miniweb_layout(sx+1,py+1,sw-2,height-2,true);
     }else{
