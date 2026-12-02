@@ -434,6 +434,7 @@ void installer_render(u32 frame)
                 gfx_round_outline(cx-380,cy+56,156,42,12,PAL_ACCENT);
                 gfx_text_centered(cx-302,cy+70,T("Scan [F5]","Tara [F5]"),PAL_TEXT);
             }
+            if(!wifi_password)gfx_text_centered(cx,cy+118,T("F7: Ethernet DHCP / F8: PCM audio test","F7: Ethernet DHCP / F8: PCM ses testi"),PAL_TEXT_DIM);
             gfx_round_rect(cx-205,cy+56,410,48,14,PAL_ACCENT);
             gfx_text_centered(cx,cy+72,wifi_dhcp?T("Continue [Enter]","Devam et [Enter]"):T("Continue without Wi-Fi [Esc]","Wi-Fi olmadan devam et [Esc]"),0xffffff);
             break;
@@ -757,6 +758,12 @@ void installer_input(i32 key)
             else if(key>=32&&key<127&&wifi_pass_len<63){wifi_pass[wifi_pass_len++]=(char)key;wifi_pass[wifi_pass_len]=0;}
             return;
         }
+        if(!wifi_dhcp&&key==KEY_F7){
+            bool ok=network_center_wired();wifi_notice=network_center_status();
+            u8 gw[4];bool reply=ok&&native_net_parse_ipv4(net_gateway(),gw)&&native_net_ping(gw);
+            const char*m=reply?"\nWIRED:DHCP-PING-PASS\n":"\nWIRED:FAIL\n";for(;*m;m++)outb(0xe9,(u8)*m);return;
+        }
+        if(key==KEY_F8){bool ok=audio_pcm_test();wifi_notice=audio_pcm_status();const char*m=ok?"\nAUDIO:PCM-DMA-PASS\n":"\nAUDIO:FAIL\n";for(;*m;m++)outb(0xe9,(u8)*m);return;}
         if(wifi_dhcp){if(key==KEY_ENTER)installer_wifi_skip();return;}
         struct falcon_wifi_station *s=falcon_rtl_native_station();
         if(key==KEY_F5&&falcon_rtl_native_admitted()&&(!s||(s->state!=FWS_SCAN&&s->state!=FWS_CONNECT))){wifi_scan_start();return;}

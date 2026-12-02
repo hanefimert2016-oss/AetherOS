@@ -1445,7 +1445,7 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
             "FalconOS V2 Beta | help man doctor ver uname date cal\n"
             "Files: ls cd pwd cat cp mv rm mkdir touch grep find\n"
             "Apps: open falco search prg pkg\n"
-            "System: lspci hwcheck hwinfo wifiinfo audioinfo netcards soundtest\n"
+            "System: lspci hwcheck hwinfo wifiinfo audioinfo netcards pcmtest soundtest\n"
             "Storage: lsblk df free update check\n"
             "Tip: man <command> | F2 Apps | F12 Power");
         return 0;
@@ -1873,20 +1873,21 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
     }
     if(k_strcmp(cmd,"audioinfo")==0||k_strcmp(cmd,"netcards")==0){
         bool audio=k_strcmp(cmd,"audioinfo")==0;
-        sh_copy_bounded(out,cap,audio?"PCI audio controllers (detection only)\n":"PCI network controllers\n");
+        sh_copy_bounded(out,cap,audio?"PCI audio controllers / AC97 PCM diagnostic\n":"PCI network controllers\n");
         u32 count=0;
         for(u32 i=0;i<pci_inventory_count();i++){
             u32 cls=pci_inventory_field(i,1),id=pci_inventory_field(i,0);
             if((cls>>16)!=(audio?4u:2u))continue;
             count++;if(k_strlen(out)>cap-110)break;
             char number[16];k_itoa(id&65535u,number,16);k_strcat(out,number);k_strcat(out,":");k_itoa(id>>16,number,16);k_strcat(out,number);k_strcat(out," ");
-            const char *kind=audio?((cls>>8)==0x0403u?"HDA (driver needed)":(cls>>8)==0x0401u?"AC97/multimedia audio (driver needed)":"multimedia (probe)"):
-                (id==0xb72310ecu?(native_net_is_wifi()?"RTL8723BE associated":"RTL8723BE supported"):(id==0x813910ecu?"RTL8139 supported":((cls>>8)==0x0200u?"Ethernet (driver needed)":"Network (driver needed)")));
+            const char *kind=audio?((cls>>8)==0x0403u?"HDA (driver needed)":(id==0x24158086u)?"AC97 QEMU PCM (TCG only)":(cls>>8)==0x0401u?"AC97/multimedia audio (driver needed)":"multimedia (probe)"):
+                (id==0xb72310ecu?(native_net_is_wifi()?"RTL8723BE associated":"RTL8723BE supported"):(id==0x813910ecu?"RTL8139 supported":id==0x10d38086u?"82574L QEMU (TCG only)":((cls>>8)==0x0200u?"Ethernet (driver needed)":"Network (driver needed)")));
             k_strcat(out,kind);k_strcat(out,"\n");
         }
         if(!count)sh_copy_bounded(out,cap,audio?"No PCI audio controller found":"No PCI network controller found");
         return 0;
     }
+    if(k_strcmp(cmd,"pcmtest")==0){bool ok=audio_pcm_test();sh_copy_bounded(out,cap,audio_pcm_status());return ok?0:1;}
     if(k_strcmp(cmd,"soundtest")==0){
         /* Explicit legacy PIT2 speaker test, no PCI MMIO or DMA. It does not
          * imply HDA codec or headphone playback is functional. */
@@ -5790,6 +5791,22 @@ static void render_winpack(i32 x,i32 y,i32 w,i32 h,u32 frame){
     gfx_text(x+20,y+h-18,"FEXE packages cannot be installed as native FAPP apps.",aero_dim());
 }
 
+static void audio_center_input(i32 key){if(key==KEY_F5||key==KEY_ENTER)(void)audio_pcm_test();}
+static void render_audio_center(i32 x,i32 y,i32 w,i32 h,u32 frame){
+ (void)frame;gfx_rect(x+2,y,w-4,h-3,aero_dark()?0x172435u:0xEDF4FCu);
+ gfx_text_lg(x+20,y+16,T("Audio Center","Ses Merkezi"),aero_text());
+ gfx_text(x+20,y+56,audio_pcm_status(),aero_dim());gfx_text(x+20,y+82,"48 kHz / stereo PCM / AC97 QEMU TCG",aero_text());
+ aero_card(x+20,y+114,w-40,38,8,false);gfx_text_centered(x+w/2,y+125,T("Play test tone [F5]","Test sesi [F5]"),aero_text());
+ i32 mx,my;bool held;mouse_get(&mx,&my,&held);
+ if(wm_click_enabled()&&mx>=x+20&&mx<x+w-20&&my>=y+114&&my<y+152){(void)mouse_consume_click();audio_center_input(KEY_F5);return;}
+ gfx_text(x+20,y+177,"Detected audio controllers (PCI vendor:device):",aero_dim());i32 row=0;
+ for(u32 i=0;i<pci_inventory_count()&&row<6;i++){
+  u32 cls=pci_inventory_field(i,1),id=pci_inventory_field(i,0);if((cls>>16)!=4u)continue;if(y+205+row*24>y+h-45)break;
+  char label[96],num[16];k_itoa(id&65535u,num,16);k_strcpy(label,num);k_strcat(label,":");k_itoa(id>>16,num,16);k_strcat(label,num);
+  k_strcat(label,(cls>>8)==0x0403u?" HDA: detection only":id==0x24158086u?" AC97: virtual PCM test":" Unsupported");
+  gfx_text(x+20,y+205+row*24,label,aero_text());row++;
+ }if(!row)gfx_text(x+20,y+205,"No PCI audio device",aero_dim());
+}
 static app_def_t APPS[] = {
     { "Home",       "quick links",         0x3070FF, render_home,     NULL,             icon_home     },
     { "Files",      "live guest RAM files", 0xF59F1A, render_files,    files_input_key,  icon_files    },
@@ -5815,6 +5832,7 @@ static app_def_t APPS[] = {
     { "Capture Studio","first-party screen recorder",0x346DDA,capture_studio_render,capture_studio_input,capture_studio_icon },
     { "Network Center","Wi-Fi and Ethernet",0x087EC2,render_network_center,nc_input,icon_settings },
     { "WinPack","Windows PE package converter",0x8052CF,render_winpack,winpack_input,icon_files },
+    { "Audio Center","PCM audio diagnostic",0xAE397C,render_audio_center,audio_center_input,icon_settings },
 };
 
 static i32 builtin_app_count(void) { return (i32)(sizeof APPS / sizeof *APPS); }
@@ -5825,8 +5843,8 @@ static i32 builtin_app_count(void) { return (i32)(sizeof APPS / sizeof *APPS); }
  * USB UVC camera is not yet implemented and is never faked.
  */
 static const i32 LAUNCH_FAVORITES[] = {1,14,21,22,2,4,13,18,7,3,5,20};
-static const i32 LAUNCH_SYSTEM[] = {21,22,3,9,4,17,18,20,5};
-static const i32 LAUNCH_ALL[] = {1,14,21,22,13,20,6,7,3,5,2,8,9,4,17,18,10};
+static const i32 LAUNCH_SYSTEM[] = {21,23,22,3,9,4,17,18,20,5};
+static const i32 LAUNCH_ALL[] = {1,14,21,23,22,13,20,6,7,3,5,2,8,9,4,17,18,10};
 i32 apps_launcher_count(i32 group) {
     if(group==0) return (i32)(sizeof LAUNCH_FAVORITES/sizeof *LAUNCH_FAVORITES);
     if(group==1) return (i32)(sizeof LAUNCH_SYSTEM/sizeof *LAUNCH_SYSTEM);
@@ -5899,6 +5917,7 @@ const char *apps_display_name(i32 i)
         case 20: return "Capture Studio";
         case 21: return "Ag Merkezi";
         case 22: return "WinPack";
+        case 23: return "Ses Merkezi";
         default: return APPS[i].name;
     }
 }

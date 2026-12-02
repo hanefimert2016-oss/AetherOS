@@ -201,7 +201,9 @@ jobs:
                    '-drive',f'if=pflash,format=raw,unit=0,readonly=on,file={code}',
                    '-drive',f'if=pflash,format=raw,unit=1,file={vars}',
                    '-cdrom',str(Path('dist/FalconOS-UEFI-x86_64.iso').resolve()),
-                   '-boot','order=d','-display','none','-vga','std','-serial','none',
+                   '-boot','order=d','-display','none','-vga','std','-serial','none','-cpu','max',
+                   '-netdev','user,id=nic','-device','e1000e,netdev=nic',
+                   '-audiodev',f'wav,id=aud,path={Path("dist/ac97-test.wav").resolve()}','-device','AC97,audiodev=aud',
                    '-debugcon',f'file:{debug}','-global','isa-debugcon.iobase=0xe9',
                    '-qmp',f'unix:{mon},server=on,wait=off','-monitor','none','-no-reboot']
               proc=subprocess.Popen(cmd,stderr=subprocess.PIPE)
@@ -223,12 +225,19 @@ jobs:
                   im=Image.open(shot); im.save('dist/FalconOS-Screenshot.png')
                   print('PASS: UEFI framebuffer screenshot',im.size)
                   from qemu_installer_wifi_test import verify_wifi_skip
-                  verify_wifi_skip(mon,debug,proc,capture,shot)
+                  verify_wifi_skip(mon,debug,proc,capture,shot,devices=True)
               finally:
                   proc.terminate()
                   try:proc.communicate(timeout=4)
                   except subprocess.TimeoutExpired:
                       proc.kill();proc.communicate()
+              import wave,struct
+              with wave.open('dist/ac97-test.wav','rb') as wav:
+                  if wav.getsampwidth()!=2:raise RuntimeError('unexpected PCM format')
+                  raw=wav.readframes(wav.getnframes())
+              audible=sum(abs(s[0])>=50 for s in struct.iter_unpack('<h',raw))
+              if audible<1000:raise RuntimeError('no non-silent AC97 samples')
+              print('PASS: captured real non-silent AC97 samples',audible)
           PY
 
       - name: Publish ISO and logs as a downloadable artifact

@@ -12,6 +12,14 @@ void k_memcpy(void *a,const void *b,u32 n){memcpy(a,b,n);}
 void k_memset(void *a,u8 v,u32 n){memset(a,v,n);}
 bool rtl8139_init(void){return true;}
 bool rtl8139_ready(void){return true;}
+bool rtl8139_link_up(void){return true;}
+bool e1000e_init(void){return false;}
+bool e1000e_ready(void){return false;}
+bool e1000e_link_up(void){return false;}
+const u8*e1000e_mac(void){return mac;}
+bool e1000e_send(const u8*p,u32 n){(void)p;(void)n;return false;}
+void e1000e_poll(void(*f)(const u8*,u32)){(void)f;}
+void e1000e_stats(u32*a,u32*b,u32*c,u32*d,u32*e,u32*f){(void)a;(void)b;(void)c;(void)d;(void)e;(void)f;}
 const u8 *rtl8139_mac(void){return mac;}
 bool rtl8139_send(const u8 *frame,u32 length){
  if(length>sizeof last_tx)return false;

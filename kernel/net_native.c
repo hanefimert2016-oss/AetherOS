@@ -9,6 +9,11 @@ extern bool rtl8139_ready(void);
 extern const u8 *rtl8139_mac(void);
 extern bool rtl8139_send(const u8 *,u32);
 extern void rtl8139_poll(void (*)(const u8 *,u32));
+extern bool e1000e_init(void),e1000e_ready(void),e1000e_link_up(void);
+extern const u8*e1000e_mac(void);
+extern bool e1000e_send(const u8*,u32);
+extern void e1000e_poll(void(*)(const u8*,u32));
+extern void e1000e_stats(u32*,u32*,u32*,u32*,u32*,u32*);
 extern void native_tcp_receive(const u8 *ip,u32 total);
 extern void native_tcp_reset_all(void);
 extern void native_dhcp_receive(const u8 *payload,u32 length);
@@ -32,10 +37,11 @@ static bool wifi_was_up;
 static u32 wifi_tx,wifi_rx,wifi_tx_bytes,wifi_rx_bytes,wifi_tx_errors;
 extern void net_backend_changed(void);
 bool native_net_is_wifi(void){return wifi!=0;}
+bool native_net_wired_link(void){return rtl8139_ready()?rtl8139_link_up():e1000e_link_up();}
 bool native_net_ready(void){
-    return wifi ? wifi->state==FWS_UP && wifi->radio.ready(wifi->radio.ctx) : rtl8139_ready();
+    return wifi ? wifi->state==FWS_UP && wifi->radio.ready(wifi->radio.ctx) : native_net_wired_link();
 }
-const u8 *native_net_mac(void){return wifi ? wifi->radio.mac : rtl8139_mac();}
+const u8 *native_net_mac(void){return wifi ? wifi->radio.mac : rtl8139_ready()?rtl8139_mac():e1000e_mac();}
 static void wifi_clear_route(void){
     k_memset(guest_ip,0,4);k_memset(guest_mask,0,4);k_memset(gateway_ip,0,4);
     k_memset(dns_ip,0,4);peer_known=false;dns_waiting=false;dns_received=false;echo_seen=false;
@@ -54,18 +60,18 @@ bool native_net_wifi_bound(const struct falcon_wifi_station*s){return s&&wifi==s
 void native_net_unbind_wifi(struct falcon_wifi_station *s){
     if(wifi!=s||!s)return;
     wifi_clear_route();wifi=0;wifi_was_up=false;
-    if(rtl8139_ready()){const u8 ip[]={10,0,2,15},mask[]={255,255,255,0},gw[]={10,0,2,2},dns[]={10,0,2,3};k_memcpy(guest_ip,ip,4);k_memcpy(guest_mask,mask,4);k_memcpy(gateway_ip,gw,4);k_memcpy(dns_ip,dns,4);}
+    if(rtl8139_ready()||e1000e_ready()){const u8 ip[]={10,0,2,15},mask[]={255,255,255,0},gw[]={10,0,2,2},dns[]={10,0,2,3};k_memcpy(guest_ip,ip,4);k_memcpy(guest_mask,mask,4);k_memcpy(gateway_ip,gw,4);k_memcpy(dns_ip,dns,4);}
     net_backend_changed();
 }
 static bool native_send(const u8 *frame,u32 n){
-    if(!wifi)return rtl8139_send(frame,n);
+    if(!wifi)return rtl8139_ready()?rtl8139_send(frame,n):e1000e_send(frame,n);
     if(!native_net_ready())return false;
     if(!falcon_station_send(wifi,frame,n)){wifi_tx_errors++;return false;}
     wifi_tx++;wifi_tx_bytes+=n;return true;
 }
 extern void rtl8139_stats(u32 *,u32 *,u32 *,u32 *,u32 *,u32 *);
 void native_net_stats(u32 *tx,u32 *rx,u32 *txb,u32 *rxb,u32 *txe,u32 *rxe){
-    if(!wifi){rtl8139_stats(tx,rx,txb,rxb,txe,rxe);return;}
+    if(!wifi){if(rtl8139_ready())rtl8139_stats(tx,rx,txb,rxb,txe,rxe);else e1000e_stats(tx,rx,txb,rxb,txe,rxe);return;}
     if(tx)*tx=wifi_tx;
     if(rx)*rx=wifi_rx;
     if(txb)*txb=wifi_tx_bytes;
@@ -174,7 +180,7 @@ static void native_receive(const u8 *frame,u32 n){
            rd16(icmp+6)==echo_sequence)echo_seen=true;
     }
 }
-bool native_net_init(void){return wifi ? native_net_ready() : rtl8139_init();}
+bool native_net_init(void){return wifi ? native_net_ready() : (rtl8139_init()||e1000e_init());}
 void native_net_dns_server(const u8 addr[4]){
     if(addr)k_memcpy(dns_ip,addr,4);
 }
@@ -199,7 +205,7 @@ static void wifi_receive(void *ctx,const falcon_u8 *frame,falcon_size n){
     wifi_rx++;wifi_rx_bytes+=(u32)n;native_receive(frame,(u32)n);
 }
 void native_net_poll(void){
-    if(!wifi){if(rtl8139_ready())rtl8139_poll(native_receive);return;}
+    if(!wifi){if(rtl8139_ready())rtl8139_poll(native_receive);else if(e1000e_ready())e1000e_poll(native_receive);return;}
     falcon_station_poll(wifi,wifi_receive,0);
     bool up=native_net_ready();
     if(up!=wifi_was_up){wifi_clear_route();wifi_was_up=up;net_backend_changed();}

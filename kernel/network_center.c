@@ -50,7 +50,9 @@ void network_center_disconnect(void){
 }
 bool network_center_wired(void){
     network_center_disconnect();
-    if(!net_init()||!rtl8139_link_up()){status="No active supported RTL8139 Ethernet link";return false;}
+    if(!net_init()){status="No supported Ethernet device";return false;}
+    u32 started=pit_ms();while(!native_net_wired_link()&&pit_ms()-started<1500u)pit_sleep(10);
+    if(!native_net_wired_link()){status="No active supported Ethernet link";return false;}
     /* Explicit wired DHCP even when legacy QEMU default addresses exist. */
     net_set_ip("0.0.0.0");net_set_gateway("0.0.0.0");net_set_netmask("0.0.0.0");
     if(!net_dhcp()){status="Ethernet link up, DHCP failed";return false;}
@@ -58,7 +60,7 @@ bool network_center_wired(void){
 }
 void network_center_tick(void){
     struct falcon_wifi_station*s=falcon_rtl_native_station();
-    if(state==NC_WIRED){if(!rtl8139_link_up()){state=NC_IDLE;status="Ethernet cable disconnected";}return;}
+    if(state==NC_WIRED){if(!native_net_wired_link()){state=NC_IDLE;native_tcp_reset_all();net_set_ip("0.0.0.0");net_set_gateway("0.0.0.0");status="Ethernet link lost; F7 to renew DHCP";}return;}
     if(state==NC_WAIT){if(due(next_ms)&&!scan(true))backoff();return;}
     if(state==NC_IDLE)return;
     if(!s){backoff();return;}

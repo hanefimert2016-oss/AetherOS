@@ -6,7 +6,7 @@ import socket
 import time
 from PIL import Image
 
-def send_enter(monitor):
+def send_key(monitor,key):
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(10)
         sock.connect(str(monitor))
@@ -31,9 +31,12 @@ def send_enter(monitor):
                         raise RuntimeError("Missing QMP response")
                     break
             execute("qmp_capabilities","cap")
-            execute("send-key","enter",{"keys":[{"type":"qcode","data":"ret"}],"hold-time":80})
+            execute("send-key","key",{"keys":[{"type":"qcode","data":key}],"hold-time":80})
 
-def verify_wifi_skip(monitor,debug,proc,capture,shot):
+def send_enter(monitor):
+    send_key(monitor,"ret")
+
+def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
     def wait_step(name,timeout=90):
         marker=("SETUP:"+name+"\n").encode()
         until=time.monotonic()+timeout
@@ -52,6 +55,19 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot):
     capture(monitor,shot)
     with Image.open(shot) as image:
         image.save("dist/FalconOS-Installer-WiFi.png")
+    if devices:
+        for key,marker in (("f7",b"WIRED:DHCP-PING-PASS"),("f8",b"AUDIO:PCM-DMA-PASS")):
+            send_key(monitor,key)
+            until=time.monotonic()+30
+            while time.monotonic()<until:
+                if proc.poll() is not None:raise RuntimeError("QEMU exited in "+key)
+                if marker in debug.read_bytes():break
+                if (b"WIRED:FAIL" if key=="f7" else b"AUDIO:FAIL") in debug.read_bytes():raise RuntimeError(key+" device test reported failure")
+                time.sleep(.2)
+            else:raise RuntimeError("missing "+str(marker))
+            print("PASS",marker.decode())
+        capture(monitor,shot)
+        with Image.open(shot) as image:image.save("dist/FalconOS-Device-Test.png")
     send_enter(monitor)
     wait_step("DISK")
     capture(monitor,shot)
