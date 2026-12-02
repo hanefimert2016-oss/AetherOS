@@ -747,6 +747,8 @@ bool jfs_write(const char *path,const u8 *data,u32 length);
 bool jfs_remove(const char *path);
 i32 jfs_read(const char *path,u8 *out,u32 cap);
 u32 jfs_file_count(void);
+bool jfs_lookup_size(const char*,u32*);
+bool jfs_entry_at(u32,char*,u32*);
 u32 jfs_free_sectors(void);
 u32 jfs_incomplete(void);
 bool jfs_fsck(u32 *files,u32 *incomplete);
@@ -795,6 +797,8 @@ const char *native_https_status(void);
 u32 native_https_tls_error(void);
 /* Exact strict HTTP response bytes, zero for preview-only/failure. */
 u32 native_https_response_size(void);
+bool native_https_follow(const char*,char*,u32,bool);
+const char *native_https_effective_url(void);
 
 bool native_net_ping(const u8 ip[4]);
 bool native_net_parse_ipv4(const char *text, u8 out[4]);

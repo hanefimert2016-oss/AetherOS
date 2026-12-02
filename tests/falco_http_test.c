@@ -1,0 +1,23 @@
+#include "falco_http.h"
+#include <assert.h>
+#include <string.h>
+#include <stdio.h>
+void k_memset(void*d,u8 v,u32 n){memset(d,v,n);}
+i32 k_strlen(const char*s){return(i32)strlen(s);}
+int main(void){
+    static char data[FH_RAW],url[FH_URL],host[201],path[FH_PATH];fh_info i;
+    strcpy(data,"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello");u32 n=(u32)strlen(data);
+    assert(fh_parse(data,n-1,&i)==FH_MORE);assert(fh_parse(data,n,&i)==FH_DONE&&i.len==5);assert(fh_parse(data,n+1,&i)==FH_BAD);
+    strcpy(data,"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\nX-Test: yes\r\n\r\n");n=(u32)strlen(data);
+    assert(fh_parse(data,n-1,&i)==FH_MORE);assert(fh_parse(data,n,&i)==FH_DONE&&i.len==5&&i.chunked);
+    assert(fh_finish(data,&n,sizeof data,&i));assert(fh_parse(data,n,&i)==FH_DONE&&!i.chunked&&i.len==5&&memcmp(data+i.head,"abcde",5)==0);
+    strcpy(data,"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\nx");assert(fh_parse(data,strlen(data),&i)==FH_BAD);
+    strcpy(data,"HTTP/1.1 302 Found\r\nLocation: https://example.org/file\r\n\r\n");assert(fh_parse(data,strlen(data),&i)==FH_REDIRECT&&strcmp(i.location,"https://example.org/file")==0);
+    strcpy(data,"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n");n=(u32)strlen(data);data[n]=0;data[n+1]=0xff;data[n+2]=13;assert(fh_parse(data,n+3,&i)==FH_DONE&&i.len==3);
+    assert(fh_resolve("https://example.com/a/b/page","../file?q=1#x",url,sizeof url)&&strcmp(url,"https://example.com/a/file?q=1#x")==0);
+    assert(fh_resolve("https://example.com/a/b","//other.example/path",url,sizeof url)&&strcmp(url,"https://other.example/path")==0);
+    assert(fh_resolve("https://example.com/a/b?old=1","?new=2",url,sizeof url)&&strcmp(url,"https://example.com/a/b?new=2")==0);
+    assert(!fh_resolve("https://example.com/","http://bad.example/",url,sizeof url));assert(!fh_resolve("https://example.com/","javascript:alert(1)",url,sizeof url));assert(!fh_split("https://user@example.com/",host,path));
+    assert(fh_split("https://example.com/file?q=1#anchor",host,path)&&strcmp(path,"/file?q=1")==0);
+    puts("PASS: HTTP exact framing, chunk decoding, binary bytes, secure redirects and relative URLs");return 0;
+}

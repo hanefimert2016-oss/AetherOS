@@ -1,0 +1,129 @@
+/* Bounded authenticated HTTP framing and HTTPS-only URL helpers. */
+#include "falco_http.h"
+static char low(char c){return c>='A'&&c<='Z'?(char)(c+32):c;}
+static bool eqn(const char*a,const char*b,u32 n){for(u32 i=0;i<n;i++)if(low(a[i])!=low(b[i]))return false;return true;}
+static bool field(const char*a,u32 n,const char*b){return n==(u32)k_strlen(b)&&eqn(a,b,n);}
+static bool urlchar(char c){return(u8)c>=33&&(u8)c<=126&&c!='\\';}
+static bool token(char c){return(c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_'||c=='!'||c=='#'||c=='$'||c=='%'||c=='&'||c==39||c=='*'||c=='+'||c=='.'||c=='^'||c==96||c=='|'||c=='~';}
+static i32 line(const char*d,u32 at,u32 n,u32 limit){for(u32 k=at;k+1<n&&k<limit;k++)if(d[k]=='\r'&&d[k+1]=='\n')return (i32)k;return -1;}
+static i32 hex(char c){c=low(c);return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:-1;}
+static bool num(const char*b,const char*e,u32*out){u32 v=0;if(b==e)return false;for(;b<e;b++){if(*b<'0'||*b>'9'||v>FH_BODY/10u)return false;v=v*10u+(u32)(*b-'0');if(v>FH_BODY)return false;}*out=v;return true;}
+static i32 chunk(const char*d,u32 n,u32 at,u32*bytes,char*out){
+    u32 total=0;
+    for(u32 budget=0;budget<32768u;budget++){
+        i32 end=line(d,at,n,at+256u);if(end<0)return n-at>=256u?FH_BAD:FH_MORE;
+        u32 p=at,v=0,digits=0;
+        while(p<(u32)end&&d[p]!=';'){i32 x=hex(d[p++]);if(x<0||++digits>8||v>FH_BODY/16u)return FH_BAD;v=v*16u+(u32)x;if(v>FH_BODY)return FH_BAD;}
+        if(!digits)return FH_BAD;
+        for(;p<(u32)end;p++)if((u8)d[p]<32u||(u8)d[p]>126u)return FH_BAD;
+        at=(u32)end+2u;
+        if(!v){
+            u32 start=at;
+            while(true){
+                end=line(d,at,n,start+8192u);if(end<0)return n-start>=8192u?FH_BAD:FH_MORE;
+                if((u32)end==at){if(at+2u!=n)return FH_BAD;*bytes=total;return FH_DONE;}
+                u32 colon=at;while(colon<(u32)end&&token(d[colon]))colon++;
+                if(colon==at||colon==(u32)end||d[colon]!=':'||field(d+at,colon-at,"content-length")||field(d+at,colon-at,"transfer-encoding"))return FH_BAD;
+                for(u32 k=colon+1;k<(u32)end;k++)if((u8)d[k]<32u&&d[k]!='\t')return FH_BAD;
+                at=(u32)end+2u;
+            }
+        }
+        if(v>FH_BODY-total)return FH_BAD;
+        if(v>n-at||n-at-v<2u)return FH_MORE;
+        if(d[at+v]!='\r'||d[at+v+1]!='\n')return FH_BAD;
+        if(out)for(u32 k=0;k<v;k++)out[total+k]=d[at+k];
+        total+=v;at+=v+2u;
+    }return FH_BAD;
+}
+i32 fh_parse(const char*d,u32 n,fh_info*i){
+    if(!d||!i||n>FH_RAW)return FH_BAD;
+    k_memset(i,0,sizeof *i);i->identity=true;if(n<13)return FH_MORE;
+    if((!eqn(d,"HTTP/1.0 ",9)&&!eqn(d,"HTTP/1.1 ",9))||d[12]!=' ')return FH_BAD;
+    for(u32 k=9;k<12;k++)if(d[k]<'0'||d[k]>'9')return FH_BAD;
+    i->code=(u32)(d[9]-'0')*100u+(u32)(d[10]-'0')*10u+(u32)(d[11]-'0');
+    i32 end=line(d,13,n,4096);if(end<0)return n>=4096?FH_BAD:FH_MORE;
+    u32 at=(u32)end+2u;bool te=false,ce=false,loc=false;
+    while(at<8192u){
+        end=line(d,at,n,8192);if(end<0)return n>=8192u?FH_BAD:FH_MORE;
+        if((u32)end==at){i->head=at+2u;break;}
+        u32 colon=at;while(colon<(u32)end&&token(d[colon]))colon++;
+        if(colon==at||colon==(u32)end||d[colon]!=':')return FH_BAD;
+        u32 b=colon+1,e=(u32)end;while(b<e&&(d[b]==' '||d[b]=='\t'))b++;while(e>b&&(d[e-1]==' '||d[e-1]=='\t'))e--;
+        for(u32 k=b;k<e;k++)if(((u8)d[k]<32u&&d[k]!='\t')||(u8)d[k]==127u)return FH_BAD;
+        if(field(d+at,colon-at,"content-length")){
+            if(i->length||!num(d+b,d+e,&i->len))return FH_BAD;i->length=true;
+        }else if(field(d+at,colon-at,"transfer-encoding")){
+            if(te||!field(d+b,e-b,"chunked"))return FH_BAD;te=true;i->chunked=true;
+        }else if(field(d+at,colon-at,"content-encoding")){
+            if(ce)return FH_BAD;ce=true;i->identity=field(d+b,e-b,"identity");
+        }else if(field(d+at,colon-at,"location")){
+            if(loc||b==e||e-b>=sizeof i->location)return FH_BAD;loc=true;
+            for(u32 k=b;k<e;k++){if(!urlchar(d[k]))return FH_BAD;i->location[k-b]=d[k];}i->location[e-b]=0;
+        }
+        at=(u32)end+2u;
+    }
+    if(!i->head||(i->chunked&&i->length))return FH_BAD;
+    if(i->code==301||i->code==302||i->code==303||i->code==307||i->code==308)return loc?FH_REDIRECT:FH_BAD;
+    if(i->code!=200||!i->identity)return FH_BAD;
+    if(i->chunked)return chunk(d,n,i->head,&i->len,0);
+    if(!i->length)return FH_MORE;
+    if(n-i->head>i->len)return FH_BAD;
+    return n-i->head==i->len?FH_DONE:FH_MORE;
+}
+bool fh_finish(char*d,u32*n,u32 cap,const fh_info*i){
+    if(!d||!n||!i||*n>=cap)return false;if(!i->chunked)return true;
+    u32 total=0;if(chunk(d,*n,i->head,&total,d+i->head)!=FH_DONE||total!=i->len)return false;
+    char header[80]="HTTP/1.1 200 OK\r\nContent-Length: ",digits[12];u32 at=(u32)k_strlen(header),m=0,v=total;
+    do{digits[m++]=(char)('0'+v%10);v/=10;}while(v);while(m)header[at++]=digits[--m];
+    header[at++]='\r';header[at++]='\n';header[at++]='\r';header[at++]='\n';
+    if(at+total>=cap)return false;
+    if(at>i->head){for(u32 k=total;k;k--)d[at+k-1]=d[i->head+k-1];}
+    else for(u32 k=0;k<total;k++)d[at+k]=d[i->head+k];
+    for(u32 k=0;k<at;k++)d[k]=header[k];*n=at+total;d[*n]=0;return true;
+}
+bool fh_split(const char*u,char*host,char*path){
+    if(!u||!host||!path)return false;u32 n=(u32)k_strlen(u);
+    if(n<9||n>=FH_URL||!eqn(u,"https://",8))return false;
+    u32 j=8,h=0;
+    while(u[j]&&u[j]!='/'&&u[j]!='?'&&u[j]!='#'){
+        char c=low(u[j++]);if(h>=200||!((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-'||c=='.'))return false;host[h++]=c;
+    }
+    if(!h||host[0]=='.'||host[h-1]=='.')return false;host[h]=0;
+    u32 p=0;if(u[j]!='/')path[p++]='/';
+    while(u[j]&&u[j]!='#'){if(p>=FH_PATH-1u||!urlchar(u[j]))return false;path[p++]=u[j++];}
+    while(u[j]){if(!urlchar(u[j]))return false;j++;}path[p]=0;return true;
+}
+static bool add(char*d,u32 cap,u32*at,const char*s,u32 n){if(*at>=cap||n>=cap-*at)return false;for(u32 k=0;k<n;k++)d[(*at)++]=s[k];d[*at]=0;return true;}
+bool fh_resolve(const char*base,const char*ref,char*out,u32 cap){
+    if(!base||!ref||!out||cap<10)return false;u32 n=(u32)k_strlen(ref);if(!n||n>=FH_URL)return false;
+    for(u32 k=0;k<n;k++)if(!urlchar(ref[k]))return false;
+    char candidate[FH_URL],host[201],path[FH_PATH];u32 at=0;
+    if(n>=8&&eqn(ref,"https://",8)){if(!add(candidate,sizeof candidate,&at,ref,n))return false;}
+    else if(n>=2&&ref[0]=='/'&&ref[1]=='/'){if(!add(candidate,sizeof candidate,&at,"https:",6)||!add(candidate,sizeof candidate,&at,ref,n))return false;}
+    else{
+        if(!fh_split(base,host,path))return false;
+        for(u32 k=0;k<n&&ref[k]!='/'&&ref[k]!='?'&&ref[k]!='#';k++)if(ref[k]==':')return false;
+        if(!add(candidate,sizeof candidate,&at,"https://",8)||!add(candidate,sizeof candidate,&at,host,(u32)k_strlen(host)))return false;
+        if(ref[0]!='/'){
+            u32 e=0;while(path[e]&&path[e]!='?')e++;
+            if(ref[0]=='#')e=(u32)k_strlen(path);else if(ref[0]!='?')while(e&&path[e-1]!='/')e--;
+            if(!add(candidate,sizeof candidate,&at,path,e))return false;
+        }
+        if(!add(candidate,sizeof candidate,&at,ref,n))return false;
+    }
+    if(!fh_split(candidate,host,path))return false;
+    at=0;if(!add(out,cap,&at,"https://",8)||!add(out,cap,&at,host,(u32)k_strlen(host)))return false;
+    u32 origin=at,pos=1;bool trailing=false;if(!add(out,cap,&at,"/",1))return false;
+    while(path[pos]&&path[pos]!='?'){
+        u32 b=pos;while(path[pos]&&path[pos]!='/'&&path[pos]!='?')pos++;u32 len=pos-b;trailing=path[pos]=='/';
+        if(len==1&&path[b]=='.')trailing=true;
+        else if(len==2&&path[b]=='.'&&path[b+1]=='.'){
+            if(at>origin+1){if(out[at-1]=='/')at--;while(at>origin+1&&out[at-1]!='/')at--;out[at]=0;}trailing=true;
+        }else if(len){if(out[at-1]!='/'&&!add(out,cap,&at,"/",1))return false;if(!add(out,cap,&at,path+b,len))return false;}
+        if(path[pos]=='/')pos++;else break;
+    }
+    if(trailing&&out[at-1]!='/'&&!add(out,cap,&at,"/",1))return false;
+    if(path[pos]=='?'&&!add(out,cap,&at,path+pos,(u32)k_strlen(path+pos)))return false;
+    const char*frag=candidate;while(*frag&&*frag!='#')frag++;
+    return !*frag||add(out,cap,&at,frag,(u32)k_strlen(frag));
+}

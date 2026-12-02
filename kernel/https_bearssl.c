@@ -9,6 +9,7 @@
  * Neither plaintext HTTP nor COM1 host bridge is an HTTPS substitute.
  */
 #include "falcon.h"
+#include "falco_http.h"
 #ifdef FALCON_BEARSSL
 #include "bearssl.h"
 /* No Linux /dev/urandom exists inside FalconOS. Randomness is injected
@@ -27,6 +28,8 @@ static br_sslio_context SSLIO;
 static unsigned char IO_BUFFER[BR_SSL_BUFSIZE_BIDI];
 static const char *last_status="Native TLS not attempted";
 static u32 last_tls_error, last_complete_bytes;
+static char redirect_url[FH_URL],effective_url[FH_URL];
+const char *native_https_effective_url(void){return effective_url;}
 u32 native_https_response_size(void){return last_complete_bytes;}
 const char *native_https_status(void){return last_status;}
 u32 native_https_tls_error(void){return last_tls_error;}
@@ -101,74 +104,15 @@ static bool valid_host(const char *host){
 static bool valid_path(const char *path) {
     if(!path || path[0]!='/')return false;
     for(u32 i=0;path[i];i++){
-        if(i>=300 || path[i]<33 || path[i]>126)return false;
+        if(i>=FH_PATH-1u || path[i]<33 || path[i]>126||path[i]=='\\')return false;
     }
     return true;
 }
-static bool secure_response_complete(const char *response,u32 n){
-    /* Strict 200 response, exact single Content-Length. No transfer coding,
-     * ambiguous framing, embedded NUL in headers or partial downloads. */
-    if(n<20||(k_strncmp(response,"HTTP/1.0 200 ",13)!=0&&
-              k_strncmp(response,"HTTP/1.1 200 ",13)!=0))return false;
-    u32 at=0,header=0,expected=0;bool found=false;
-    while(at+1<n&&!(response[at]=='\r'&&response[at+1]=='\n')){
-        if(!response[at]||at>=4096u)return false;at++;
-    }
-    if(at+1>=n)return false;
-    at+=2;
-    while(at+1<n&&at<8192u){
-        if(response[at]=='\r'&&response[at+1]=='\n'){header=at+2;break;}
-        u32 start=at;
-        while(at+1<n&&!(response[at]=='\r'&&response[at+1]=='\n')){
-            if((u8)response[at]<32u&&response[at]!='\t')return false;
-            if(at>=8192u)return false;at++;
-        }
-        if(at+1>=n)return false;
-        u32 end=at;at+=2;
-        if(response[start]==' '||response[start]=='\t')return false;
-        u32 colon=start;while(colon<end&&response[colon]!=':')colon++;
-        if(colon==end||colon==start)return false;
-        char name[32];u32 len=colon-start;
-        if(len>=sizeof name)continue;
-        for(u32 j=0;j<len;j++){char c=response[start+j];name[j]=(c>='A'&&c<='Z')?c+32:c;}
-        name[len]=0;
-        if(k_strcmp(name,"transfer-encoding")==0)return false;
-        if(k_strcmp(name,"content-length")!=0)continue;
-        if(found)return false;
-        u32 j=colon+1;while(j<end&&(response[j]==' '||response[j]=='\t'))j++;
-        u32 digits=0;
-        while(j<end&&response[j]>='0'&&response[j]<='9'){
-            if(++digits>5)return false;
-            expected=expected*10u+(u32)(response[j++]-'0');
-        }
-        while(j<end&&(response[j]==' '||response[j]=='\t'))j++;
-        if(!digits||j!=end)return false;
-        found=true;
-    }
-    return found&&header&&expected<=65535u&&header+expected==n;
-}
-/* Browser-only bounded snippet. This does NOT prove HTTP entity completeness.
- * TLS records and certificate/hostname have already been verified by BearSSL,
- * but a peer without Content-Length/explicit framing can truncate a page.
- * Never use this result as executable code, package metadata or downloads. */
-static bool secure_response_preview(const char *response,u32 n){
-    if(n<64 || response[0]!='H'||response[1]!='T'||
-       response[2]!='T'||response[3]!='P'||response[8]!=' '||
-       response[9]!='2'||response[10]!='0'||response[11]!='0')
-       return false;
-    for(u32 i=12;i+4<n && i<8192;i++){
-        if(response[i]=='\r'&&response[i+1]=='\n'&&
-           response[i+2]=='\r'&&response[i+3]=='\n'){
-            return n>i+4u+16u;
-        }
-    }
-    return false;
-}
 static bool https_request(const char *host,const char *path,char *result,u32 cap,
                           const u8 *override_addr,u16 dest_port,bool allow_preview){
-    last_tls_error=0;last_complete_bytes=0;last_status="HTTPS: invalid request or missing CA roots";
+    last_tls_error=0;last_complete_bytes=0;redirect_url[0]=0;last_status="HTTPS: invalid request or missing CA roots";
     if(result && cap)result[0]=0;
-    if(!result||cap<128||cap>65536u||!valid_host(host)||!valid_path(path) ||
+    if(!result||cap<128||cap>FH_RAW||!valid_host(host)||!valid_path(path) ||
        falcon_tls_anchor_count==0){
 #ifdef FALCON_QEMU_TLS_PUBLIC_TEST
         outb(0xE9,'v');
@@ -240,7 +184,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
     outb(0xE9,'S'); /* TLS context ready */
 #endif
     br_sslio_init(&SSLIO,&CLIENT.eng,tcp_read_cb,NULL,tcp_write_cb,NULL);
-    char request[640];u32 at=0;
+    char request[2304];u32 at=0;
     const char *p="GET ";
     const char *middle=" HTTP/1.0\r\nHost: ";
     const char *suffix="\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
@@ -257,25 +201,26 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
 #if defined(FALCON_QEMU_TLS_TEST) || defined(FALCON_QEMU_TLS_PUBLIC_TEST)
     outb(0xE9,'X'); /* TLS write+flush succeeded */
 #endif
-    last_status="HTTPS: authenticated HTTP response missing or unsupported";
-    for(u32 i=0;i<128 && received+1<cap;i++){
+    last_status="HTTPS: incomplete or unsupported HTTP response";
+    static fh_info info;i32 framing=FH_MORE;u32 started=pit_ms();
+    for(u32 i=0;i<4096u&&received+1<cap;i++){
+        if(pit_ms()-started>60000u){last_status="HTTPS: response time limit";break;}
         int n=br_sslio_read(&SSLIO,result+received,cap-received-1u);
-        if(n<1)break;
-        received+=(u32)n;
-        result[received]=0;
-        if(secure_response_complete(result,received)){
-            last_complete_bytes=received;result_ok=true;break;
-        }
+        if(n<1)break;received+=(u32)n;result[received]=0;
+        framing=fh_parse(result,received,&info);
+        if(framing==FH_REDIRECT){k_strcpy(redirect_url,info.location);last_status="HTTPS: redirect";break;}
+        if(framing==FH_BAD){last_status="HTTPS: invalid HTTP framing or body limit";break;}
+        if(framing==FH_DONE){result_ok=fh_finish(result,&received,cap,&info);if(result_ok)last_complete_bytes=received;break;}
     }
-    /* Preview is a separate API: do not turn an unframed/partial body into
-     * a successful strict request. Valid authenticated HTML snippets can be
-     * read without requiring Content-Length (common real-world servers). */
-    if(!result_ok && allow_preview)
-        result_ok=secure_response_preview(result,received);
+    /* Preview-only: never use incomplete content as a downloadable file. */
+    if(!result_ok&&allow_preview&&framing==FH_MORE&&received>0){
+        framing=fh_parse(result,received,&info);
+        if(framing==FH_MORE&&info.head&&info.code==200&&info.identity&&!info.chunked&&received>info.head)result_ok=true;
+    }
     if(result_ok)last_status="HTTPS: native TLS verified";
 end:
     last_tls_error=(u32)br_ssl_engine_last_error(&CLIENT.eng);
-    if(!result_ok&&last_tls_error)last_status="HTTPS: TLS transport or certificate validation failed";
+    if(!result_ok&&last_tls_error&&!redirect_url[0])last_status="HTTPS: TLS transport or certificate validation failed";
 #ifdef FALCON_QEMU_TLS_PUBLIC_TEST
     /* Bounded, sanitized test-only HTTP response diagnostics. No secrets
      * should ever be logged in production builds. */
@@ -303,7 +248,21 @@ end:
     return result_ok;
 }
 bool native_https_get(const char *host,const char *path,char *response,u32 capacity){
-    return https_request(host,path,response,capacity,NULL,443,false);
+    effective_url[0]=0;return https_request(host,path,response,capacity,NULL,443,false);
+}
+/* Explicit browser path only: pinned app and OS update GETs never follow redirects. */
+bool native_https_follow(const char *url,char *response,u32 capacity,bool preview){
+    static char current[FH_URL],next[FH_URL],host[201],path[FH_PATH];
+    effective_url[0]=0;
+    if(!url||k_strlen(url)>=FH_URL||!fh_split(url,host,path)){last_status="HTTPS: invalid URL";return false;}
+    k_strcpy(current,url);
+    for(u32 hop=0;hop<=5;hop++){
+        if(!fh_split(current,host,path)){last_status="HTTPS: invalid redirect";return false;}
+        if(https_request(host,path,response,capacity,NULL,443,preview)){k_strcpy(effective_url,current);return true;}
+        if(!redirect_url[0])return false;
+        if(hop==5){last_status="HTTPS: redirect limit reached";return false;}
+        if(!fh_resolve(current,redirect_url,next,sizeof next)){last_status="HTTPS: unsafe redirect blocked";return false;}k_strcpy(current,next);
+    }return false;
 }
 bool native_https_get_preview(const char *host,const char *path,
                               char *response,u32 capacity){

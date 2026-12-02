@@ -1,0 +1,3 @@
+# Native browser networking and downloads
+
+BearSSL TLS 1.2 stays certificate/hostname/time verified. Browser follows up to five HTTPS redirects, each with fresh TLS validation; Marketplace/Updater do not follow redirects. Explicit Content-Length or complete chunked framing is required for downloads. 128 KiB binary files can be persisted via existing JFS2 on a previously authorized FalconFS disk, or kept in four explicitly RAM-only slots; small text uses SHFS. F9 lists actual download names, sizes and storage. Relative HTTPS links, anchors and back/forward navigation added. No unrestricted download size, binary file opening, TLS 1.3, complete CSS/ECMAScript, external scripts or general browser sandbox claimed. Actual HP validation required.

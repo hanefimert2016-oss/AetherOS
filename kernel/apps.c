@@ -26,6 +26,7 @@ extern void falcon_wifi_boot_report(char*,u32);
 #include "falco_theme.h"
 #include "falco_html_text.h"
 #include "falco_miniweb.h"
+#include "falco_http.h"
 #include "version.h"
 #include "calendar_math.h"
 #include "aeroflow.h"
@@ -3969,7 +3970,9 @@ static bool browser_host_gateway=false;
 static bool browser_host_gateway=true;
 #endif
 static bool browser_dhcp_attempted=false;
-static char browser_result[65536];
+static char browser_result[FH_RAW];
+static char browser_base[FH_URL],browser_request[FH_URL];
+static char web_history[16][FH_URL];static i32 web_count,web_pos=-1;static bool web_replay;
 static char browser_text[16384];
 static fmw_page_t browser_dom;
 static bool browser_miniweb;
@@ -4005,28 +4008,35 @@ static void browser_page_from_http(void){
  * the opt-in 18444 host HTTPS companion; the package is transferred through
  * guest VM NAT, then validated as an inert FAPP/1 script BEFORE saving.
  * Download NEVER runs the package; user must double-click it in Files. */
-static char app_download_http[16384];
+static char app_download_http[FH_RAW];
+static struct {char path[SHFS_PATH];u32 size;bool used;u8 data[FH_BODY];} web_ram[4];
+static bool web_downloads;static i32 web_dl_cursor,web_dl_scroll;
 static bool browser_download_requested;
 /* Current PFS is text-only: refuse binary and CR rather than corrupt bytes. */
 static bool browser_download_text(const char *host,const char *path){
-    const char *name=path;for(const char*p=path;*p;p++)if(*p=='/')name=p+1;
-    u32 n=(u32)k_strlen(name);
-    if(!n||n>30||k_strcmp(name,".")==0||k_strcmp(name,"..")==0){k_strcpy(browser_status,"Use a direct file URL with a short filename");return false;}
+    const char *name=path;for(const char*p=path;*p&&*p!='?';p++)if(*p=='/')name=p+1;
+    u32 n=0;while(name[n]&&name[n]!='?'&&n<=30)n++;
+    if(!n||n>30||(n==1&&name[0]=='.')||(n==2&&name[0]=='.'&&name[1]=='.')){k_strcpy(browser_status,"Use a direct file URL with a short filename");return false;}
     for(u32 i=0;i<n;i++){char c=name[i];if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='-'||c=='_')){k_strcpy(browser_status,"Unsafe or unsupported filename");return false;}}
-    if(!native_https_get(host,path,app_download_http,sizeof app_download_http)){k_strcpy(browser_status,native_https_status());return false;}
+    if(!native_https_follow(browser_request,app_download_http,sizeof app_download_http,false)){k_strcpy(browser_status,native_https_status());return false;}
     u32 total=native_https_response_size(),at=0;
     while(at+3<total && !(app_download_http[at]=='\r'&&app_download_http[at+1]=='\n'&&app_download_http[at+2]=='\r'&&app_download_http[at+3]=='\n'))at++;
     if(at+3>=total){k_strcpy(browser_status,"Incomplete file response");return false;}
     at+=4;u32 bytes=total-at;
-    if(bytes>=SHFS_FBYTES){k_strcpy(browser_status,"File exceeds current 4 KiB limit");return false;}
-    for(u32 i=0;i<bytes;i++){u8 c=(u8)app_download_http[at+i];if(c==0||c==127||(c<32&&c!='\n'&&c!='\t')){k_strcpy(browser_status,"Binary/CR files not supported by current filesystem");return false;}}
-    char dest[SHFS_PATH];k_strcpy(dest,"/home/falcon/Downloads/");k_strcat(dest,name);
-    if(shfs_lookup(dest)){k_strcpy(browser_status,"File already exists; rename or remove it first");return false;}
-    (void)shfs_mkdir_abs("/home/falcon/Downloads");
-    shfs_ent_t *file=shfs_open_w_abs(dest,false);
-    if(!file){k_strcpy(browser_status,"Downloads storage unavailable");return false;}
-    k_memcpy(file->data,app_download_http+at,bytes);file->data[bytes]=0;file->len=bytes;
-    k_strcpy(browser_status,"Native TLS: complete file saved in Downloads");return true;
+    if(bytes>FH_BODY){k_strcpy(browser_status,"File exceeds 128 KiB");return false;}
+    char dest[SHFS_PATH];k_strcpy(dest,"/home/falcon/Downloads/");u32 off=(u32)k_strlen(dest);
+    for(u32 i=0;i<n;i++)dest[off+i]=name[i];dest[off+n]=0;
+    if(shfs_lookup(dest)||jfs_lookup_size(dest,0)){k_strcpy(browser_status,"File already exists");return false;}
+    for(u32 i=0;i<4;i++)if(web_ram[i].used&&k_strcmp(web_ram[i].path,dest)==0){k_strcpy(browser_status,"File already exists");return false;}
+    bool text=bytes<SHFS_FBYTES;
+    for(u32 i=0;text&&i<bytes;i++){u8 c=(u8)app_download_http[at+i];if(!c||c==127u||(c<32u&&c!='\n'&&c!='\t'))text=false;}
+    if(text){
+        (void)shfs_mkdir_abs("/home/falcon/Downloads");shfs_ent_t*file=shfs_open_w_abs(dest,false);
+        if(file){k_memcpy(file->data,app_download_http+at,bytes);file->data[bytes]=0;file->len=bytes;k_strcpy(browser_status,"HTTPS file saved in Files | F9 Downloads");return true;}
+    }
+    if(jfs_ready()&&jfs_write(dest,(const u8*)app_download_http+at,bytes)){k_strcpy(browser_status,"HTTPS binary file saved to JFS disk | F9 Downloads");return true;}
+    for(u32 i=0;i<4;i++)if(!web_ram[i].used){k_strcpy(web_ram[i].path,dest);web_ram[i].size=bytes;k_memcpy(web_ram[i].data,app_download_http+at,bytes);web_ram[i].used=true;k_strcpy(browser_status,"HTTPS binary file saved in RAM only | F9 Downloads");return true;}
+    k_strcpy(browser_status,"No free download storage");return false;
 }
 static bool falco_pkg_download(const char *host,const char *path){
     u32 plen=(u32)k_strlen(path);
@@ -4055,7 +4065,7 @@ static bool falco_pkg_download(const char *host,const char *path){
     k_strcat(request,path);
     bool native=!browser_host_gateway||native_net_is_wifi();
     if(native){
-        if(!native_https_get(host,path,app_download_http,sizeof app_download_http)){
+        if(!native_https_follow(browser_request,app_download_http,sizeof app_download_http,false)){
             k_strcpy(browser_status,native_https_status());return false;
         }
     }else{
@@ -4098,6 +4108,11 @@ static bool falco_pkg_download(const char *host,const char *path){
     outb(0xE9,'f');outb(0xE9,'D');
 #endif
     return true;
+}
+static void web_record(const char*u){
+    if(web_replay||!u[0]||(web_pos>=0&&k_strcmp(web_history[web_pos],u)==0))return;
+    web_count=web_pos+1;if(web_count==16){for(i32 i=1;i<16;i++)k_strcpy(web_history[i-1],web_history[i]);web_count=15;}
+    web_pos=web_count++;k_strcpy(web_history[web_pos],u);
 }
 static void browser_load(void){
     bool save_file=browser_download_requested;browser_download_requested=false;
@@ -4165,39 +4180,25 @@ static void browser_load(void){
         for(i32 j=0;j<8;j++)browser_address[j]=prefix[j];
         browser_address_len+=(i32)8;
     }
-    const char *p=browser_address+8;
-    char hostname[201],path[304];
-    i32 k=0;
-    while(p[k]&&p[k]!='/'&&p[k]!='?'&&p[k]!='#'){
-        char c=p[k];
-        if(k>=199||!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||
-                      (c>='0'&&c<='9')||c=='-'||c=='.')){
-            k_strcpy(browser_status,"Invalid HTTPS hostname.");return;
-        }
-        hostname[k]=c;k++;
-    }
-    if(k==0){k_strcpy(browser_status,"Missing HTTPS hostname.");return;}
-    hostname[k]=0;
-    i32 n=0;
-    if(p[k]=='/'||p[k]=='?'){
-        if(p[k]=='?')path[n++]='/';
-        while(p[k]&&p[k]!='#'&&n<300)path[n++]=p[k++];
-    }else path[n++]='/';
-    path[n]=0;
+    if(!browser_request[0])k_strcpy(browser_request,browser_address);
+    char hostname[201],path[FH_PATH];
+    if(!fh_split(browser_request,hostname,path)){browser_request[0]=0;k_strcpy(browser_status,"Invalid HTTPS URL");return;}
+    k_strcpy(browser_base,browser_request);
     u32 urllen=(u32)k_strlen(path);
     if(urllen>=8&&k_strcmp(path+urllen-8,".app.pkg")==0){
         /* Display the real transport security model, even when the user
          * selected native TLS for ordinary HTML page navigation. */
         /* Keep native TLS selected; explicit FAPP file download, never interpret it as HTML. */
-        (void)falco_pkg_download(hostname,path);
+        (void)falco_pkg_download(hostname,path);browser_request[0]=0;
         return;
     }
-    if(save_file){(void)browser_download_text(hostname,path);return;}
+    if(save_file){(void)browser_download_text(hostname,path);browser_request[0]=0;return;}
     k_strcpy(browser_status,"Connecting: DNS / TCP / TLS / CA certificate...");
     /* User-triggered and synchronous; slow networks can delay this UI.
      * Never execute a network operation while rendering each frame. */
     bool verified=false;
     if(browser_host_gateway){
+        browser_request[0]=0;
         char local_path[480];
         u32 used=0;
         const char *prefix="/fetch/";
@@ -4219,7 +4220,9 @@ static void browser_load(void){
         }
     }else{
 #ifdef FALCON_BEARSSL
-        verified=native_https_get_preview(hostname,path,browser_result,sizeof browser_result);
+        verified=native_https_follow(browser_request,browser_result,sizeof browser_result,true);
+        if(verified){k_strcpy(browser_base,native_https_effective_url());if(k_strlen(browser_base)<sizeof browser_address){k_strcpy(browser_address,browser_base);browser_address_len=k_strlen(browser_address);}}
+        browser_request[0]=0;
         if(!verified){
             k_strcpy(browser_status,native_https_status());
             u32 err=native_https_tls_error();
@@ -4234,7 +4237,7 @@ static void browser_load(void){
         return;
 #endif
     }
-    browser_page_from_http();
+    browser_page_from_http();if(browser_loaded)web_record(browser_base);
 #ifdef FALCON_QEMU_BROWSER_TEST
     outb(0xE9,browser_loaded?'Y':'N');
 #endif
@@ -4328,7 +4331,28 @@ static void falco_open_site(const char *address){
 #endif
 }
 static void falco_open_site_host(const char *address){falco_navigate(address,true);}
+static void web_step(i32 dir){
+    i32 i=web_pos+dir;if(i<0||i>=web_count)return;web_pos=i;web_replay=true;k_strcpy(browser_request,web_history[i]);
+    if(k_strlen(browser_request)<sizeof browser_address)k_strcpy(browser_address,browser_request);else k_strcpy(browser_address,"https://...");
+    browser_address_len=k_strlen(browser_address);browser_address_focus=false;browser_load();browser_request[0]=0;web_replay=false;
+}
+static i32 web_download_list(i32 wanted,char*name,u32*bytes,const char**where){
+    i32 count=0;char path[SHFS_PATH];u32 n;
+    for(i32 i=0;i<SHFS_MAX_ENTRIES;i++){shfs_ent_t*f=shfs_slot(i);if(!f||!f->used||f->is_dir||k_strncmp(f->path,"/home/falcon/Downloads/",23)!=0)continue;if(count++==wanted){k_strcpy(name,f->path);*bytes=f->len;*where="Files";return count;}}
+    for(u32 i=0;i<128;i++)if(jfs_entry_at(i,path,&n)&&k_strncmp(path,"/home/falcon/Downloads/",23)==0){if(count++==wanted){k_strcpy(name,path);*bytes=n;*where="Disk";return count;}}
+    for(u32 i=0;i<4;i++)if(web_ram[i].used){if(count++==wanted){k_strcpy(name,web_ram[i].path);*bytes=web_ram[i].size;*where="RAM";return count;}}
+    return count;
+}
 static void chrome_input_key(i32 key){
+    if(web_downloads){
+        if(key==KEY_ESC||key==KEY_F9){web_downloads=false;return;}
+        i32 count=web_download_list(-1,0,0,0);
+        if(key==KEY_UP&&web_dl_cursor>0)web_dl_cursor--;
+        if(key==KEY_DOWN&&web_dl_cursor+1<count)web_dl_cursor++;
+        return;
+    }
+    if(key==KEY_F9){web_downloads=true;web_dl_cursor=web_dl_scroll=0;return;}
+    if(key==KEY_F10){web_step(1);return;}
     if((kbd_mod_state() & (1u<<1)) && (key=='l'||key=='L')) {
         browser_address_focus=true;return;
     }
@@ -4364,9 +4388,9 @@ static void chrome_input_key(i32 key){
     if(key==KEY_UP){if(browser_scroll>0)browser_scroll--;return;}
     if(key==KEY_DOWN){if(!browser_miniweb||browser_scroll*26<browser_doc_height-browser_view_height)browser_scroll++;if(browser_scroll>10000)browser_scroll=10000;return;}
     if(key==KEY_TAB){browser_address_focus=!browser_address_focus;return;}
-    if(key==KEY_F5){browser_load();return;}
-    if(key==KEY_F7){browser_download_requested=true;browser_load();return;}
-    if(key==KEY_ENTER){browser_load();browser_address_focus=false;return;}
+    if(key==KEY_F5){if(browser_base[0]&&!browser_address_focus)k_strcpy(browser_request,browser_base);else browser_request[0]=0;browser_load();browser_request[0]=0;return;}
+    if(key==KEY_F7){browser_request[0]=0;browser_download_requested=true;browser_load();return;}
+    if(key==KEY_ENTER){browser_request[0]=0;browser_load();browser_address_focus=false;return;}
     if(!browser_address_focus)return;
     if(key==KEY_BACKSPACE){
         browser_tls_verified=false;
@@ -4381,18 +4405,12 @@ static void chrome_input_key(i32 key){
  * Rendering is in C, in the guest framebuffer; no browser host pixels.
  * Only supported DOM nodes and declarations from falco_miniweb.c.
  * Element bounds remain clipped to the actual browser content area. */
-static bool browser_follow_link(const char *href){
-    char next[224];u32 n=(u32)k_strlen(href);
-    if(!n||n>=sizeof next-1)return false;
-    if(k_strncmp(href,"https://",8)==0)k_strcpy(next,href);
-    else if(href[0]=='/'&&href[1]!='/'&&k_strncmp(browser_address,"https://",8)==0){
-        u32 end=8;while(browser_address[end]&&browser_address[end]!='/'&&browser_address[end]!='?'&&browser_address[end]!='#')end++;
-        if(end+n>=sizeof next)return false;
-        k_memcpy(next,browser_address,end);next[end]=0;k_strcat(next,href);
-    }else return false;
-    for(u32 i=0;next[i];i++)if((u8)next[i]<33u||next[i]=='\\'||(u8)next[i]>126u)return false;
-    k_strcpy(browser_address,next);browser_address_len=k_strlen(next);browser_address_focus=false;
-    browser_load();return true;
+static bool browser_follow_link(const char*href){
+    if(!href||!href[0])return false;
+    if(href[0]=='#'){for(u32 i=0;i<browser_dom.count;i++)if(k_strcmp(browser_dom.nodes[i].id,href+1)==0&&browser_boxes[i].valid){browser_scroll=browser_boxes[i].y/26;return true;}return false;}
+    char next[FH_URL];if(!fh_resolve(browser_base[0]?browser_base:browser_address,href,next,sizeof next))return false;
+    k_strcpy(browser_request,next);if(k_strlen(next)<sizeof browser_address)k_strcpy(browser_address,next);else k_strcpy(browser_address,"https://...");
+    browser_address_len=k_strlen(browser_address);browser_address_focus=false;browser_load();browser_request[0]=0;return true;
 }
 static u32 web_blend(u32 fg,u32 bg,u8 a){
     u32 r=(((fg>>16)&255u)*a+((bg>>16)&255u)*(255u-a))/255u;
@@ -4452,8 +4470,25 @@ static i32 browser_miniweb_layout(i32 x,i32 y,i32 w,i32 h,bool paint){
     }
     return browser_doc_height;
 }
+static void render_web_downloads(i32 x,i32 y,i32 w,i32 h){
+    if(w<220||h<120)return;gfx_rect(x,y,w,h,0xf0f5fbu);gfx_text_lg(x+16,y+14,"Downloads",0x163b65u);
+    gfx_text(x+16,y+48,"Up / Down | F9 or Esc: Back",0x345678u);
+    i32 rows=(h-98)/32;if(rows<1)rows=1;i32 count=web_download_list(-1,0,0,0);
+    if(web_dl_cursor>=count)web_dl_cursor=count?count-1:0;if(web_dl_cursor<web_dl_scroll)web_dl_scroll=web_dl_cursor;
+    if(web_dl_cursor>=web_dl_scroll+rows)web_dl_scroll=web_dl_cursor-rows+1;
+    for(i32 k=0;k<rows&&web_dl_scroll+k<count;k++){
+        char path[SHFS_PATH],label[60],num[16];u32 size;const char*where;web_download_list(web_dl_scroll+k,path,&size,&where);
+        const char*name=path;for(const char*p=path;*p;p++)if(*p=='/')name=p+1;
+        i32 yy=y+74+32*k;gfx_round_rect(x+8,yy,w-16,29,5,web_dl_scroll+k==web_dl_cursor?0xd7e9ffu:0xffffffu);
+        i32 lim=(w-150)/8;if(lim<1)lim=1;if(lim>30)lim=30;i32 n=0;while(name[n]&&n<lim){label[n]=name[n];n++;}label[n]=0;
+        gfx_text(x+18,yy+7,label,0x1d3858u);k_itoa(size,num,10);k_strcpy(label,num);k_strcat(label," B ");k_strcat(label,where);if(w>300)gfx_text(x+w-138,yy+7,label,0x426080u);
+    }
+    if(!count)gfx_text(x+16,y+78,"No downloaded files",0x416184u);
+    gfx_text(x+16,y+h-18,"128 KiB per file; RAM files are lost on reboot.",0x416184u);
+}
 static void render_browser(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
     (void)frame;
+    if(web_downloads){render_web_downloads(wx+8,wy+8,ww-16,wh-16);return;}
     i32 margin=18,bar=wy+54;
     i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
     if(wm_click_enabled()&&mx>=wx+margin&&mx<wx+ww-margin){
@@ -4461,8 +4496,8 @@ static void render_browser(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
             (void)mouse_consume_click();
             if(mx<wx+100){
                 if(active_app==13)falco_web_view=false;
-                else {browser_loaded=false;browser_address_focus=true;}
-            }else if(mx<wx+196)browser_load();
+                else web_step(-1);
+            }else if(mx<wx+196){if(browser_base[0])k_strcpy(browser_request,browser_base);browser_load();browser_request[0]=0;}
             else if(mx>=wx+ww-160){
                 if(native_net_is_wifi()){browser_host_gateway=false;return;}
                 browser_host_gateway=!browser_host_gateway;
@@ -4546,7 +4581,7 @@ static void render_browser(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
         }
     }
     gfx_text(wx+margin,wy+wh-26,
-        "Ctrl+L URL | Enter load | F5 reload | F7 save file | Up/Down scroll",
+        "F5 Reload | F7 Download | F9 Downloads | F10 Forward",
         PAL_TEXT_FAINT);
 }
 

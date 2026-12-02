@@ -133,6 +133,8 @@ bool jfs_mount(void){
     return true;
 }
 bool jfs_ready(void){return mounted&&!read_only;}
+bool jfs_lookup_size(const char*path,u32*size){if(!mounted||!path)return false;i32 i=find(path);if(i<0)return false;if(size)*size=entries[i].length;return true;}
+bool jfs_entry_at(u32 slot,char*path,u32*size){if(!mounted||slot>=JFS_MAX_FILES||!entries[slot].present||!path)return false;k_strcpy(path,entries[slot].path);if(size)*size=entries[slot].length;return true;}
 u32 jfs_file_count(void){
     u32 n=0;for(u32 i=0;i<JFS_MAX_FILES;i++)if(entries[i].present)n++;
     return n;

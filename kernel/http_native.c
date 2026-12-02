@@ -62,6 +62,8 @@ bool native_http_get(const char *hostname,const char *path,
 const char *native_https_status(void){return "Native TLS not included in this build";}
 u32 native_https_tls_error(void){return 0;}
 u32 native_https_response_size(void){return 0;}
+bool native_https_follow(const char*u,char*r,u32 c,bool p){(void)u;(void)p;if(r&&c)r[0]=0;return false;}
+const char *native_https_effective_url(void){return "";}
 bool native_https_get(const char *hostname,const char *path,
                       char *response,u32 capacity){
     (void)hostname;(void)path;
