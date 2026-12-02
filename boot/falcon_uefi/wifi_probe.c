@@ -124,11 +124,11 @@ static int table_range(const uint8_t*map,uint64_t bytes,uint64_t stride,uint64_t
 static int dma_topology(ST*st,const uint8_t*map,uint64_t bytes,uint64_t stride,struct falcon_wifi_boot_record*r){
  r->dmar_count=0;r->flags&=~(FWIFI_DMAR_MAPPED|FWIFI_DMAR_INACTIVE);
  if(!st||!st->config||st->nconfig>1024)return 0;
- const struct config_entry*e=st->config;const uint8_t*r=0;
- for(uint64_t i=0;i<st->nconfig;i++)if(equal_bytes(&e[i].guid,&acpi2,16))r=e[i].table;
- if(!table_range(map,bytes,stride,(uint64_t)(uintptr_t)r,36)||!equal_bytes(r,"RSD PTR ",8)||r[15]<2||!sum_ok(r,20))return 0;
- unsigned rn=get32(r+20);if(rn<36||rn>4096||!table_range(map,bytes,stride,(uint64_t)(uintptr_t)r,rn)||!sum_ok(r,rn))return 0;
- uint64_t root=get64(r+24);if(!table_range(map,bytes,stride,root,36))return 0;
+ const struct config_entry*e=st->config;const uint8_t*rsdp=0;
+ for(uint64_t i=0;i<st->nconfig;i++)if(equal_bytes(&e[i].guid,&acpi2,16))rsdp=e[i].table;
+ if(!table_range(map,bytes,stride,(uint64_t)(uintptr_t)rsdp,36)||!equal_bytes(rsdp,"RSD PTR ",8)||rsdp[15]<2||!sum_ok(rsdp,20))return 0;
+ unsigned rn=get32(rsdp+20);if(rn<36||rn>4096||!table_range(map,bytes,stride,(uint64_t)(uintptr_t)rsdp,rn)||!sum_ok(rsdp,rn))return 0;
+ uint64_t root=get64(rsdp+24);if(!table_range(map,bytes,stride,root,36))return 0;
  const uint8_t*x=(const uint8_t*)(uintptr_t)root;
  unsigned n=get32(x+4);if(!equal_bytes(x,"XSDT",4)||n<36||n>65536||(n-36)%8||!table_range(map,bytes,stride,root,n)||!sum_ok(x,n))return 0;
  for(unsigned off=36;off<n;off+=8){
