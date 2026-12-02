@@ -490,7 +490,7 @@ void long_start(u64 magic, u64 info_ptr)
     pic_unmask(12);  /* mouse    */
     __asm__ volatile ("sti");
     (void)net_init(); /* PCI inventory is complete; timed resets can now run. */
-#ifdef FALCON_RING3_TEST
+#if defined(FALCON_RING3_TEST) && (!defined(FALCON_IMAGE_WORKER) || defined(FALCON_QEMU_SANDBOX_SELFTEST))
     {
         extern bool ring3_probe(void);
         outb(0xE9,'E');

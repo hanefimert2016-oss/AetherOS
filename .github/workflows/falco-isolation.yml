@@ -8,6 +8,11 @@ on:
       - 'kernel/main.c'
       - 'boot/isr.asm'
       - 'tools/qemu_ring3_e2e.py'
+      - 'workers/**'
+      - 'kernel/falco_image*'
+      - 'tools/bootstrap_wuffs.py'
+      - 'tests/falco_image_test.py'
+      - 'Makefile'
       - '.github/workflows/falco-isolation.yml'
   workflow_dispatch:
 permissions:
@@ -21,9 +26,14 @@ jobs:
       - name: Install native UEFI toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential nasm clang lld xorriso mtools dosfstools qemu-system-x86 ovmf
+          sudo apt-get install -y build-essential nasm clang lld xorriso mtools dosfstools qemu-system-x86 ovmf python3-pil fonts-dejavu-core
+      - name: Verify real PNG JPEG WebP decoder on native host fixtures
+        run: |
+          python3 tools/bootstrap_wuffs.py
+          gcc -std=c11 -O2 -DFALCO_IMAGE_HOST_TEST -Ibuild/wuffs -Iworkers workers/falco_image_worker.c -o build/falco-image-host
+          python3 tests/falco_image_test.py
       - name: Build opt-in sandbox test ISO (not a release)
-        run: make -j2 iso ENABLE_RING3_TEST=1 ENABLE_BOOT_GLB=0
+        run: make -j2 iso ENABLE_RING3_TEST=1 ENABLE_FALCO_IMAGE=1 ENABLE_BOOT_GLB=0 EXTRA_CFLAGS=-DFALCON_QEMU_SANDBOX_SELFTEST
       - name: Verify actual CPU protection and recovery
         run: python3 tools/qemu_ring3_e2e.py
       - uses: actions/upload-artifact@v4

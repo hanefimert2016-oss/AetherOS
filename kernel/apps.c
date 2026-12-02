@@ -26,6 +26,7 @@ extern void falcon_wifi_boot_report(char*,u32);
 #include "falco_theme.h"
 #include "falco_html_text.h"
 #include "falco_miniweb.h"
+#include "falco_image.h"
 #include "falco_http.h"
 #include "download_name.h"
 #include "rtl8723be_native.h"
@@ -4049,6 +4050,21 @@ static i32 browser_resource(void*ctx,const char*ref,bool script,char*out,u32 cap
     if(at+3>=len)return -1;at+=4;
     if(len-at>=cap)return -1;k_memcpy(out,response+at,len-at);out[len-at]=0;return (i32)(len-at);
 }
+static void browser_load_images(void){
+    if(browser_host_gateway)return;
+    static char response[FH_RAW],url[FH_URL],path[FH_PATH],base_path[FH_PATH],host[201],origin[201];
+    if(!fh_split(browser_base,origin,base_path))return;
+    u32 attempts=0;
+    for(u32 i=0;i<browser_dom.count&&attempts<4;i++){
+        fmw_node_t*n=&browser_dom.nodes[i];
+        if(!n->image_src[0]||n->hidden||!fh_resolve(browser_base,n->image_src,url,sizeof url)||!fh_split(url,host,path)||k_strcmp(host,origin))continue;
+        attempts++;
+        if(!native_https_get(host,path,response,sizeof response))continue;
+        u32 len=native_https_response_size();fh_info info;
+        if(fh_headers(response,len,&info)!=FH_DONE||info.head>len||!falco_image_signature((const u8*)response+info.head,len-info.head))continue;
+        n->image_slot=(i16)falco_image_load((const u8*)response+info.head,len-info.head,&n->image_width,&n->image_height);
+    }
+}
 static void browser_page_from_http(void){
     /* Verified TLS transport is separate from safe display. This pure
      * FalconOS renderer preserves semantic blocks and decodes entities;
@@ -4057,11 +4073,13 @@ static void browser_page_from_http(void){
     while(*p&&!(p[0]=='\r'&&p[1]=='\n'&&p[2]=='\r'&&p[3]=='\n'))p++;
     if(!*p){k_strcpy(browser_status,"Invalid HTTP response");return;}
     p+=4;
+    falco_image_reset();
     /* First try native CSS box layout and constrained DOM literal actions.
      * Unsupported content falls back to the already safe SemanticText/2. */
     i32 x,y,w,h;u32 viewport=FB.width;
     if(wm_window_rect(&x,&y,&w,&h)&&w>40)viewport=(u32)(w-38);
     browser_miniweb=falco_miniweb_parse_viewport(&browser_dom,p,browser_host_gateway?0:browser_resource,browser_base,viewport);
+    if(browser_miniweb)browser_load_images();
     i32 n=falco_html_extract(p,browser_text,sizeof browser_text);
     if(n<=0&&!browser_miniweb){
         k_strcpy(browser_status,"No renderable HTML content received");
@@ -4205,7 +4223,7 @@ static void browser_load(void){
 #ifdef FALCON_QEMU_BROWSER_TEST
     outb(0xE9,'b'); /* user pressed Enter inside the real GUI */
 #endif
-    browser_loaded=false;browser_tls_verified=false;browser_miniweb=false;browser_result[0]=0;browser_text[0]=0;
+    browser_loaded=false;browser_tls_verified=false;browser_miniweb=false;browser_result[0]=0;browser_text[0]=0;falco_image_reset();
     if(native_net_is_wifi())browser_host_gateway=false;
     /* Explicit offline self-test, not a spoofed HTTPS page. Opens even when
      * there is no network card, and uses the exact same HTML/CSS/JS parser
@@ -4538,6 +4556,11 @@ static i32 browser_miniweb_layout(i32 x,i32 y,i32 w,i32 h,bool paint){
         i32 right=bx+b->w>x+w?x+w:bx+b->w,bottom=by+b->h>y+h?y+h:by+b->h;
         if(right<=l||bottom<=t||!v.opacity)continue;
         if(v.bg!=0xffffffffu)gfx_rect_a(l,t,right-l,bottom-t,v.bg,v.opacity);
+        if(n->image_slot>=0&&n->image_width&&n->image_height){
+            i32 iw=b->w-2*n->padding;if(!n->width&&iw>n->image_width)iw=n->image_width;
+            i32 ih=b->h-2*n->padding;
+            falco_image_paint(n->image_slot,bx+n->padding,by+n->padding,iw,ih,l,t,right,bottom,v.opacity);continue;
+        }
         if(n->button&&bx>=x&&by>=y&&right==bx+b->w&&bottom==by+b->h)gfx_round_outline(bx,by,b->w,b->h,6,0x839ABDu);
         i32 size=n->font_px>=24?16:8,step=n->font_px>=24?32:20,cols=b->text_cols;
         i32 len=k_strlen(n->text);

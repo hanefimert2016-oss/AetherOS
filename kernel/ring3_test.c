@@ -136,6 +136,7 @@ bool ring3_user_tick(u64 cs){
     sandbox_result=0x100u;sandbox_active=false;return true;
 }
 static i32 current_native_pid=-1;
+static bool image_job;
 extern u64 ring3_saved_user_frame[20];
 extern void ring3_resume(void);
 u64 ring3_syscall_dispatch(u64 number){
@@ -143,6 +144,7 @@ u64 ring3_syscall_dispatch(u64 number){
     __asm__ volatile("mov %%cs,%0":"=r"(cs));
     ring3_syscall_action=0;
     if((cs&3u)!=0||!sandbox_active)return (u64)-1;
+    if(image_job&&number!=2)return (u64)-38;
     if(number==1){outb(0xE9,'U');return 0;}
     if(number==2){ring3_exited=true;ring3_syscall_action=1;return 0;} /* exit -> saved Ring0 stack */
     if(number==3)return current_native_pid<0?42u:(u64)(current_native_pid+1);
@@ -180,6 +182,78 @@ bool ring3_sandbox_demo(void){
         sandbox_case(stackexec,sizeof stackexec,15)&&sandbox_case(codewrite,sizeof codewrite,15)&&
         sandbox_case(loop,sizeof loop,0x100)&&ring3_probe();
 }
+
+#ifdef FALCON_IMAGE_WORKER
+#include "../workers/falco_image_abi.h"
+/* One synchronous worker, identity-mapped only while it is executing.
+ * No user pointer syscall, no mapping of kernel or other physical RAM.
+ * Restore the original supervisor PDEs and wipe the entire arena afterward.
+ * No physical allocator exists yet: require the exact free firmware region. */
+static u64 image_pt[8][512] __attribute__((aligned(4096)));
+static u8 image_fpu[512] __attribute__((aligned(16)));
+extern const u8 _binary_falco_image_worker_bin_start[],_binary_falco_image_worker_bin_end[];
+static bool fpu_begin(u64*oldcr0,u64*oldcr4){
+    u32 a=1,b,c,d;__asm__ volatile("cpuid":"+a"(a),"=b"(b),"=c"(c),"=d"(d));
+    if((d&((1u<<24)|(1u<<25)|(1u<<26)))!=((1u<<24)|(1u<<25)|(1u<<26)))return false;
+    __asm__ volatile("mov %%cr0,%0; mov %%cr4,%1":"=r"(*oldcr0),"=r"(*oldcr4));
+    u64 cr0=(*oldcr0&~12ull)|2ull,cr4=*oldcr4|0x600ull;
+    __asm__ volatile("mov %0,%%cr0; mov %1,%%cr4"::"r"(cr0),"r"(cr4):"memory");
+    __asm__ volatile("fxsave64 (%0); fninit"::"r"(image_fpu):"memory");
+    u32 mxcsr=0x1f80;__asm__ volatile("ldmxcsr %0"::"m"(mxcsr));
+    return true;
+}
+static void fpu_end(u64 cr0,u64 cr4){
+    __asm__ volatile("fxrstor64 (%0); mov %1,%%cr4; mov %2,%%cr0"::"r"(image_fpu),"r"(cr4),"r"(cr0):"memory");
+}
+bool falco_image_decode_isolated(const u8*data,u32 bytes,u32*pixels,u32*w,u32*h){
+    if(!data||!pixels||!w||!h||!bytes||bytes>FI_INPUT_MAX||!user_nx||sandbox_active||!free_ram(FI_BASE,FI_ARENA))return false;
+    u64 code_bytes=(u64)(_binary_falco_image_worker_bin_end-_binary_falco_image_worker_bin_start);
+    if(!code_bytes||code_bytes>FI_DATA_END)return false;
+    u64 cr3;__asm__ volatile("mov %%cr3,%0":"=r"(cr3));
+    u64*root=(u64*)(uintptr_t)(cr3&0x000ffffffffff000ull);
+    if(!(root[0]&1u))return false;
+    u64*pdpt=(u64*)(uintptr_t)(root[0]&0x000ffffffffff000ull);
+    if(!(pdpt[0]&1u)||(pdpt[0]&0x80u))return false;
+    u64*pd=(u64*)(uintptr_t)(pdpt[0]&0x000ffffffffff000ull);
+    const u32 index=(u32)(FI_BASE>>21)&511u;
+    u64 original[8],r0=root[0],p0=pdpt[0];
+    for(u32 j=0;j<8;j++){
+        original[j]=pd[index+j];
+        if((original[j]&0x87u)!=0x83u||(original[j]&0x000fffffffe00000ull)!=FI_BASE+(u64)j*0x200000ull)return false;
+    }
+    u64 old0,old4;if(!fpu_begin(&old0,&old4))return false;
+    k_memset((void*)(uintptr_t)FI_BASE,0,FI_ARENA);
+    k_memcpy((void*)(uintptr_t)FI_BASE,_binary_falco_image_worker_bin_start,(u32)code_bytes);
+    fi_input*in=(fi_input*)(uintptr_t)(FI_BASE+FI_INPUT);
+    fi_output*out=(fi_output*)(uintptr_t)(FI_BASE+FI_OUTPUT);
+    in->size=bytes;k_memcpy(in->bytes,data,bytes);
+    k_memset(image_pt,0,sizeof image_pt);
+    const u32 input_end=FI_INPUT+((sizeof(fi_input)+4095u)&~4095u);
+    const u32 output_end=FI_OUTPUT+((sizeof(fi_output)+4095u)&~4095u);
+    for(u32 j=0;j<FI_ARENA/4096u;j++){
+        u32 offset=j*4096u;u64 flags=0;
+        if(offset<FI_TEXT)flags=5u; /* RX */
+        else if(offset<FI_INPUT)flags=7u|(1ull<<63);
+        else if(offset<input_end)flags=5u|(1ull<<63); /* input RO+NX */
+        else if((offset>=FI_OUTPUT&&offset<output_end)||offset>=FI_STACK)flags=7u|(1ull<<63);
+        if(flags)image_pt[j/512u][j%512u]=(FI_BASE+offset)|flags;
+    }
+    root[0]|=4u;pdpt[0]|=4u;
+    for(u32 j=0;j<8;j++)pd[index+j]=(u64)(uintptr_t)image_pt[j]|7u;
+    __asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");
+    image_job=true;ring3_exited=ring3_yielded=false;
+    sandbox_begin(300);
+    ring3_enter(FI_BASE,FI_BASE+FI_ARENA-8u);
+    sandbox_end();image_job=false;
+    for(u32 j=0;j<8;j++)pd[index+j]=original[j];
+    pdpt[0]=p0;root[0]=r0;
+    __asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");
+    bool ok=ring3_exited&&!sandbox_result&&out->status==FI_OK&&out->width&&out->height&&out->width<=FI_DIM&&out->height<=FI_DIM;
+    if(ok){*w=out->width;*h=out->height;k_memcpy(pixels,out->pixels,(*w)*(*h)*4u);}
+    k_memset((void*)(uintptr_t)FI_BASE,0,FI_ARENA);
+    fpu_end(old0,old4);return ok;
+}
+#endif
 
 /* Constrained ELF64 loader: at most one executable PT_LOAD segment of one
  * page. Fails closed; no dynamic linking, imports, relocation, writable code

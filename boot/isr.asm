@@ -213,13 +213,25 @@ ring3_enter:
     mov gs, ax
     push qword 0x23
     push rsi
-    pushfq
-    pop rax
-    or rax, 0x200           ; IF, allow PIC timer to continue running
-    and rax, ~0x3000        ; IOPL=0, user cannot inb/outb
-    push rax
+    push qword 0x202       ; IF, fixed bit 1, no inherited TF/DF/IOPL
     push qword 0x1B
     push rdi
+    ; Do not disclose live kernel register contents to the new worker.
+    xor eax,eax
+    xor ebx,ebx
+    xor ecx,ecx
+    xor edx,edx
+    xor esi,esi
+    xor edi,edi
+    xor ebp,ebp
+    xor r8d,r8d
+    xor r9d,r9d
+    xor r10d,r10d
+    xor r11d,r11d
+    xor r12d,r12d
+    xor r13d,r13d
+    xor r14d,r14d
+    xor r15d,r15d
     iretq
 
 ring3_syscall_int80:

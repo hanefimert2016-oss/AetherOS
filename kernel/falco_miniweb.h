@@ -18,7 +18,9 @@ enum {FMW_BLOCK,FMW_FLEX,FMW_GRID};
 enum {FMW_START,FMW_CENTER,FMW_END,FMW_BETWEEN};
 typedef struct {
     char id[32],klass[32],tag[12],text[224],onclick[192],href[224];
-    char animation[32],listener[32];
+    char animation[32],listener[32],image_src[224];
+    u16 image_width,image_height;
+    i16 image_slot;
     u32 color,bg,duration;
     u16 font_px,width,height,basis,gap,padding;
     i16 parent;

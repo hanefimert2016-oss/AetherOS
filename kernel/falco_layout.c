@@ -17,6 +17,11 @@ static i32 node(const fmw_page_t*p,fmw_box_t*b,i32 id,i32 x,i32 y,i32 w,u32 dept
     fmw_box_t*q=&b[id];q->x=x;q->y=y;q->w=w;q->valid=1;
     i32 size=n->font_px>=24?16:8,step=n->font_px>=24?32:20;
     q->text_cols=max(1,min(87,inside/size));
+    if(n->image_slot>=0&&n->image_width&&n->image_height){
+        i32 iw=n->width?inside:min(inside,n->image_width);
+        i32 ih=n->height?n->height:max(1,(i32)((u64)iw*n->image_height/n->image_width));
+        q->h=ih+2*pad;q->text_y=y+pad;q->text_rows=0;return q->h;
+    }
     i32 len=k_strlen(n->text);q->text_rows=(len+q->text_cols-1)/q->text_cols;
     q->text_y=y+pad;
     i32 used=q->text_rows*step+(n->button?10:0);

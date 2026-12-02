@@ -65,10 +65,16 @@ TLS_LIBRARY :=
 endif
 
 ENABLE_RING3_TEST ?= 0
-ifeq ($(ENABLE_RING3_TEST),1)
+ENABLE_FALCO_IMAGE ?= 0
+ifneq ($(filter 1,$(ENABLE_RING3_TEST) $(ENABLE_FALCO_IMAGE)),)
 RING3_DEFS := -DFALCON_RING3_TEST
 else
 RING3_DEFS :=
+endif
+
+ifeq ($(ENABLE_FALCO_IMAGE),1)
+IMAGE_FLAGS := -DFALCON_IMAGE_WORKER
+IMAGE_OBJECT := $(BUILD)/falco-image-worker.o
 endif
 
 # Build-time baked glTF boot sprites are generated into build/ only.
@@ -84,7 +90,7 @@ CFLAGS      := $(CFLAGS_ARCH) -std=gnu11 -ffreestanding -fno-pic -fno-stack-prot
                -fno-builtin -nostdlib -nostdinc \
                -Wall -Wextra -Wno-unused-parameter \
                -O2 -Ikernel -Idrivers \
-               -DFB_W=$(FB_W) -DFB_H=$(FB_H) -DARCH_$(ARCH)=1 $(EXTRA_CFLAGS) $(TLS_FLAGS) $(NATIVE_MARKET_FLAGS) $(RING3_DEFS) $(BOOT_GLB_FLAGS)
+               -DFB_W=$(FB_W) -DFB_H=$(FB_H) -DARCH_$(ARCH)=1 $(EXTRA_CFLAGS) $(TLS_FLAGS) $(NATIVE_MARKET_FLAGS) $(RING3_DEFS) $(IMAGE_FLAGS) $(BOOT_GLB_FLAGS)
 LDFLAGS     := $(LDFLAGS_ARCH) -T linker.ld -nostdlib -z noexecstack
 NASMFLAGS   := -f $(NASMFMT) -DFB_W=$(FB_W) -DFB_H=$(FB_H) $(RING3_DEFS)
 
@@ -205,10 +211,27 @@ $(BUILD)/drivers/rtl8723be_native.o: drivers/rtl8723be_bsd_tables.inc
 $(BUILD)/drivers/rtl8723be_firmware.o: $(BUILD)/rtl8723be_firmware.inc
 $(BUILD)/drivers/rtl8723be_firmware.o: CFLAGS += -I$(BUILD)
 
+ifeq ($(ENABLE_FALCO_IMAGE),1)
+$(BUILD)/wuffs/wuffs-v0.4.c: tools/bootstrap_wuffs.py
+	python3 tools/bootstrap_wuffs.py
+
+$(BUILD)/falco-image-worker.elf: workers/falco_image_worker.c workers/falco_image_abi.h workers/falco_image.ld $(BUILD)/wuffs/wuffs-v0.4.c
+	gcc -std=c11 -O2 -ffreestanding -fno-builtin -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone -mno-avx -ffunction-sections -fdata-sections -I$(BUILD)/wuffs -Iworkers -c workers/falco_image_worker.c -o $(BUILD)/falco-image-raw.o
+	ld -m elf_x86_64 --gc-sections -T workers/falco_image.ld -o $@ $(BUILD)/falco-image-raw.o
+	test "$(nm -n $@ | awk '/ falco_image_entry$/{print $1}')" = 0000000022000000
+
+$(BUILD)/falco-image-worker.bin: $(BUILD)/falco-image-worker.elf
+	objcopy -O binary $< $@
+
+$(BUILD)/falco-image-worker.o: $(BUILD)/falco-image-worker.bin
+	cd $(BUILD) && ld -r -b binary falco-image-worker.bin -o falco-image-worker.o
+	objcopy --rename-section .data=.rodata,alloc,load,readonly,data,contents $@
+endif
+
 # ---- link kernel --------------------------------------------------------------
 
-$(KERNEL): $(ASM_OBJS) $(C_OBJS) $(TLS_OBJECTS) $(TLS_LIBRARY) linker.ld
-	$(LD) $(LDFLAGS) -o $@ $(ASM_OBJS) $(C_OBJS) $(TLS_OBJECTS) $(TLS_LIBRARY)
+$(KERNEL): $(ASM_OBJS) $(C_OBJS) $(IMAGE_OBJECT) $(TLS_OBJECTS) $(TLS_LIBRARY) linker.ld
+	$(LD) $(LDFLAGS) -o $@ $(ASM_OBJS) $(C_OBJS) $(IMAGE_OBJECT) $(TLS_OBJECTS) $(TLS_LIBRARY)
 	@echo "[OK] linked $@  ($$(wc -c < $@) bytes, ARCH=$(ARCH), back-buffer $(FB_W)×$(FB_H))"
 
 # ---- GRUB-FREE FalconBoot/1 x86_64 UEFI ISO -----------------------------------
@@ -223,10 +246,10 @@ $(KERNEL_BIN): $(KERNEL)
 # Alternate identity-linked kernels use exactly the same compiled objects.
 # The primary 32 MiB load address is tried first; 128 and 256 MiB are
 # fallbacks when real firmware reserves low physical memory.
-$(BUILD)/falcon-128.elf: $(ASM_OBJS) $(C_OBJS) $(TLS_OBJECTS) $(TLS_LIBRARY) linker.ld
-	$(LD) --defsym=falcon_load_base=0x08000000 $(LDFLAGS) -o $@ $(ASM_OBJS) $(C_OBJS) $(TLS_OBJECTS) $(TLS_LIBRARY)
-$(BUILD)/falcon-256.elf: $(ASM_OBJS) $(C_OBJS) $(TLS_OBJECTS) $(TLS_LIBRARY) linker.ld
-	$(LD) --defsym=falcon_load_base=0x10000000 $(LDFLAGS) -o $@ $(ASM_OBJS) $(C_OBJS) $(TLS_OBJECTS) $(TLS_LIBRARY)
+$(BUILD)/falcon-128.elf: $(ASM_OBJS) $(C_OBJS) $(IMAGE_OBJECT) $(TLS_OBJECTS) $(TLS_LIBRARY) linker.ld
+	$(LD) --defsym=falcon_load_base=0x08000000 $(LDFLAGS) -o $@ $(ASM_OBJS) $(C_OBJS) $(IMAGE_OBJECT) $(TLS_OBJECTS) $(TLS_LIBRARY)
+$(BUILD)/falcon-256.elf: $(ASM_OBJS) $(C_OBJS) $(IMAGE_OBJECT) $(TLS_OBJECTS) $(TLS_LIBRARY) linker.ld
+	$(LD) --defsym=falcon_load_base=0x10000000 $(LDFLAGS) -o $@ $(ASM_OBJS) $(C_OBJS) $(IMAGE_OBJECT) $(TLS_OBJECTS) $(TLS_LIBRARY)
 $(BUILD)/falcon-128.bin: $(BUILD)/falcon-128.elf
 	objcopy -O binary $< $@
 $(BUILD)/falcon-256.bin: $(BUILD)/falcon-256.elf
@@ -252,6 +275,9 @@ $(ISO): $(UEFI_EFI) $(KERNEL_BIN) firmware/LICENCE.rtlwifi_firmware.txt licenses
 	mkdir -p $(ISO_DIR)/licenses
 	cp firmware/LICENCE.rtlwifi_firmware.txt $(ISO_DIR)/licenses/Realtek-Firmware.txt
 	cp licenses/rtl8723b-calibration-BSD-2-Clause.txt $(ISO_DIR)/licenses/
+ifeq ($(ENABLE_FALCO_IMAGE),1)
+	cp $(BUILD)/wuffs/LICENSE-MIT $(ISO_DIR)/licenses/Wuffs-MIT.txt
+endif
 ifeq ($(ENABLE_BEARSSL),1)
 	cp $(TLS_PATH)/LICENSE.txt $(ISO_DIR)/licenses/BearSSL-LICENSE.txt
 endif

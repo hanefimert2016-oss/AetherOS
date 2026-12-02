@@ -150,7 +150,7 @@ static const char *block_end(const char*p,const char*end){
 }
 static void node_defaults(fmw_node_t*n,i16 parent,u32 fg){
     k_memset(n,0,sizeof *n);n->parent=parent;n->color=fg;n->bg=0xffffffffu;
-    n->font_px=16;n->gap=8;n->padding=6;n->grid_cols=2;n->opacity=255;
+    n->font_px=16;n->gap=8;n->padding=6;n->grid_cols=2;n->opacity=255;n->image_slot=-1;
 }
 static u8 anim_mask(const fmw_node_t*n){
     return (n->color!=0xffffffffu?1:0)|(n->bg!=0xffffffffu?2:0)|
@@ -302,7 +302,7 @@ static void attr(const char*b,const char*end,const char*key,char*out,u32 cap){
     }
 }
 static bool is_node(const char*t){
-    return eq(t,"h1")||eq(t,"h2")||eq(t,"h3")||eq(t,"p")||eq(t,"div")||
+    return eq(t,"img")||eq(t,"h1")||eq(t,"h2")||eq(t,"h3")||eq(t,"p")||eq(t,"div")||
            eq(t,"section")||eq(t,"article")||eq(t,"li")||eq(t,"button")||
            eq(t,"a")||eq(t,"blockquote")||eq(t,"label")||eq(t,"h4")||eq(t,"pre")||eq(t,"code")||eq(t,"main")||eq(t,"header")||eq(t,"footer")||eq(t,"nav")||eq(t,"aside")||eq(t,"ul")||eq(t,"ol")||eq(t,"form");
 }
@@ -438,11 +438,17 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         attr(tag,gt,"class",n->klass,sizeof n->klass);
         attr(tag,gt,"onclick",n->onclick,sizeof n->onclick);
         if(eq(node_tag,"a"))attr(tag,gt,"href",n->href,sizeof n->href);
+        if(eq(node_tag,"img")){
+            char dim[12];attr(tag,gt,"src",n->image_src,sizeof n->image_src);attr(tag,gt,"alt",n->text,sizeof n->text);
+            attr(tag,gt,"width",dim,sizeof dim);n->width=(u16)number(dim,2560);
+            attr(tag,gt,"height",dim,sizeof dim);n->height=(u16)number(dim,2000);
+            n->padding=0;
+        }
         apply_rules(page,n,cur);
         char inline_style[160];attr(tag,gt,"style",inline_style,sizeof inline_style);
         declarations(n,inline_style,(u32)k_strlen(inline_style));
         if(n->button)page->buttons++;
-        if(gt>tag&&gt[-1]=='/'){cur=parent;depth--;}
+        if(eq(node_tag,"img")||(gt>tag&&gt[-1]=='/')){cur=parent;depth--;}
     }
     for(u32 j=0;j<script_count;j++){
         if(sources[j][0]){i32 n=load_resource(page,load,ctx,sources[j],true);if(n>=0)page->js_mutations+=fmw_js_run(page,external_text,(u32)n);}
