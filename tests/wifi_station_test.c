@@ -3,11 +3,11 @@
 #include <string.h>
 #include "wifi_station.h"
 static const falcon_u8 ap[]={2,1,2,3,4,5},sta[]={2,6,7,8,9,10};
-struct model { unsigned now,chan,tx,nrx,rxn,ready;falcon_u8 in[256],out[256];falcon_size outn; };
+struct model { unsigned now,chan,tx,nrx,rxn,ready,tune_fail,rx_fail,tx_fail;falcon_u8 in[256],out[256];falcon_size outn; };
 static int ready(void*p){return ((struct model*)p)->ready;}
-static int channel(void*p,unsigned ch){struct model*m=p;m->chan=ch;return ch==1||ch==6;}
-static int tx(void*p,const falcon_u8*f,falcon_size n){struct model*m=p;assert(n<=sizeof m->out);memcpy(m->out,f,n);m->outn=n;m->tx++;return 1;}
-static int rx(void*p,falcon_u8*f,falcon_size cap,falcon_size*n,falcon_i16*rssi){struct model*m=p;if(!m->rxn)return 0;assert(m->rxn<=cap);memcpy(f,m->in,m->rxn);*n=m->rxn;*rssi=-42;m->rxn=0;m->nrx++;return 1;}
+static int channel(void*p,unsigned ch){struct model*m=p;m->chan=ch;return !m->tune_fail&&(ch==1||ch==6);}
+static int tx(void*p,const falcon_u8*f,falcon_size n){struct model*m=p;assert(n<=sizeof m->out);memcpy(m->out,f,n);m->outn=n;m->tx++;return !m->tx_fail;}
+static int rx(void*p,falcon_u8*f,falcon_size cap,falcon_size*n,falcon_i16*rssi){struct model*m=p;if(m->rx_fail)return -1;if(!m->rxn)return 0;assert(m->rxn<=cap);memcpy(f,m->in,m->rxn);*n=m->rxn;*rssi=-42;m->rxn=0;m->nrx++;return 1;}
 static int rng(void*p,falcon_u8*f,falcon_size n){(void)p;memset(f,0x83,n);return 1;}
 static falcon_u32 ms(void*p){return ((struct model*)p)->now;}
 static void mgmt(struct model*m,unsigned fc){memset(m->in,0,sizeof m->in);m->in[0]=fc;memcpy(m->in+4,sta,6);memcpy(m->in+10,ap,6);memcpy(m->in+16,ap,6);}
@@ -39,6 +39,24 @@ int main(void){
  m.now+=FALCON_SCAN_DWELL_MS;falcon_station_poll(&s,0,0);assert(m.chan==1&&s.scan_pass==2);
  m.now+=FALCON_SCAN_RETRY_DWELL_MS;falcon_station_poll(&s,0,0);assert(m.chan==6);
  m.now+=FALCON_SCAN_RETRY_DWELL_MS;falcon_station_poll(&s,0,0);assert(s.state==FWS_SCAN_DONE&&!s.count&&m.tx==tx_before);
+ /* Failed second sweep preserves the stage/channel, not a generic
+  * association error. A later scan starts a new state cleanly. */
+ assert(falcon_station_scan(&s));m.tune_fail=1;
+ m.now+=FALCON_SCAN_DWELL_MS;falcon_station_poll(&s,0,0);
+ assert(s.state==FWS_ERROR&&s.error==FWS_E_TUNE&&s.failed_from==FWS_SCAN&&s.failed_channel==6);
+ assert(!strcmp(falcon_station_error_text(&s),"RF channel change failed"));
+ m.tune_fail=0;assert(falcon_station_scan(&s));m.rx_fail=1;
+ falcon_station_poll(&s,0,0);
+ assert(s.state==FWS_ERROR&&s.error==FWS_E_RX&&s.failed_from==FWS_SCAN);
+ m.rx_fail=0;assert(falcon_station_scan(&s));
+ mgmt(&m,0x80);m.in[34]=0x10;memcpy(m.in+36,ie,sizeof ie);m.rxn=36+sizeof ie;
+ falcon_station_poll(&s,0,0);assert(s.count==1);
+ m.now+=FALCON_SCAN_DWELL_MS;falcon_station_poll(&s,0,0);
+ m.now+=FALCON_SCAN_DWELL_MS;falcon_station_poll(&s,0,0);
+ assert(s.state==FWS_SCAN_DONE&&s.count==1);
+ m.tx_fail=1;assert(!falcon_station_connect(&s,0,(const falcon_u8*)"password",8));
+ assert(s.state==FWS_ERROR&&s.error==FWS_E_TX&&s.failed_from==FWS_CONNECT&&s.failed_link==FALCON_LINK_AUTH);
+ m.tx_fail=0;assert(falcon_station_scan(&s)&&s.error==FWS_E_NONE&&s.count==0);
  falcon_station_disconnect(&s);m.ready=0;assert(!falcon_station_scan(&s));
  puts("PASS: passive scan, actual parsed SSID, channel dwell, auth/association, closed controlled port and timeout (radio model)");
  return 0;

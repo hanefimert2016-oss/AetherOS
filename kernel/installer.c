@@ -106,21 +106,21 @@ static void wifi_diag_num(char*line,const char*label,u32 value,u32 base){
 static void wifi_scan_start(void){
     if(wifi_dhcp)return;
     wifi_wipe();wifi_selected=0;wifi_notice=0;wifi_attempted=true;
-    if(!falcon_rtl_native_start()){wifi_notice=falcon_rtl_native_status();return;}
     struct falcon_wifi_station *s=falcon_rtl_native_station();
-    if(!s)return;
-    if(wifi_bound){native_net_unbind_wifi(s);wifi_bound=false;}
-    falcon_station_disconnect(s);
+    if(wifi_bound&&s){native_net_unbind_wifi(s);wifi_bound=false;}
+    if(!falcon_rtl_native_start()){wifi_notice=falcon_rtl_native_status();return;}
     k_memset(&wifi_rx_baseline,0,sizeof wifi_rx_baseline);
     (void)falcon_rtl_native_rx_stats(&wifi_rx_baseline);
-    if(!falcon_station_scan(s))wifi_notice="Scan could not start";
+    if(!falcon_rtl_native_scan())wifi_notice=falcon_rtl_native_status();
 }
 static void wifi_poll_setup(void){
     struct falcon_wifi_station *s=falcon_rtl_native_station();
     if(!s)return;
     if(wifi_bound){native_net_poll();if(!native_net_ready()){wifi_dhcp=false;wifi_notice="Wireless link lost";native_net_unbind_wifi(s);wifi_bound=false;}return;}
     falcon_station_poll(s,0,0);
-    if(s->state==FWS_ERROR)wifi_notice="Association / radio failed; scan again or skip";
+    if(s->state==FWS_ERROR){
+        wifi_notice=s->radio.ready(s->radio.ctx)?falcon_station_error_text(s):falcon_rtl_native_status();
+    }
     if(s->state==FWS_UP){
         if(!native_net_bind_wifi(s)){wifi_notice="Another network interface is active";falcon_station_disconnect(s);return;}
         wifi_bound=true;
@@ -139,7 +139,8 @@ static void wifi_connect(void){
     if(wifi_pass_len<8||wifi_pass_len>63){wifi_notice="WPA2 password must be 8-63 bytes";return;}
     int ok=falcon_rtl_native_connect((falcon_size)wifi_selected,(const falcon_u8*)wifi_pass,(falcon_size)wifi_pass_len);
     wifi_wipe();
-    wifi_notice=ok?"Authenticating...":"Connection could not start";
+    struct falcon_wifi_station*s=falcon_rtl_native_station();
+    wifi_notice=ok?"Authenticating...":s&&s->radio.ready(s->radio.ctx)?falcon_station_error_text(s):falcon_rtl_native_status();
 }
 static void wifi_ssid(char out[33],const struct falcon_wifi_ap*a){
     unsigned n=a->ssid_len;if(n>32)n=32;
@@ -356,6 +357,14 @@ void installer_render(u32 frame)
                 gfx_text_centered(cx,cy-22,masked,PAL_TEXT);
                 gfx_round_rect(cx-90,cy+12,180,28,8,PAL_ACCENT);
                 gfx_text_centered(cx,cy+18,T("Connect [Enter]","Bağlan [Enter]"),0xffffff);
+            }else if(s&&s->state==FWS_ERROR){
+                gfx_text_centered(cx,cy-82,s->failed_from==FWS_SCAN?
+                    T("Scan interrupted","Tarama kesildi"):T("Connection interrupted","Baglanti kesildi"),COL_WARN);
+                char fail[96];k_strcpy(fail,"");
+                wifi_diag_num(fail,"CH ",s->failed_channel,10);
+                wifi_diag_num(fail," | AP ",(u32)s->count,10);
+                wifi_diag_num(fail," | ERROR ",s->error,10);
+                gfx_text_centered(cx,cy-59,fail,PAL_TEXT_DIM);
             }else if(s&&s->state==FWS_SCAN_DONE&&s->count){
                 unsigned first=wifi_selected>=3?(unsigned)wifi_selected-2u:0;
                 for(unsigned row=0;row<3&&first+row<s->count;row++){
@@ -371,13 +380,17 @@ void installer_render(u32 frame)
                 gfx_text_centered(cx,cy-82,T("No visible 2.4 GHz networks found","Gorunur 2.4 GHz ag bulunamadi"),PAL_TEXT);
                 gfx_text_centered(cx,cy-60,T("F5: scan again (channels 1-11)","F5: tekrar tara (kanal 1-11)"),PAL_TEXT_DIM);
             }else if(s&&(s->state==FWS_SCAN||s->state==FWS_CONNECT)){
-                gfx_text_centered(cx,cy-45,s->state==FWS_SCAN?T("Scanning real channels...","Gerçek ağlar taranıyor..."):T("Connecting and authenticating...","Bağlanıyor..."),PAL_TEXT);
+                gfx_text_centered(cx,cy-82,s->state==FWS_SCAN?T("Scanning real channels...","Gerçek ağlar taranıyor..."):T("Connecting and authenticating...","Bağlanıyor..."),PAL_TEXT);
+                if(s->state==FWS_SCAN&&s->count){
+                    char first[33];wifi_ssid(first,&s->aps[0].ap);
+                    gfx_text_centered(cx,cy-55,first,PAL_ACCENT);
+                }
             }else{
                 gfx_text_centered(cx,cy-75,installer_wifi_detected()?T("Wireless adapter detected","Kablosuz kart algılandı"):T("No supported Wi-Fi adapter","Desteklenen Wi-Fi kartı yok"),PAL_TEXT);
                 gfx_text_centered(cx,cy-47,supported?T("Select Scan to activate the experimental driver.","Tara ile deneysel sürücüyü başlat."):T("Native Wi-Fi unavailable on this platform.","Bu platformda Wi-Fi kullanılamıyor."),PAL_TEXT_DIM);
             }
             if(s&&!wifi_password&&!wifi_dhcp&&
-               (s->state==FWS_SCAN||(s->state==FWS_SCAN_DONE&&!s->count))){
+               (s->state==FWS_SCAN||s->state==FWS_ERROR||(s->state==FWS_SCAN_DONE&&!s->count))){
                 char line[192];struct falcon_rtl_rx_stats stat;
                 k_strcpy(line,"");wifi_diag_num(line,"CH ",s->channel,10);
                 wifi_diag_num(line," | PASS ",s->scan_pass,10);
@@ -395,25 +408,25 @@ void installer_render(u32 frame)
                     wifi_diag_num(line," | FIFO ",stat.fifo,16);
                     wifi_diag_num(line," | ANT ",stat.route,16);
                     gfx_text_centered(cx,cy+6,line,PAL_TEXT_DIM);
-                    if(s->state==FWS_SCAN_DONE){
+                    if(s->state==FWS_SCAN_DONE||s->state==FWS_ERROR){
                         k_strcpy(line,"");
                         wifi_diag_num(line,"OWN ",stat.owned,10);
                         wifi_diag_num(line," | D ",stat.current_desc,16);
                         wifi_diag_num(line," | FUNC ",stat.function,16);
                         wifi_diag_num(line," | DBG ",stat.debug,16);
                         wifi_diag_num(line," | RESET ",stat.reset,10);
-                        gfx_text_centered(cx,cy+25,line,PAL_TEXT_DIM);
+                        gfx_text_centered(cx,cy+22,line,PAL_TEXT_DIM);
                         k_strcpy(line,"");wifi_diag_num(line,"GRANT ",stat.grant,16);
                         wifi_diag_num(line," | WLAN ",stat.wlan,16);
                         wifi_diag_num(line," | BB ",stat.bb_mode,16);
                         wifi_diag_num(line," | IRQ ",stat.hisr,16);
-                        gfx_text_centered(cx,cy+42,line,PAL_TEXT_DIM);
+                        gfx_text_centered(cx,cy+40,line,PAL_TEXT_DIM);
                     }
                 }
             }
             if(!supported&&!wifi_notice&&!wifi_password)
                 gfx_text_centered(cx,cy+27,falcon_wifi_admission_status(),COL_WARN);
-            if(wifi_notice&&!wifi_password)gfx_text_centered(cx,cy+27,wifi_notice,PAL_TEXT_DIM);
+            if(wifi_notice&&!wifi_password)gfx_text_centered(cx,s&&s->state==FWS_ERROR?cy-38:cy+27,wifi_notice,s&&s->state==FWS_ERROR?COL_WARN:PAL_TEXT_DIM);
             if(wifi_notice&&wifi_password)gfx_text_centered(cx,cy-103,wifi_notice,COL_WARN);
             if(!wifi_password&&!wifi_dhcp&&(!s||(s->state!=FWS_SCAN&&s->state!=FWS_CONNECT))&&supported){
                 gfx_round_rect(cx-380,cy+56,156,42,12,PAL_PANEL_DEEP);

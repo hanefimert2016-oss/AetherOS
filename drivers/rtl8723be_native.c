@@ -17,7 +17,10 @@ struct regval {u32 reg,val;};
 #define NELEM(a) (sizeof(a)/sizeof((a)[0]))
 #define OWN 0x80000000u
 #define ARENA_BYTES (320u*1024u)
-static u8 dma_arena[ARENA_BYTES] __attribute__((aligned(4096)));
+#define DMA_BANKS 3u
+/* Never recycle previously published DMA buffers during a boot. */
+static u8 dma_arena[DMA_BANKS][ARENA_BYTES] __attribute__((aligned(4096)));
+static unsigned dma_banks_used;
 struct card {
  struct falcon_rtl8723be_pci pci;
  struct falcon_rtl_io io;
@@ -30,7 +33,8 @@ struct card {
  bool linkctl_saved;
  unsigned dma_reset;
  u8 mac[6],rom[512],channel,antenna;
- bool configured,live,owns,failed,bound;
+ bool configured,live,owns,failed,bound,scanning,dma_exposed,unsafe_stop;
+ unsigned bank,tx_blocked_q,tx_blocked_slot;
  const char *status;
 };
 static struct card C;
@@ -288,7 +292,8 @@ static int dma_alloc(void*p,sz n,unsigned align,struct falcon_rtl_dma_region*r){
  struct card*c=p;if(!r||!n||align!=256)return 0;
  u32 at=(c->arena_used+align-1u)&~(align-1u);
  if(at>ARENA_BYTES||n>ARENA_BYTES-at)return 0;
- uintptr_t a=(uintptr_t)(dma_arena+at);
+ if(c->bank>=DMA_BANKS)return 0;
+ uintptr_t a=(uintptr_t)(dma_arena[c->bank]+at);
  /* FalconBoot reserved and zeroed 64MiB at 32MiB, identity mapped.
   * Admission rejects any ACPI-described DMA remapper or translated BAR. */
  extern char __falcon_kernel_base[],__falcon_kernel_end[];
@@ -297,26 +302,56 @@ static int dma_alloc(void*p,sz n,unsigned align,struct falcon_rtl_dma_region*r){
  r->cpu=(void*)a;r->bus=a;r->length=n;c->arena_used=at+(u32)n;return 1;
 }
 static void dma_release(void*p,struct falcon_rtl_dma_region*r){(void)p;if(r&&r->cpu)k_memset(r->cpu,0,r->length);}
-static int live(void*p){struct card*c=p;return c->owns&&c->live&&!c->failed;}
+static int live(void*p){struct card*c=p;return c->owns&&c->live&&!c->failed&&!c->packets.failed;}
 static int kick(void*p,unsigned q){struct card*c=p;static const u8 bit[]={4,7,6,3,2,1,0};return q<7&&live(c)&&w16(c,0x300,(u16)(1u<<bit[q]));}
-static int tx(void*p,const falcon_u8*f,sz n){struct card*c=p;return falcon_rtl_packets_tx(&c->packets,f,n);}
-static int rx(void*p,falcon_u8*f,sz cap,sz*n,falcon_i16*rssi){struct card*c=p;return falcon_rtl_packets_rx(&c->packets,f,cap,n,rssi);}
+static int fault(struct card*c,const char*why){
+ c->status=why;c->failed=true;
+ if(c->owns)(void)w8(c,0x522,0xff);
+ return 0;
+}
+static int tx(void*p,const falcon_u8*f,sz n){
+ struct card*c=p;
+ if(c->scanning)return 0; /* passive scan must not transmit */
+ if(!falcon_rtl_packets_tx(&c->packets,f,n)){
+  c->status="TX ring / doorbell failed";
+  if(c->packets.failed)fault(c,c->status);
+  return 0;
+ }
+ return 1;
+}
+static int rx(void*p,falcon_u8*f,sz cap,sz*n,falcon_i16*rssi){
+ struct card*c=p;int r=falcon_rtl_packets_rx(&c->packets,f,cap,n,rssi);
+ if(r<0)fault(c,"RX ring / descriptor rearm failed");
+ return r;
+}
+/* Let already queued traffic finish before pausing TX. One bounded
+ * deadline for all rings, not a separate long wait per descriptor. */
+static int tx_idle(struct card*c){
+ for(unsigned k=0;k<250;k++){
+  bool busy=false;
+  for(unsigned q=0;q<7;q++){
+   const volatile struct falcon_rtl_tx_desc*d=c->pool.regions[q].cpu;
+   for(unsigned j=0;j<FALCON_RTL_DMA_COUNT;j++)if(d[j].w[0]&OWN){
+    c->tx_blocked_q=q;c->tx_blocked_slot=j;busy=true;break;
+   }
+   if(busy)break;
+  }
+  if(!busy)return 1;
+  delay(c,1000);
+ }
+ return fault(c,"TX DMA ownership timeout; rescan required");
+}
 static int tune(void*p,unsigned ch){
  struct card*c=p;if(!live(c)||!c->io.rf_calibrated||ch<1||ch>11)return 0;
- /* Block TX while changing channels; wait for owned TX descriptors.
-  * RX remains mapped, then stale RX completions are drained. */
- for(unsigned q=0;q<7;q++){
-  volatile struct falcon_rtl_tx_desc*d=c->pool.regions[q].cpu;
-  for(unsigned j=0;j<FALCON_RTL_DMA_COUNT;j++){
-   unsigned k=100;while((d[j].w[0]&OWN)&&k--)delay(c,1000);if(d[j].w[0]&OWN){c->failed=true;return 0;}
-  }
- }
- if(!w8(c,0x522,0xff))return 0;
+ /* Drain outstanding transmit completions before changing channel.
+  * Preserve RX hardware ring index across scans. */
+ if(!tx_idle(c))return 0;
+ if(!w8(c,0x522,0xff))return fault(c,"TX pause failed");
  u32 ant;
- if(!r32(c,0x948,&ant))return 0;
+ if(!r32(c,0x948,&ant))return fault(c,"Antenna register unreadable");
  if(ant!=rtl_antenna_wifi_route(c->antenna)){
   if(!w32(c,0x948,rtl_antenna_wifi_route(c->antenna))||
-     !r32(c,0x948,&ant)||ant!=rtl_antenna_wifi_route(c->antenna))return 0;
+     !r32(c,0x948,&ant)||ant!=rtl_antenna_wifi_route(c->antenna))return fault(c,"Antenna route changed");
  }
  unsigned group=ch<=2?0:ch<=5?1:ch<=8?2:ch<=11?3:4;
  /* Conservative legacy rate indices, never above programmed board base. */
@@ -325,11 +360,14 @@ static int tune(void*p,unsigned ch){
  if(ofdm>32)ofdm=32;
  u32 cck3=cck*0x01010100u,ofdm4=ofdm*0x01010101u,old;
  if(!b32(c,0xe08,0xff00u,cck<<8)||!b32(c,0x86c,0xffffff00u,cck3)||!w32(c,0xe00,ofdm4)||!w32(c,0xe04,ofdm4)||
-    !rf_read(c,0,0x18,&old)||!rf_write(c,0,0x18,(old&~0xfffu)|0xc00u|ch)){c->failed=true;return 0;}
- delay(c,2000);u32 check;if(!rf_read(c,0,0x18,&check)||(check&0xfffu)!=(0xc00u|ch)){c->failed=true;return 0;}
+    !rf_read(c,0,0x18,&old)||!rf_write(c,0,0x18,(old&~0xfffu)|0xc00u|ch))return fault(c,"RF channel register write failed");
+ delay(c,2000);u32 check;if(!rf_read(c,0,0x18,&check)||(check&0xfffu)!=(0xc00u|ch))return fault(c,"RF channel readback mismatch");
  c->channel=(u8)ch;u8 discard[2048];sz got;falcon_i16 rssi;
- for(unsigned j=0;j<FALCON_RTL_DMA_COUNT;j++)if(rx(c,discard,sizeof discard,&got,&rssi)<=0)break;
- return w8(c,0x522,0);
+ for(unsigned j=0;j<FALCON_RTL_DMA_COUNT;j++){
+  int r=rx(c,discard,sizeof discard,&got,&rssi);if(r<0)return 0;if(!r)break;
+ }
+ if(!w8(c,0x522,c->scanning?0xff:0))return fault(c,"TX pause state failed");
+ return 1;
 }
 static int rng(void*p,falcon_u8*out,sz n){
  (void)p;u32 a=1,b,d,ecx;__asm__ volatile("cpuid":"+a"(a),"=b"(b),"=c"(ecx),"=d"(d));if(!(ecx&(1u<<30)))return 0;
@@ -339,11 +377,11 @@ static int rng(void*p,falcon_u8*out,sz n){
 static u32 ms(void*p){(void)p;return pit_ms();}
 int falcon_rtl_native_admitted(void){
  const struct falcon_wifi_boot_record*r=falcon_wifi_boot_evidence();
- return r&&(r->flags&FWIFI_DIRECT)&&!(r->flags&FWIFI_MULTIPLE)&&!C.failed;
+ return r&&(r->flags&FWIFI_DIRECT)&&!(r->flags&FWIFI_MULTIPLE)&&!C.unsafe_stop;
 }
 const char *falcon_rtl_native_status(void){return C.status?C.status:"Not started";}
 int falcon_rtl_native_rx_stats(struct falcon_rtl_rx_stats*out){
- if(!out||!C.owns||!C.live||C.failed)return 0;
+ if(!out||!C.owns||!C.live||!C.pool.initialized)return 0;
  k_memset(out,0,sizeof *out);
  out->completed=C.packets.rx_completed;out->good=C.packets.rx_good;
  out->dropped=C.packets.rx_dropped;out->crc=C.packets.rx_crc;
@@ -352,6 +390,7 @@ int falcon_rtl_native_rx_stats(struct falcon_rtl_rx_stats*out){
  const volatile struct falcon_rtl_rx_desc*d=C.pool.regions[7].cpu;
  for(unsigned j=0;j<FALCON_RTL_DMA_COUNT;j++)if(d[j].w[0]&OWN)out->owned++;
  out->current_desc=d[out->slot].w[0];
+ out->tx_q=C.tx_blocked_q;out->tx_slot=C.tx_blocked_slot;out->bank=C.bank;
  if(!r32(&C,0x948,&out->route)||!r32(&C,0x340,&out->ring_base)||
     !r32(&C,0x608,&out->rcr)||!r8(&C,0x286,&out->pause)||
     !r8(&C,0x287,&out->fifo)||!r8(&C,0x100,&out->cr)||
@@ -360,31 +399,49 @@ int falcon_rtl_native_rx_stats(struct falcon_rtl_rx_stats*out){
     !r32(&C,0x800,&out->bb_mode)||!r32(&C,0xb4,&out->hisr))return 0;
  return 1;
 }
-struct falcon_wifi_station *falcon_rtl_native_station(void){return C.live&&!C.failed?&C.station:0;}
+struct falcon_wifi_station *falcon_rtl_native_station(void){return C.live&&C.station.initialized?&C.station:0;}
+/* Stop only from the serialized outer caller, never from a station
+ * callback. Do not reuse a DMA bank even after confirmed shutdown. */
 void falcon_rtl_native_stop(void){
  if(!C.owns)return;
  falcon_station_disconnect(&C.station);
+ bool idle=true;
  if(C.configured){
-  (void)w8(&C,0x522,0xff);(void)w8(&C,0x301,0xff);
-  (void)b8(&C,0x286,4,4);(void)w32(&C,0xb0,0);(void)w32(&C,0xb8,0);
+  bool paused=w8(&C,0x522,0xff)&&w8(&C,0x301,0xff)&&b8(&C,0x286,4,4);
+  idle=paused&&(!C.dma_exposed||wait8(&C,0x286,6,6,100));
+  (void)w32(&C,0xb0,0);(void)w32(&C,0xb8,0);
  }
- /* Disable bus mastering before any subsequent memory reuse. The arena
-  * remains permanently reserved; never release a possibly live ring. */
- u16 cmd;
- if(pci_read16(&C,C.pci.bdf,4,&cmd)){
-  (void)pci_write16(&C,C.pci.bdf,4,(u16)(cmd&~4u));
-  (void)pci_read16(&C,C.pci.bdf,4,&cmd);
+ u16 cmd,ds;
+ bool off=pci_read16(&C,C.pci.bdf,4,&cmd)&&
+   pci_write16(&C,C.pci.bdf,4,(u16)(cmd&~4u))&&
+   pci_read16(&C,C.pci.bdf,4,&cmd)&&!(cmd&4);
+ bool pending_clear=!C.dma_exposed;
+ if(off&&C.dma_exposed&&C.pci.pcie_cap&&C.pci.pcie_cap<=0xf4){
+  for(unsigned k=0;k<100;k++){
+   if(!pci_read16(&C,C.pci.bdf,C.pci.pcie_cap+0x0a,&ds))break;
+   if(!(ds&0x20u)){pending_clear=true;break;}
+   delay(&C,1000);
+  }
  }
  C.live=false;C.failed=true;
+ if(!off||!idle||!pending_clear){
+  C.unsafe_stop=true;C.status="DMA stop not verified; reboot required";
+  return; /* retain MMIO ownership and all permanently reserved memory */
+ }
  if(C.configured){(void)w8(&C,0x1f,0);(void)w16(&C,0x100,0);}
- (void)pci_write16(&C,C.pci.bdf,4,(u16)(C.original_cmd&~4u));
  if(C.linkctl_saved){(void)pci_write16(&C,C.pci.bdf,C.pci.pcie_cap+0x10,C.original_linkctl);C.linkctl_saved=false;}
+ (void)pci_write16(&C,C.pci.bdf,4,(u16)(C.original_cmd&~4u));
  C.owns=false;
 }
 static int stop_error(const char*s){C.status=s;falcon_rtl_native_stop();C.failed=true;return 0;}
 int falcon_rtl_native_start(void){
- if(C.live&&!C.failed)return 1;
+ if(live(&C))return 1;
+ if(C.unsafe_stop)return 0;
+ if(C.owns)falcon_rtl_native_stop();
+ if(C.unsafe_stop)return 0;
  if(!falcon_rtl_native_admitted()||!falcon_wifi_dma_recheck()){C.status=falcon_wifi_admission_status();return 0;}
+ if(dma_banks_used>=DMA_BANKS){C.status="DMA retry limit; reboot required";return 0;}
+ k_memset(&C,0,sizeof C);C.scanning=true;
  if(!timer_calibrate()){C.status="Invariant TSC timing unavailable";return 0;}
  const struct falcon_wifi_boot_record*r=falcon_wifi_boot_evidence();u32 b=r->bdf;
  if(!falcon_rtl8723be_probe(config,b>>16,(b>>8)&31u,b&7u,&C.pci)||C.pci.malformed_caps||C.pci.subsystem!=r->subsystem)return stop_error("PCI identity changed");
@@ -411,6 +468,7 @@ int falcon_rtl_native_start(void){
  if(falcon_rtl_fw_upload(&C.io,fw,fwlen)!=FALCON_RTL_FW_OK)return stop_error("Firmware MCU did not start");
  if(!phy_init(&C))return stop_error(C.status?C.status:"RF/BB initialization failed");
  /* Kernel-owned reserved memory; no firmware DMA mapping is reused. */
+ C.bank=dma_banks_used++;
  struct falcon_rtl_dma_ops ops={&C,dma_alloc,dma_release};
  if(!falcon_rtl_dma_allocate(&C.pool,&ops)||!falcon_rtl_dma_program(&C.pool,&C.io)||
     !falcon_rtl_packets_attach(&C.packets,&C.pool,&C,live,kick))return stop_error("DMA ring initialization failed");
@@ -425,6 +483,7 @@ int falcon_rtl_native_start(void){
  __atomic_thread_fence(__ATOMIC_SEQ_CST);
  if(!b8(&C,0x303,0x77u,0x77u))return stop_error("PCIe DMA control failed");
  if(!falcon_wifi_dma_recheck())return stop_error(falcon_wifi_admission_status());
+ C.dma_exposed=true;
  if(!pci_write16(&C,b,4,(u16)(cmd|4))||!pci_read16(&C,b,4,&cmd)||!(cmd&4))return stop_error("Bus mastering not enabled");
  /* Controller-specific PCIe DMA control high byte; set while
   * stopped and the rings are fully reserved. Keep software security. */
@@ -438,8 +497,22 @@ int falcon_rtl_native_start(void){
  if(!tune(&C,1))return stop_error("Initial RF channel failed");
  C.status="Radio initialized; scan or connect";return 1;
 }
+int falcon_rtl_native_scan(void){
+ if(!falcon_rtl_native_start())return 0;
+ if(C.station.polling||C.station.state==FWS_UP)return 0;
+ falcon_station_disconnect(&C.station);
+ if(!tx_idle(&C)||!w8(&C,0x522,0xff))return fault(&C,"Rescan TX drain/pause failed");
+ C.scanning=true;
+ /* Reset the association-specific BSSID and reapply verified receive
+  * policy. Do not reset the live RX descriptor producer/consumer. */
+ for(unsigned j=0;j<6;j++)if(!w8(&C,0x618+j,0))return fault(&C,"Rescan BSSID reset failed");
+ if(!scan_rx_config(&C))return fault(&C,"Rescan receive configuration failed");
+ C.status="Passive scan active";
+ return falcon_station_scan(&C.station);
+}
 int falcon_rtl_native_connect(falcon_size index,const falcon_u8 *pass,falcon_size len){
- if(!C.live||C.failed||C.station.state!=FWS_SCAN_DONE||index>=C.station.count)return 0;
+ if(!live(&C)||C.station.state!=FWS_SCAN_DONE||index>=C.station.count)return 0;
+ C.scanning=false;C.status="Authenticating";
  const falcon_u8 *ap=C.station.aps[index].ap.bssid;
  for(unsigned j=0;j<6;j++)if(!w8(&C,0x618+j,ap[j]))return 0;
  return falcon_station_connect(&C.station,index,pass,len);

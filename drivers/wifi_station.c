@@ -8,7 +8,29 @@ static int eq(const U*a,const U*b,N n){while(n--)if(*a++!=*b++)return 0;return 1
 static int validmac(const U*m){unsigned x=0;for(unsigned k=0;k<6;k++)x|=m[k];return x&&!(m[0]&1);}
 static int expired(T now,T deadline){return (T)(now-deadline)<0x80000000u;}
 static int available(struct falcon_wifi_station*s){return s&&s->initialized&&s->radio.ready(s->radio.ctx);}
-static void fail(struct falcon_wifi_station*s,enum falcon_station_error e){falcon_wifi_link_end(&s->link);s->state=FWS_ERROR;s->error=e;}
+static void fail(struct falcon_wifi_station*s,enum falcon_station_error e){
+ s->failed_from=s->state;s->failed_link=s->link.state;
+ if(e!=FWS_E_TUNE)s->failed_channel=s->channel;
+ falcon_wifi_link_end(&s->link);s->state=FWS_ERROR;s->error=e;
+}
+const char *falcon_station_error_text(const struct falcon_wifi_station*s){
+ if(!s)return "No station";
+ switch(s->error){
+  case FWS_E_TUNE:return "RF channel change failed";
+  case FWS_E_RX:return "RX descriptor transport failed";
+  case FWS_E_TX:return "TX submission failed";
+  case FWS_E_RADIO:return "Radio not ready";
+  case FWS_E_AUTH:return "AP rejected authentication/association";
+  case FWS_E_RANDOM:return "Secure random unavailable";
+  case FWS_E_SECURITY:return "Unsupported WPA2 security";
+  case FWS_E_TIMEOUT:
+   if(s->failed_from==FWS_UP)return "Beacon timeout after connection";
+   if(s->failed_link==FALCON_LINK_AUTH)return "Authentication response timeout";
+   if(s->failed_link==FALCON_LINK_ASSOC)return "Association response timeout";
+   return "WPA2 handshake timeout";
+  default:return "No station error";
+ }
+}
 void falcon_station_disconnect(struct falcon_wifi_station*s){if(!s||s->polling)return;falcon_wifi_link_end(&s->link);s->state=FWS_IDLE;s->error=FWS_E_NONE;}
 int falcon_station_init(struct falcon_wifi_station*s,const struct falcon_wifi_radio*r){
  if(!s||!r||!r->ready||!r->channel||!r->tx||!r->rx||!r->rng||!r->ms||!validmac(r->mac)||!(r->allowed_channels&0x1fff)||r->allowed_channels&~0x1fffu)return 0;
@@ -23,13 +45,14 @@ static int next_channel(struct falcon_wifi_station*s){
    while(ch<=13&&!(s->radio.allowed_channels&(1u<<(ch-1))))ch++;
   }else{s->state=FWS_SCAN_DONE;return 1;}
  }
- if(!s->radio.channel(s->radio.ctx,ch)){fail(s,FWS_E_RADIO);return 0;}
+ if(!s->radio.channel(s->radio.ctx,ch)){s->failed_channel=ch;fail(s,FWS_E_TUNE);return 0;}
  s->channel=ch;s->deadline=s->radio.ms(s->radio.ctx)+(s->scan_pass==1?FALCON_SCAN_DWELL_MS:FALCON_SCAN_RETRY_DWELL_MS);return 1;
 }
 int falcon_station_scan(struct falcon_wifi_station*s){
  if(!available(s)||s->polling||s->state==FWS_CONNECT||s->state==FWS_UP)return 0;
  falcon_wifi_link_end(&s->link);s->count=0;s->channel=0;s->state=FWS_SCAN;s->error=FWS_E_NONE;
  s->scan_pass=1;s->scan_frames=s->scan_beacons=s->scan_rejected=s->scan_hidden=s->scan_mismatch=0;
+ s->failed_from=FWS_IDLE;s->failed_link=FALCON_LINK_DOWN;s->failed_channel=0;
  return next_channel(s);
 }
 static void learn(struct falcon_wifi_station*s,const U*f,N n,falcon_i16 rssi){
@@ -59,8 +82,11 @@ int falcon_station_connect(struct falcon_wifi_station*s,N index,const U*pass,N l
  if(!s->radio.rng(s->radio.ctx,nonce,32)){s->error=FWS_E_RANDOM;goto done;}
  N n=falcon_wifi_link_begin(&s->link,pmk,a->ap.bssid,s->radio.mac,nonce,a->ap.ssid,a->ap.ssid_len,a->rsn,a->rsn_len,frame,sizeof frame);
  if(!n){s->error=FWS_E_SECURITY;goto done;}
- if(!s->radio.channel(s->radio.ctx,a->ap.channel)||!s->radio.tx(s->radio.ctx,frame,n)){fail(s,FWS_E_RADIO);goto done;}
- s->channel=a->ap.channel;s->deadline=s->radio.ms(s->radio.ctx)+15000u;s->state=FWS_CONNECT;s->error=FWS_E_NONE;ok=1;
+ s->state=FWS_CONNECT;
+ if(!s->radio.channel(s->radio.ctx,a->ap.channel)){s->failed_channel=a->ap.channel;fail(s,FWS_E_TUNE);goto done;}
+ s->channel=a->ap.channel;
+ if(!s->radio.tx(s->radio.ctx,frame,n)){fail(s,FWS_E_TX);goto done;}
+ s->deadline=s->radio.ms(s->radio.ctx)+15000u;s->error=FWS_E_NONE;ok=1;
 done:
  falcon_wifi_secret_clear(pmk,sizeof pmk);falcon_wifi_secret_clear(nonce,sizeof nonce);
  falcon_wifi_secret_clear(frame,sizeof frame);if(!ok)falcon_wifi_link_end(&s->link);return ok;
@@ -85,7 +111,7 @@ static void receive(struct falcon_wifi_station*s,const U*f,N n,falcon_i16 rssi,f
   falcon_wifi_secret_clear(response,sizeof response);return;
  }
  if(got){
-  if(!s->radio.tx(s->radio.ctx,response,got)){fail(s,FWS_E_RADIO);}
+  if(!s->radio.tx(s->radio.ctx,response,got)){fail(s,FWS_E_TX);}
   else if(s->link.wpa.state==FALCON_WPA_M4_PENDING&&falcon_wifi_link_m4_sent(&s->link)){
    s->state=FWS_UP;s->last_beacon=s->radio.ms(s->radio.ctx);
   }
@@ -100,7 +126,7 @@ void falcon_station_poll(struct falcon_wifi_station*s,falcon_wifi_ethernet_rx co
  if(s->state==FWS_UP&&expired(now,s->last_beacon+5000u))fail(s,FWS_E_TIMEOUT);
  for(unsigned k=0;k<16&&s->state!=FWS_ERROR;k++){
   N n=0;falcon_i16 rssi=0;int r=s->radio.rx(s->radio.ctx,frame,sizeof frame,&n,&rssi);
-  if(r<0||n>sizeof frame){fail(s,FWS_E_RADIO);break;}if(!r)break;
+  if(r<0||n>sizeof frame){fail(s,FWS_E_RX);break;}if(!r)break;
   if(n)receive(s,frame,n,rssi,consume,ctx);
  }
  if(s->state==FWS_SCAN&&expired(s->radio.ms(s->radio.ctx),s->deadline))(void)next_channel(s);

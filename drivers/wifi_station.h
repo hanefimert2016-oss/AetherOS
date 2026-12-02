@@ -3,7 +3,7 @@
 #include "wifi_scan.h"
 #include "wifi_link.h"
 enum falcon_station_state { FWS_IDLE,FWS_SCAN,FWS_SCAN_DONE,FWS_CONNECT,FWS_UP,FWS_ERROR };
-enum falcon_station_error { FWS_E_NONE,FWS_E_RADIO,FWS_E_TIMEOUT,FWS_E_AUTH,FWS_E_RANDOM,FWS_E_SECURITY };
+enum falcon_station_error { FWS_E_NONE,FWS_E_RADIO,FWS_E_TIMEOUT,FWS_E_AUTH,FWS_E_RANDOM,FWS_E_SECURITY,FWS_E_TUNE,FWS_E_RX,FWS_E_TX };
 /* One caller, no reentrant callbacks. Radio TX must copy the complete MPDU
  * before returning success; RX returns one FCS-stripped, CRC-checked MPDU.
  * Tune is passive: never probe or transmit during scan. All callbacks must
@@ -34,6 +34,9 @@ struct falcon_wifi_station {
  falcon_size count;
  enum falcon_station_state state;
  enum falcon_station_error error;
+ enum falcon_station_state failed_from;
+ enum falcon_wifi_link_state failed_link;
+ unsigned failed_channel;
  falcon_u32 deadline,last_beacon;
  unsigned channel,scan_pass,scan_frames,scan_beacons,scan_rejected,scan_hidden,scan_mismatch;
  falcon_u8 initialized,polling;
@@ -41,6 +44,7 @@ struct falcon_wifi_station {
 typedef void (*falcon_wifi_ethernet_rx)(void *,const falcon_u8 *,falcon_size);
 int falcon_station_init(struct falcon_wifi_station *,const struct falcon_wifi_radio *);
 int falcon_station_scan(struct falcon_wifi_station *);
+const char *falcon_station_error_text(const struct falcon_wifi_station *);
 int falcon_station_connect(struct falcon_wifi_station *,falcon_size,const falcon_u8 *,falcon_size);
 void falcon_station_poll(struct falcon_wifi_station *,falcon_wifi_ethernet_rx,void *);
 int falcon_station_send(struct falcon_wifi_station *,const falcon_u8 *,falcon_size);
