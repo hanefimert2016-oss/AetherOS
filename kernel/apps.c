@@ -453,6 +453,10 @@ static u32 files_last_click_ms;
 static const char *files_action_status="Double click .app.pkg to review setup";
 static char setup_path[SHFS_PATH];
 static void files_prepare_pkg(const char*);
+static bool suffix_exe(const char*);
+static bool winpack_select_path(const char*);
+static void web_foreach_extra(void (*cb)(const char*,bool,u32,void*),void*);
+static char files_detail[128];
 #define FAPP_RUNNER_APP_ID 19  /* appended after original 19 builtin apps */
 #define FAPP_GUI_BUTTONS 4
 typedef struct {char caption[30];char command[181];} fapp_gui_button_t;
@@ -543,15 +547,29 @@ static void files_input_key(i32 key) {
     }
     if(key==KEY_LEFT){files_scope=(files_scope+4)%5;files_scroll=0;files_selected[0]=0;}
     if(key==KEY_RIGHT){files_scope=(files_scope+1)%5;files_scroll=0;files_selected[0]=0;}
+    if(key==KEY_F5&&files_selected[0]&&suffix_exe(files_selected)){
+        if(winpack_select_path(files_selected))apps_open(22);else files_action_status="Only downloaded EXEs can be packaged";return;
+    }
+    if(key==KEY_F6&&files_selected[0]&&lfs_exists(files_selected)){
+        files_action_status=lfs_verify(files_selected)?"Disk payload SHA-256 verified":"Disk payload verification FAILED";return;
+    }
     if(key==KEY_ENTER&&!files_search_mode){files_prepare_pkg(files_selected);return;}
     if(key==KEY_UP&&files_scroll>0)files_scroll--;
-    if(key==KEY_DOWN&&files_scroll<SHFS_MAX_ENTRIES-1)files_scroll++;
+    if(key==KEY_DOWN&&files_scroll<SHFS_MAX_ENTRIES+128+LFS_SLOTS+4-1)files_scroll++;
 }
 typedef struct {
     i32 x,y,w,limit,row,seen,files,dirs,mx,my;
     bool clicked,consumed;
     char open_path[SHFS_PATH];
 } file_draw_ctx_t;
+static void files_size(u32 len,char *out){
+    u32 unit=1;const char*label=" B";
+    if(len>=1073741824u){unit=1073741824u;label=" GiB";}
+    else if(len>=1048576u){unit=1048576u;label=" MiB";}
+    else if(len>=1024u){unit=1024u;label=" KiB";}
+    k_itoa(len/unit,out,10);if(unit>1){u32 at=(u32)k_strlen(out);out[at]='.';out[at+1]=(char)('0'+((u64)(len%unit)*10u/unit));out[at+2]=0;}
+    k_strcat(out,label);
+}
 static void files_row(const char *path, bool is_dir, u32 len, void *ud) {
     file_draw_ctx_t *c=(file_draw_ctx_t *)ud;
     if(!files_matches(path))return;
@@ -592,9 +610,8 @@ static void files_row(const char *path, bool is_dir, u32 len, void *ud) {
     clipped[k]=0;
     gfx_text(c->x+42,y+10,clipped,PAL_TEXT);
     if(!is_dir){
-        char digits[16];k_itoa(len,digits,10);
-        gfx_text(c->x+c->w-83,y+10,digits,PAL_TEXT_DIM);
-        gfx_text(c->x+c->w-44,y+10,"B",PAL_TEXT_FAINT);
+        char digits[20];files_size(len,digits);
+        gfx_text(c->x+c->w-96,y+10,digits,PAL_TEXT_DIM);
     }
     c->row++;
 }
@@ -623,7 +640,7 @@ static void render_files(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
             (void)mouse_consume_click();clicked=false;
         }
     }
-    gfx_text(sx+13,wy+wh-76,"SHFS / RAM",PAL_TEXT_DIM);
+    gfx_text(sx+13,wy+wh-76,"RAM / Disk",PAL_TEXT_DIM);
     gfx_text(sx+13,wy+wh-56,"Real storage",PAL_TEXT_FAINT);
     gfx_round_rect_a(main_x,wy+top,main_w,38,11,PAL_PANEL_DEEP,255);
     gfx_circle_outline(main_x+19,wy+top+18,7,PAL_ACCENT);
@@ -640,6 +657,8 @@ static void render_files(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
     ctx.mx=mx;ctx.my=my;ctx.clicked=clicked;
     if(ctx.limit<1)ctx.limit=1;
     shfs_foreach_path(files_row,&ctx);
+    web_foreach_extra(files_row,&ctx);
+    if(files_scroll>=ctx.seen)files_scroll=ctx.seen>ctx.limit?ctx.seen-ctx.limit:0;
     /* Run OUTSIDE the SHFS enumeration callback. Never trust the file
      * extension alone: market_validate_app_pkg checks all manifest/body. */
     if(ctx.open_path[0])files_prepare_pkg(ctx.open_path);
@@ -650,7 +669,7 @@ static void render_files(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
     gfx_rect(sx,wy+wh-36,ww-2*margin,1,PAL_HAIRLINE);
     char count[16];k_itoa(ctx.files,count,10);
     gfx_text(sx+4,wy+wh-26,count,PAL_ACCENT);
-    gfx_text(sx+35,wy+wh-26,"files | Downloads | double click .app.pkg / Enter for setup | F4 search",
+    gfx_text(sx+35,wy+wh-26,"files | F4 Search | F5 WinPack | F6 Verify disk",
         PAL_TEXT_DIM);
 }
 
@@ -4382,6 +4401,12 @@ static void web_step(i32 dir){
     if(k_strlen(browser_request)<sizeof browser_address)k_strcpy(browser_address,browser_request);else k_strcpy(browser_address,"https://...");
     browser_address_len=k_strlen(browser_address);browser_address_focus=false;browser_load();browser_request[0]=0;web_replay=false;
 }
+static void web_foreach_extra(void (*cb)(const char*,bool,u32,void*),void*ctx){
+    char p[SHFS_PATH];u32 n;
+    for(u32 i=0;i<128;i++)if(jfs_entry_at(i,p,&n)&&k_strncmp(p,"/home/falcon/Downloads/",23)==0&&!shfs_lookup(p))cb(p,false,n,ctx);
+    for(u32 i=0;i<LFS_SLOTS;i++)if(lfs_info(i,p,&n)&&!shfs_lookup(p)&&!jfs_lookup_size(p,0))cb(p,false,n,ctx);
+    for(u32 i=0;i<4;i++)if(web_ram[i].used&&!shfs_lookup(web_ram[i].path)&&!jfs_lookup_size(web_ram[i].path,0)&&!lfs_exists(web_ram[i].path))cb(web_ram[i].path,false,web_ram[i].size,ctx);
+}
 static i32 web_download_list(i32 wanted,char*name,u32*bytes,const char**where){
     i32 count=0;char path[SHFS_PATH];u32 n;
     for(i32 i=0;i<SHFS_MAX_ENTRIES;i++){shfs_ent_t*f=shfs_slot(i);if(!f||!f->used||f->is_dir||k_strncmp(f->path,"/home/falcon/Downloads/",23)!=0)continue;if(count++==wanted){k_strcpy(name,f->path);*bytes=f->len;*where="Files";return count;}}
@@ -4960,8 +4985,17 @@ static void fapp_gui_input(i32 key){
 }
 static void files_prepare_pkg(const char *path){
     shfs_ent_t *file=path&&path[0]?shfs_lookup(path):NULL;
-    if(!file||file->is_dir||!market_validate_app_pkg(file->data,file->len)){
-        files_action_status="Not a valid FAPP/1 installer";return;
+    if(!path||!path[0]){files_action_status="Select a file first";return;}
+    if(file&&file->is_dir){files_action_status="Select a file, or choose a location on the left";return;}
+    if(!file||!market_validate_app_pkg(file->data,file->len)){
+        if(suffix_exe(path)){files_action_status="Windows executable | F5 opens WinPack (package only)";return;}
+        if(lfs_exists(path)){files_action_status="Large disk file | F6 verifies SHA-256 | Windows packages are not runnable";return;}
+        if(file){files_action_status="Stored file; not a native FalconOS installer";return;}
+        i32 count=web_download_list(-1,0,0,0);
+        for(i32 i=0;i<count;i++){char p[SHFS_PATH];u32 n;const char*where;if(web_download_list(i,p,&n,&where)&&k_strcmp(p,path)==0){
+            k_strcpy(files_detail,where);k_strcat(files_detail," | ");char size[20];files_size(n,size);k_strcat(files_detail,size);
+            k_strcat(files_detail," | Stored binary; no native execution");files_action_status=files_detail;return;}}
+        files_action_status="File not found";return;
     }
     k_strcpy(setup_path,path);
     files_action_status="Setup: F8 Install/Update | F9 Run once | F7 Cancel (limited rights)";
@@ -5712,6 +5746,11 @@ static i32 wp_list(i32 wanted,char*path,u32*len,const char**store){
         if(!web_download_list(i,p,&n,&w)||!suffix_exe(p))continue;
         if(count++==wanted){k_strcpy(path,p);*len=n;*store=w;return count;}
     }return count;
+}
+static bool winpack_select_path(const char*path){
+    i32 count=wp_list(-1,0,0,0);for(i32 i=0;i<count;i++){char p[SHFS_PATH];u32 n;const char*store;
+        if(wp_list(i,p,&n,&store)&&k_strcmp(p,path)==0){wp_selected=i;wp_scroll=i;return true;}}
+    return false;
 }
 static bool wp_open(wp_src*s,const char*path,u32 n,const char*store){
     k_strcpy(s->path,path);s->size=n;s->large=k_strcmp(store,"LFS")==0;

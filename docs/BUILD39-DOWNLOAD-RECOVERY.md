@@ -1,0 +1,5 @@
+# Build39 download recovery and Files integration
+
+The LFS1 on-disk format is unchanged. Interrupted extents with an intact intent header and all-zero footer are tracked at mount. An exact same-path, same-length retry can overwrite that uncommitted extent from byte zero after rechecking both ends on disk; committed or ambiguous nonzero footers are never overwritten. The index is bounded; no general garbage collection, range resume, or arbitrary deleted-space reclamation. This prevents repeated failures on the same advertised file size from allocating the full size repeatedly. Tests use actual 64 MiB+ data in a memory-backed sector model, repeated abort/retry across remount, write failure, integrity checking and capacity bounds. The 2 GiB format limit remains untested end-to-end on physical storage.
+
+Files now includes persisted JFS and LFS downloads and temporary binary downloads with deduplication against SHFS. Displays human-readable sizes. F5 opens WinPack on the selected downloaded EXE; F6 verifies LFS data. No Windows runtime is claimed.

@@ -121,7 +121,7 @@ jobs:
           /tmp/falco-miniweb-test
           cc -std=gnu11 -Ikernel tests/falco_http_test.c kernel/falco_http.c -o /tmp/falco-http-test
           /tmp/falco-http-test
-          cc -std=gnu11 -Ikernel tests/largefs_test.c kernel/largefs.c kernel/auth.c -o /tmp/falcon-largefs-test
+          cc -O2 -std=gnu11 -Ikernel tests/largefs_test.c kernel/largefs.c kernel/auth.c -o /tmp/falcon-largefs-test
           /tmp/falcon-largefs-test
           cc -std=gnu11 -Ikernel tests/winpack_test.c kernel/winpack.c kernel/auth.c -o /tmp/falcon-winpack-test
           /tmp/falcon-winpack-test

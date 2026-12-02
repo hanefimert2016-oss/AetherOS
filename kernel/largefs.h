@@ -7,6 +7,7 @@
 bool lfs_mount(void);
 bool lfs_ready(void);
 u64 lfs_free_bytes(void);
+u64 lfs_retry_bytes(void);
 bool lfs_exists(const char*);
 bool lfs_info(u32,char*,u32*);
 bool lfs_begin(const char*,u32);

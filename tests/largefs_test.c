@@ -2,7 +2,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#define COUNT 12288u
+#define COUNT 147456u
 static u8 disk[COUNT*512u];static i32 fail=-1;
 settings_t SET;volatile u32 g_ticks;
 u64 rdtsc(void){return 1234;}
@@ -19,7 +19,7 @@ bool diskdb_store_io(u32 s,u8*p,u32 n,bool w){
 static u8 part[5120],check[5000];
 int main(void){
     SET.install_disk=-1;assert(!lfs_mount());SET.install_disk=0;assert(lfs_mount()&&lfs_ready());
-    const char*name="/home/falcon/Downloads/one.bin";u32 n=2u*1024u*1024u+23u;
+    const char*name="/home/falcon/Downloads/one.bin";u32 n=64u*1024u*1024u+23u;
     for(u32 j=0;j<sizeof part;j++)part[j]=(u8)(j*19u+5u);
     assert(lfs_begin(name,n));
     for(u32 at=0;at<n;){u32 k=n-at;if(k>sizeof part)k=sizeof part;assert(lfs_append(part,k));at+=k;}
@@ -29,10 +29,18 @@ int main(void){
     for(u32 i=0;i<5000;i++)assert(check[i]==part[(5117u+i)%5120u]);
     assert(!lfs_begin(name,12));assert(!lfs_begin("/home/falcon/Downloads/../bad",12));
     const char*bad="/home/falcon/Downloads/partial.bin";assert(lfs_begin(bad,65536));assert(lfs_append(part,23));lfs_abort();
-    assert(lfs_mount()&&!lfs_exists(bad)&&lfs_exists(name));
+    assert(lfs_mount()&&!lfs_exists(bad)&&lfs_exists(name)&&lfs_retry_bytes()==65536);
+    u64 before=lfs_free_bytes();assert(lfs_begin(bad,65536));
+    assert(lfs_append(part,23));lfs_abort();assert(lfs_free_bytes()==before&&lfs_retry_bytes()==65536);
+    assert(lfs_mount()&&lfs_free_bytes()==before&&lfs_retry_bytes()==65536);
+    assert(lfs_begin(bad,65536));for(u32 i=0;i<65536;){u32 k=65536-i;if(k>sizeof part)k=sizeof part;assert(lfs_append(part,k));i+=k;}
+    assert(lfs_finish()&&lfs_verify(bad)&&lfs_free_bytes()==before&&lfs_retry_bytes()==0);
     const char*next="/home/falcon/Downloads/next.bin";assert(lfs_begin(next,17)&&lfs_append(part,17)&&lfs_finish());
-    assert(lfs_mount()&&lfs_exists(next)&&!lfs_exists(bad)&&lfs_verify(next));
+    assert(lfs_mount()&&lfs_exists(next)&&lfs_exists(bad)&&lfs_verify(bad)&&lfs_verify(next));
+    const char*interrupted="/home/falcon/Downloads/writefail.bin";assert(lfs_begin(interrupted,65536));
+    fail=0;assert(!lfs_append(part,sizeof part));fail=-1;assert(!lfs_exists(interrupted));
+    before=lfs_free_bytes();assert(lfs_mount()&&lfs_retry_bytes()==65536);assert(lfs_begin(interrupted,65536));lfs_abort();assert(lfs_free_bytes()==before);
     disk[512u+31]^=1;assert(!lfs_verify(name));
     assert(!lfs_begin("/home/falcon/Downloads/too-big.bin",LFS_MAX_BYTES));
-    puts("PASS LFS1 2 MiB+ binary stream, SHA-256, unaligned reads, mount, interruption and capacity bounds");return 0;
+    puts("PASS LFS1 64 MiB+ stream, SHA-256, unaligned reads, remount, exact-extent retry, write failure and capacity bounds");return 0;
 }
