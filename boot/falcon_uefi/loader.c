@@ -22,17 +22,8 @@ void *memcpy(void *dst,const void *src,__SIZE_TYPE__ count){
     return dst;
 }
 static struct falcon_wifi_boot_record wifi_boot_record;
-#ifndef FALCON_KERNEL_BYTES
-#error "Pass FALCON_KERNEL_BYTES"
-#endif
-#ifndef FALCON_KERNEL_ENTRY
-#error "Pass FALCON_KERNEL_ENTRY"
-#endif
-#ifndef FALCON_KERNEL_CRC32
-#error "Pass FALCON_KERNEL_CRC32"
-#endif
-#define KBASE 0x02000000ULL
-#define KSIZE (64ULL*1024*1024)
+#include "embedded-kernels.h"
+static uint64_t kernel_entry;
 #define BOOTINFO_LEN FALCON_BOOT_MAX_BYTES
 #define MAPBUF_LEN 65536ULL
 typedef STATUS (*HANDLE_PROTOCOL)(HANDLE,const GUID*,void**);
@@ -191,34 +182,35 @@ static uint32_t crc32(const uint8_t*p,uint64_t n){
  while(n--){c^=*p++;for(unsigned i=0;i<8;i++)c=(c>>1)^(0xedb88320u&(0u-(c&1u)));}
  return ~c;
 }
+static const char *kernel_error="ERROR NO FREE KERNEL RAM";
 static int load_image(HANDLE image){
-    stage(1,"01 OPEN KERNEL",0);
+    stage(1,"01 CHECK EFI IMAGE",0);
     HANDLE_PROTOCOL hp=EFI_FN(bs,16,HANDLE_PROTOCOL);
-    LOADED *li=0;FS*fs=0;FILEP*root=0,*file=0;
-    if(hp(image,&ID_LOADED,(void**)&li)||!li)return 0;
+    LOADED *li=0;
+    if(hp(image,&ID_LOADED,(void**)&li)||!li){
+        kernel_error="ERROR EFI IMAGE PROTOCOL";return 0;
+    }
     uint64_t image_base=(uint64_t)(uintptr_t)li->image_base;
-    if(!image_base||image_base>=0x100000000ULL||!li->image_size||li->image_size>0x100000000ULL-image_base)return 0;
-    if(hp(li->device,&ID_FS,(void**)&fs)||!fs)return 0;
-    if(((OPEN_VOLUME)fs->open_volume)(fs,&root)||!root)return 0;
-    static const CHAR16 path[]=L"\\FALCONOS\\KERNEL.BIN";
-    if(((OPEN_FILE)root->open)(root,&file,path,1,0)||!file){
-        ((CLOSE_FILE)root->close)(root);return 0;
+    if(!image_base||image_base>=0x100000000ULL||!li->image_size||
+       li->image_size>0x100000000ULL-image_base){
+        kernel_error="ERROR EFI IMAGE ABOVE 4GB";return 0;
     }
-    int ok=0;
-    stage(2,"02 RESERVE RAM",0);
-    if(FALCON_KERNEL_BYTES>0&&FALCON_KERNEL_BYTES<=KSIZE&&
-       FALCON_KERNEL_ENTRY>=KBASE&&FALCON_KERNEL_ENTRY-KBASE<FALCON_KERNEL_BYTES&&pages(KBASE,KSIZE,0)==KBASE){
-        clear((void*)(uintptr_t)KBASE,KSIZE);
-        stage(3,"03 READ KERNEL",0);
-        uint64_t n=FALCON_KERNEL_BYTES;
-        ok=(((READ_FILE)file->read)(file,&n,(void*)(uintptr_t)KBASE)==0 &&
-            n==FALCON_KERNEL_BYTES);
-        if(ok){stage(4,"04 VERIFY KERNEL",0);uint8_t extra;uint64_t tail=1;ok=(((READ_FILE)file->read)(file,&tail,&extra)==0&&tail==0&&
-            crc32((const uint8_t*)(uintptr_t)KBASE,n)==FALCON_KERNEL_CRC32);}
+    for(unsigned i=0;i<sizeof embedded_kernels/sizeof embedded_kernels[0];i++){
+        const struct embedded_kernel*k=&embedded_kernels[i];
+        stage(2,i==0?"02 TRY RAM 32 MB":i==1?"02 TRY RAM 128 MB":"02 TRY RAM 256 MB",0);
+        if(pages(k->base,k->mem_size,0)!=k->base)continue;
+        stage(3,"03 COPY EMBEDDED KERNEL",0);
+        clear((void*)(uintptr_t)k->base,k->mem_size);
+        cp((void*)(uintptr_t)k->base,k->bytes,k->file_size);
+        stage(4,"04 VERIFY KERNEL",0);
+        if(crc32((const uint8_t*)(uintptr_t)k->base,k->file_size)!=k->crc){
+            kernel_error="ERROR KERNEL CRC32";return 0;
+        }
+        kernel_entry=k->entry;
+        trace(i==0?"FALCONBOOT BASE 32\n":i==1?"FALCONBOOT BASE 128\n":"FALCONBOOT BASE 256\n");
+        return 1;
     }
-    ((CLOSE_FILE)file->close)(file);
-    ((CLOSE_FILE)root->close)(root);
-    return ok;
+    return 0;
 }
 static void init_paging(void){
     pgtable=pages(0,6*4096u,1);
@@ -280,7 +272,7 @@ STATUS EfiMain(HANDLE image,ST*system){
     if(!select_video()){trace("FALCONBOOT/1 FAIL GOP\n");return 1;}
     trace("FALCONBOOT/1 GOP\n");
     paint_loader();
-    if(!load_image(image)){trace("FALCONBOOT/1 FAIL KERNEL ADDRESS/READ\n");return fail_screen(4,"ERROR KERNEL LOAD");}
+    if(!load_image(image)){trace("FALCONBOOT/1 FAIL KERNEL ADDRESS/READ\n");return fail_screen(4,kernel_error);}
     trace("FALCONBOOT/1 KERNEL\n");
     trace("FALCONBOOT/1 KERNEL CRC32 OK\n");
     stage(5,"05 ALLOCATE TABLES",0);
@@ -315,7 +307,7 @@ STATUS EfiMain(HANDLE image,ST*system){
         if(exit_boot(image,key)==0){
             stage(9,"09 KERNEL HANDOFF",0);
             trace("FALCONBOOT/1 HANDOFF\n");
-            falcon_jump_to_kernel((uint64_t)FALCON_KERNEL_ENTRY,
+            falcon_jump_to_kernel(kernel_entry,
                                   info_addr,pgtable,stack+65536u);
             for(;;)__asm__ volatile("hlt");
         }

@@ -198,7 +198,9 @@ static int dma_alloc(void*p,sz n,unsigned align,struct falcon_rtl_dma_region*r){
  uintptr_t a=(uintptr_t)(dma_arena+at);
  /* FalconBoot reserved and zeroed 64MiB at 32MiB, identity mapped.
   * Admission rejects any ACPI-described DMA remapper or translated BAR. */
- if(a<0x02000000ull||a>=0x06000000ull||n>0x06000000ull-a)return 0;
+ extern char __falcon_kernel_base[],__falcon_kernel_end[];
+ u64 lo=(u64)(uintptr_t)__falcon_kernel_base,hi=(u64)(uintptr_t)__falcon_kernel_end;
+ if(a<lo||a>=hi||n>hi-a||hi>0x100000000ULL)return 0;
  r->cpu=(void*)a;r->bus=a;r->length=n;c->arena_used=at+(u32)n;return 1;
 }
 static void dma_release(void*p,struct falcon_rtl_dma_region*r){(void)p;if(r&&r->cpu)k_memset(r->cpu,0,r->length);}

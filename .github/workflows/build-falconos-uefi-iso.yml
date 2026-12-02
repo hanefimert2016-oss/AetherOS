@@ -108,6 +108,8 @@ jobs:
           cmp build/FALCON-KERNEL.BIN dist/verified-kernel.bin
           mcopy -n -i build/iso/falcon-esp.img ::/EFI/BOOT/BOOTX64.EFI dist/verified-efi.bin
           cmp build/BOOTX64.EFI dist/verified-efi.bin
+          test -s build/falcon-128.bin
+          test -s build/falcon-256.bin
           xorriso -indev build/FalconOS.iso -report_el_torito plain | tee dist/eltorito.txt
           cp build/FalconOS.iso dist/FalconOS-UEFI-x86_64.iso
           cp build/BOOTX64.EFI dist/BOOTX64.EFI

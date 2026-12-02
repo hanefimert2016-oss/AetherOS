@@ -4,13 +4,13 @@ ENTRY(long_start)
 OUTPUT_FORMAT(elf64-x86-64)
 SECTIONS
 {
-    . = 32M;
+    . = DEFINED(falcon_load_base) ? falcon_load_base : 32M;
     __falcon_kernel_base = .;
     .text ALIGN(4K) : { *(.text .text.*) }
     .rodata ALIGN(4K) : { *(.rodata .rodata.*) }
     .data ALIGN(4K) : { *(.data .data.*) }
     .bss ALIGN(4K) : { *(COMMON) *(.bss .bss.*) }
     __falcon_kernel_end = .;
-    ASSERT(__falcon_kernel_end <= 96M, "Kernel exceeds FalconBoot 64 MiB reservation")
+    ASSERT(__falcon_kernel_end - __falcon_kernel_base <= 64M, "Kernel exceeds FalconBoot 64 MiB reservation")
     /DISCARD/ : { *(.comment) *(.note .note.*) *(.eh_frame .eh_frame.*) }
 }

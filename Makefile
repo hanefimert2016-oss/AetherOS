@@ -220,17 +220,26 @@ $(KERNEL_BIN): $(KERNEL)
 	objcopy -O binary $(KERNEL) $@
 	@test $$(wc -c < $@) -lt 67108864 || { echo "Kernel exceeds FalconBoot reserved 64MiB"; exit 1; }
 
-$(UEFI_EFI): $(KERNEL_BIN) boot/falcon_uefi/loader.c boot/falcon_uefi/uefi.h boot/falcon_uefi/handoff.S boot/falcon_uefi/wifi_probe.c boot/falcon_uefi/wifi_probe.h drivers/rtl8723be_boot_record.h boot/falcon_boot_abi.h
-	$(UEFI_CLANG) -target x86_64-pc-windows-msvc -ffreestanding -fshort-wchar -fno-stack-protector -fno-builtin -mno-red-zone -Wall -Wextra \
-	  -DFALCON_KERNEL_BYTES=$$(wc -c < $(KERNEL_BIN)) \
-	  -DFALCON_KERNEL_ENTRY=0x$$(nm -n $(KERNEL) | awk '$$3=="long_start"{print $$1;exit}')ULL \
-	  -DFALCON_KERNEL_CRC32=$$(python3 -c 'import sys,zlib;print("0x%08x" % zlib.crc32(open(sys.argv[1],"rb").read()))' $(KERNEL_BIN))u \
-	  -c boot/falcon_uefi/loader.c -o $(BUILD)/falcon-loader.obj
+# Alternate identity-linked kernels use exactly the same compiled objects.
+# The primary 32 MiB load address is tried first; 128 and 256 MiB are
+# fallbacks when real firmware reserves low physical memory.
+$(BUILD)/falcon-128.elf: $(ASM_OBJS) $(C_OBJS) $(TLS_OBJECTS) $(TLS_LIBRARY) linker.ld
+	$(LD) --defsym=falcon_load_base=0x08000000 $(LDFLAGS) -o $@ $(ASM_OBJS) $(C_OBJS) $(TLS_OBJECTS) $(TLS_LIBRARY)
+$(BUILD)/falcon-256.elf: $(ASM_OBJS) $(C_OBJS) $(TLS_OBJECTS) $(TLS_LIBRARY) linker.ld
+	$(LD) --defsym=falcon_load_base=0x10000000 $(LDFLAGS) -o $@ $(ASM_OBJS) $(C_OBJS) $(TLS_OBJECTS) $(TLS_LIBRARY)
+$(BUILD)/falcon-128.bin: $(BUILD)/falcon-128.elf
+	objcopy -O binary $< $@
+$(BUILD)/falcon-256.bin: $(BUILD)/falcon-256.elf
+	objcopy -O binary $< $@
+
+$(UEFI_EFI): $(KERNEL_BIN) $(BUILD)/falcon-128.bin $(BUILD)/falcon-256.bin boot/falcon_uefi/loader.c boot/falcon_uefi/uefi.h boot/falcon_uefi/handoff.S boot/falcon_uefi/wifi_probe.c boot/falcon_uefi/wifi_probe.h drivers/rtl8723be_boot_record.h boot/falcon_boot_abi.h tools/embed_boot_kernels.py
+	python3 tools/embed_boot_kernels.py $(BUILD)
+	$(UEFI_CLANG) -target x86_64-pc-windows-msvc -ffreestanding -fshort-wchar -fno-stack-protector -fno-builtin -mno-red-zone -Wall -Wextra -I$(BUILD) -c boot/falcon_uefi/loader.c -o $(BUILD)/falcon-loader.obj
 	$(UEFI_CLANG) -target x86_64-pc-windows-msvc -ffreestanding -fshort-wchar -fno-stack-protector -fno-builtin -mno-red-zone -Wall -Wextra -c boot/falcon_uefi/wifi_probe.c -o $(BUILD)/falcon-wifi-probe.obj
 	$(UEFI_CLANG) -target x86_64-pc-windows-msvc -c boot/falcon_uefi/handoff.S -o $(BUILD)/falcon-handoff.obj
-	$(UEFI_LINK) /subsystem:efi_application /entry:EfiMain /nodefaultlib \
-	  /out:$(UEFI_EFI) $(BUILD)/falcon-loader.obj $(BUILD)/falcon-wifi-probe.obj $(BUILD)/falcon-handoff.obj
-	@echo "[OK] FalconBoot UEFI application $@"
+	$(UEFI_CLANG) -target x86_64-pc-windows-msvc -c $(BUILD)/embedded-kernels.S -o $(BUILD)/falcon-kernels.obj
+	$(UEFI_LINK) /subsystem:efi_application /entry:EfiMain /nodefaultlib /out:$(UEFI_EFI) $(BUILD)/falcon-loader.obj $(BUILD)/falcon-wifi-probe.obj $(BUILD)/falcon-handoff.obj $(BUILD)/falcon-kernels.obj
+	@echo "[OK] FalconBoot with embedded native kernels $@"
 
 $(ISO): $(UEFI_EFI) $(KERNEL_BIN) firmware/LICENCE.rtlwifi_firmware.txt licenses/rtl8723b-calibration-BSD-2-Clause.txt
 	@rm -rf $(ISO_DIR)
