@@ -26,6 +26,9 @@ static void market_rebuild_cached(void);
 static bool manifest_field(const char*,const char*,char*,i32);
 static const char *status_text = "Bridge offline. Press R to refresh.";
 static bool publish_busy;
+static bool catalog_fresh;
+static bool registry_owner(void){return SET.active_user>=0&&SET.active_user==SET.default_user;}
+bool market_catalog_fresh(void){return catalog_fresh;}
 static const char *publish_status="P: prepare upload, F10: confirm";
 
 static bool safe_id(const char *s) {
@@ -363,8 +366,8 @@ bool market_publish_package(const char *payload,u32 len)
 {
     if(publish_busy){publish_status="Upload already in progress";return false;}
 #ifdef FALCON_NATIVE_MARKET
-    if(native_net_is_wifi()){
-        publish_status=status_text="Export package; submit source via FalconOS-Marketplace GitHub PR (no token stored)";
+    {
+        publish_status=status_text="Export FAPP; submit reviewed source with tools/submit_app_review.py on host";
         return false;
     }
 #endif
@@ -415,7 +418,7 @@ void market_init(void) {
 void market_consume_byte(char c);
 void market_poll(void) {
 #ifdef FALCON_NATIVE_MARKET
-    if(native_net_is_wifi())return; /* physical Wi-Fi never accepts host serial messages */
+    return; /* Native build never accepts unauthenticated serial catalog or publish replies. */
 #endif
     i32 budget = 256;
     while (budget-- > 0 && (inb(PORT + 5) & 1)) {
@@ -499,6 +502,8 @@ static bool direct_https_refresh(void){
         if(!found)new_count++;
     }
     if(N_APP+new_count>MARKET_MAX)return false;
+    /* Drop stale remote provenance without changing stable registry indices. */
+    for(i32 i=0;i<N_APP;i++){APP[i].filename[0]=0;APP[i].sha256[0]=0;}
     /* Commit the catalog only after every record has been checked. Keep
      * existing registry indices stable for open apps and pinned shortcuts. */
     for(i32 j=0;j<accepted;j++){
@@ -525,7 +530,7 @@ static bool direct_https_download(i32 i){
     rx_used=rx_expected=(i32)n;
     if(!check_package()||!market_validate_app_pkg(rx_data,n))return false;
     char version[25];
-    if(!manifest_field(rx_data,"version",version,sizeof version)||k_strcmp(version,app->version)!=0)return false;
+    char name[41];if(!manifest_field(rx_data,"version",version,sizeof version)||k_strcmp(version,app->version)!=0||!manifest_field(rx_data,"name",name,sizeof name)||k_strcmp(name,app->name)!=0)return false;
     char path[SHFS_PATH];
     k_strcpy(path,"/home/falcon/apps/");k_strcat(path,app->id);
     k_strcat(path,".pkg");
@@ -545,9 +550,9 @@ static bool direct_https_download(i32 i){
 
 void market_refresh(void) {
 #ifdef FALCON_NATIVE_MARKET
-    status_text=direct_https_refresh() ?
-        "Native HTTPS catalog verified" :
-        "Native HTTPS catalog unavailable/invalid (cached apps intact)";
+    catalog_fresh=direct_https_refresh();
+    status_text=catalog_fresh?"Native HTTPS catalog verified":"Native HTTPS catalog unavailable/invalid (cached apps intact)";
+    {const char*m=catalog_fresh?"\nMARKET:CATALOG-PASS\n":"\nMARKET:CATALOG-FAIL\n";while(*m)outb(0xe9,(u8)*m++);}
     return;
 #endif
     pending_id[0] = 0;
@@ -585,9 +590,11 @@ const char *market_script(i32 i) {
 }
 void market_download(i32 i) {
     if (i < 0 || i >= N_APP) return;
+    if(!registry_owner()){status_text="Primary account must approve shared app installation";return;}
 #ifdef FALCON_NATIVE_MARKET
-    if(!direct_https_download(i))status_text =
-        "HTTPS app download or SHA-256 verification failed (no HTTP downgrade)";
+    bool ok=catalog_fresh&&direct_https_download(i);
+    if(!ok)status_text="Refresh catalog; HTTPS or SHA-256 verification failed";
+    {const char*m=ok?"\nMARKET:INSTALL-PASS\n":"\nMARKET:INSTALL-FAIL\n";while(*m)outb(0xe9,(u8)*m++);}
     return;
 #endif
     copy_small(pending_id, sizeof pending_id, APP[i].id);
@@ -599,6 +606,7 @@ void market_download(i32 i) {
 
 void market_uninstall(i32 i) {
     if (i < 0 || i >= N_APP) return;
+    if(!registry_owner()){status_text="Primary account must approve shared app removal";return;}
     char path[SHFS_PATH];
     k_strcpy(path, "/home/falcon/apps/");
     k_strcat(path, APP[i].id);
@@ -661,6 +669,9 @@ static void market_rebuild_cached(void)
 }
 bool market_has_update(i32 i)
 {
+#ifdef FALCON_NATIVE_MARKET
+    if(i<0||i>=N_APP||!catalog_fresh||!APP[i].filename[0])return false;
+#endif
     shfs_ent_t *f = package_file(i);
     if (!f) return false;
     char installed_version[25];
@@ -671,6 +682,7 @@ bool market_has_update(i32 i)
 /* Explicit local installer: validated FAPP only; no machine code or admin
  * privileges. Install/update by stable ID, reject downgrades. */
 i32 market_install_local(const char *payload,u32 n){
+    if(!registry_owner()){status_text="Primary account must approve shared app installation; Run once remains available";return -1;}
     if(!market_validate_app_pkg(payload,n)){status_text="Invalid or unsafe local FAPP package";return -1;}
     char id[33],version[25],name[41];
     if(!manifest_field(payload,"id",id,sizeof id)||!manifest_field(payload,"version",version,sizeof version)||
@@ -679,10 +691,12 @@ i32 market_install_local(const char *payload,u32 n){
     if(idx<0&&N_APP>=MARKET_MAX){status_text="App registry full";return -1;}
     char path[SHFS_PATH];k_strcpy(path,"/home/falcon/apps/");k_strcat(path,id);k_strcat(path,".pkg");
     shfs_ent_t *old=shfs_lookup(path);
-    char prev[25];
-    if(old&&manifest_field(old->data,"version",prev,sizeof prev)&&market_version_compare(version,prev)<0){
-        status_text="Package downgrade refused";return -1;
+    if(old){
+        bool same=old->len==n;for(u32 i=0;same&&i<n;i++)if(old->data[i]!=payload[i])same=false;
+        if(!same){status_text="Local replacement refused; use reviewed Discover update or explicitly remove old app";return -1;}
+        if(idx>=0){status_text="Identical app already installed";return idx;}
     }
+    if(idx>=0&&APP[idx].filename[0]){status_text="Catalog ID reserved; install verified package from Discover";return -1;}
     /* Copy before opening output: source may already be the installed path. */
     k_memcpy(rx_data,payload,n);rx_data[n]=0;
     (void)shfs_mkdir_abs("/home/falcon/apps");

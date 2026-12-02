@@ -934,12 +934,8 @@ static void render_updates(i32 wx, i32 wy, i32 ww, i32 wh, u32 frame){
     gfx_text(x+4,by+67,
         T("1 Stable  2 Beta  3 Alpha  |  C Check  I Install  A Auto",
           "1 Stable  2 Beta  3 Alpha  |  C Denetle  I Kur  A Otomatik"),aero_dim());
-    gfx_text(x+4,by+94,
-        native_net_is_wifi()?T("Native HTTPS | app SHA-256 | OS feed read-only","Yerel HTTPS | paket SHA-256 | OS salt okunur"):
-          T("VM host verifies ISO and SHA-256","VM host ISO ve SHA-256 dogrular"),aero_dim());
-    gfx_text(x+4,by+115,
-        native_net_is_wifi()?T("System ISO install is not yet supported on physical PC.","Fiziksel PC sistem ISO kurulumu henuz yok."):
-          T("Restart manually; original ISO remains untouched.","Elle yeniden baslat; eski ISO korunur."),aero_dim());
+    gfx_text(x+4,by+94,T("Native HTTPS | verified app and ISO downloads","Yerel HTTPS | dogrulanmis paket ve ISO indirme"),aero_dim());
+    gfx_text(x+4,by+115,T("ISO staging only. Boot partition stays unchanged.","ISO indirme; onyukleme bolumu degismez."),aero_dim());
 #ifdef FALCON_QEMU_UI_GALLERY
     outb(0xE9,'u');outb(0xE9,'W');
 #endif
@@ -4027,6 +4023,20 @@ static u32 browser_started;
 static i32 browser_doc_height,browser_view_height;
 static fmw_box_t browser_boxes[FMW_NODES];
 static bool browser_loaded;
+/* Native same-origin external resources. No redirects, cookies, auth,
+ * cross-origin requests or arbitrary JS networking. Complete HTTPS only.
+ * The parser caps total loads at eight; resource size is bounded to 8 KiB. */
+static i32 browser_resource(void*ctx,const char*ref,bool script,char*out,u32 cap){
+    (void)script;
+    const char*base=(const char*)ctx;
+    static char url[FH_URL],path[FH_PATH],origin_path[FH_PATH],host[201],origin[201],response[16384];
+    if(browser_host_gateway||!fh_resolve(base,ref,url,sizeof url)||!fh_split(url,host,path)||!fh_split(base,origin,origin_path)||k_strcmp(host,origin)!=0)return -1;
+    if(!native_https_get(host,path,response,sizeof response))return -1;
+    u32 len=native_https_response_size(),at=0;
+    while(at+3<len&&!(response[at]=='\r'&&response[at+1]=='\n'&&response[at+2]=='\r'&&response[at+3]=='\n'))at++;
+    if(at+3>=len)return -1;at+=4;
+    if(len-at>=cap)return -1;k_memcpy(out,response+at,len-at);out[len-at]=0;return (i32)(len-at);
+}
 static void browser_page_from_http(void){
     /* Verified TLS transport is separate from safe display. This pure
      * FalconOS renderer preserves semantic blocks and decodes entities;
@@ -4037,7 +4047,7 @@ static void browser_page_from_http(void){
     p+=4;
     /* First try native CSS box layout and constrained DOM literal actions.
      * Unsupported content falls back to the already safe SemanticText/2. */
-    browser_miniweb=falco_miniweb_parse(&browser_dom,p);
+    browser_miniweb=falco_miniweb_parse_with_resources(&browser_dom,p,browser_host_gateway?0:browser_resource,browser_base);
     i32 n=falco_html_extract(p,browser_text,sizeof browser_text);
     if(n<=0&&!browser_miniweb){
         k_strcpy(browser_status,"No renderable HTML content received");
@@ -4046,7 +4056,7 @@ static void browser_page_from_http(void){
     browser_loaded=true;
     browser_scroll=0;browser_started=pit_ms();
     k_strcpy(browser_status,browser_miniweb?
-        "Authenticated HTML | MiniWeb/3 CSS | Safe JS subset":
+        "Authenticated HTML | MiniWeb/5 | Bounded CSS + JS":
         "Authenticated HTML | SemanticText/2 fallback");
 }
 /* Direct HTTPS .app.pkg download. CA and redirect policy are checked by
@@ -4176,11 +4186,16 @@ static bool falco_pkg_download(const char *host,const char *path){
     char destination[SHFS_PATH];
     k_strcpy(destination,"/home/falcon/Downloads/");
     k_strcat(destination,last);
+    if(shfs_lookup(destination)||jfs_lookup_size(destination,0)||lfs_exists(destination)){
+        k_strcpy(browser_status,"Package file already exists; no overwrite");return false;
+    }
     shfs_ent_t *file=shfs_open_w_abs(destination,false);
     if(!file){k_strcpy(browser_status,"Downloads storage unavailable");return false;}
     k_memcpy(file->data,body,length+1);
     file->len=length;
-    k_strcpy(browser_status,native?"Native TLS: package saved in Downloads. Open Files to install.":"Host TLS: package saved in Downloads. Open Files to install.");
+    bool persisted=pfs_mounted()&&pfs_flush_all();
+    if(native) {const char*m="\nPKG:HTTPS-DOWNLOADED\n";while(*m)outb(0xe9,(u8)*m++);}
+    k_strcpy(browser_status,persisted?"Package saved to disk. Open Files to install.":native?"Native TLS: package saved in Downloads. Open Files to install.":"Host TLS: package saved in Downloads. Open Files to install.");
 #ifdef FALCON_QEMU_UI_GALLERY
     outb(0xE9,'f');outb(0xE9,'D');
 #endif
@@ -4323,7 +4338,7 @@ static void browser_load(void){
             "HOST-verified HTTPS | local VM link plaintext | read-only");
     else if(browser_loaded){
         browser_tls_verified=true;
-        k_strcpy(browser_status,"NATIVE TLS verified | HTML preview | BearSSL");
+        k_strcpy(browser_status,"NATIVE TLS verified | MiniWeb/5 CSS + JS subset");
         const char *tag="FALCON_NATIVE_HTTPS_OK\n";
         while(*tag)outb(0xE9,(u8)*tag++);
     }
@@ -5092,6 +5107,7 @@ static void files_launch_pkg_for(const char *path,i32 app){
     outb(0xE9,'f');outb(0xE9,'R');
 #endif
     apps_open_window(app); /* independent native app window */
+    {const char*m="\nPKG:FAPP-LAUNCHED\n";while(*m)outb(0xe9,(u8)*m++);}
 }
 static void market_input_key(i32 key)
 {

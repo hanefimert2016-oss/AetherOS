@@ -6,8 +6,20 @@
 #include "falcon.h"
 #include "version.h"
 #include "shfs.h"
+#include "update_manifest.h"
+#include "largefs.h"
+#include "falco_http.h"
 static char feed[8192];
 static i32 app_updates;
+static fos_manifest candidate;
+static bool os_candidate,iso_saved;
+static bool native_mode(void){
+#ifdef FALCON_NATIVE_MARKET
+    return true;
+#else
+    return native_net_is_wifi();
+#endif
+}
 static bool owner_can_apply(void){return SET.active_user>=0&&SET.active_user==SET.default_user;}
 #define UPDATE_PORT 0x2F8
 #define UPDATE_LINE 136
@@ -31,10 +43,10 @@ const char *os_update_channel_name(void){
 }
 u8 os_update_channel(void){return channel;}
 void os_update_set_channel(u8 next){
-    if(next>2||installing||staged||next==channel)return;
+    if(!owner_can_apply()||next>2||installing||staged||next==channel)return;
     channel=next;SET.update_channel=next;
     (void)diskdb_save();
-    has_update=false;checking=false;next_version[0]=0;
+    has_update=false;checking=false;next_version[0]=0;os_candidate=iso_saved=false;
     status("Release channel changed",
         "Stable, Beta and Alpha have different verified update feeds.");
     os_update_check();
@@ -105,26 +117,51 @@ void os_update_init(void){
     status("System Updates","Checking automatically after desktop opens. Manual check: C.");
 }
 static void native_update_check(void){
-    checking=true;last_check=pit_ms();has_update=false;app_updates=0;next_version[0]=0;
+    checking=true;last_check=pit_ms();has_update=os_candidate=iso_saved=false;app_updates=0;next_version[0]=0;
+    if(!net_connected()){checking=false;status("Network unavailable","Connect Wi-Fi or Ethernet in Network Center");return;}
     market_refresh();
-    for(i32 i=0;i<market_count();i++)if(market_has_update(i))app_updates++;
-    has_update=app_updates>0;
+    if(market_catalog_fresh())for(i32 i=0;i<market_count();i++)if(market_has_update(i))app_updates++;
     const char *paths[]={"/hanefimert2016-oss/FalconOS-Marketplace/updates/os/stable/latest.fosup",
         "/hanefimert2016-oss/FalconOS-Marketplace/updates/os/latest.fosup",
         "/hanefimert2016-oss/FalconOS-Marketplace/updates/os/alpha/latest.fosup"};
     bool ok=native_https_get("raw.githubusercontent.com",paths[channel],feed,sizeof feed);
-    checking=false;
-    if(!ok){status("Native update feed unavailable",app_updates?"App updates available: open Discover":"No verified OS feed; open Discover for apps");return;}
-    const char *p=feed;while(*p&&!(p[0]=='\r'&&p[1]=='\n'&&p[2]=='\r'&&p[3]=='\n'))p++;
-    if(!*p||k_strncmp(p+4,"FOSUP/1\nversion=",16)!=0){status("Invalid update manifest","No update installed");return;}
-    p+=20;char version[25];i32 n=0;
-    while(*p&&*p!='\n'&&n<24)version[n++]=*p++;version[n]=0;
-    if(*p!='\n'||!market_version_valid(version)){status("Invalid update version","No update installed");return;}
-    copy(next_version,sizeof next_version,version);
-    bool newer=market_version_compare(version,FALCON_RELEASE_SEMVER)>0;
-    status(newer?"New OS version advertised":"OS feed checked",
-        app_updates?"App updates available: Install applies apps only":"Native HTTPS feed; OS image replacement not implemented");
-    if(app_updates)has_update=true;
+    checking=false;has_update=app_updates>0;
+    u32 len=ok?native_https_response_size():0,at=0;
+    while(at+3<len&&!(feed[at]=='\r'&&feed[at+1]=='\n'&&feed[at+2]=='\r'&&feed[at+3]=='\n'))at++;
+    if(!ok||at+3>=len||!fos_parse(feed+at+4,len-at-4,channel,&candidate)){
+        status("OS feed unavailable/invalid",app_updates?"Reviewed app updates available":"No valid OS manifest; no disk writes");return;
+    }
+    copy(next_version,sizeof next_version,candidate.version);
+    os_candidate=market_version_compare(candidate.version,FALCON_RELEASE_SEMVER)>0;
+    has_update=app_updates>0||os_candidate;
+    status(os_candidate?"New OS version available":app_updates?"Application updates available":"No newer OS in selected channel",
+        os_candidate?"Install downloads verified ISO to Downloads; manual boot required":"Native HTTPS; application updates use reviewed catalog");
+    const char*m="\nUPDATE:MANIFEST-PASS\n";while(*m)outb(0xe9,(u8)*m++);
+}
+/* Only stage a verified ISO file on an already authorized FalconFS data
+ * partition. Never touch GPT, ESP or a live boot volume. */
+typedef struct {const fos_manifest*info;char path[56];sha256_ctx hash;u32 received;bool opened;} os_sink;
+static bool iso_begin(u32 n,void*ctx){
+    os_sink*s=ctx;if(n!=s->info->bytes)return false;s->opened=lfs_begin(s->path,n);if(s->opened)sha256_init(&s->hash);return s->opened;
+}
+static bool iso_write(const u8*p,u32 n,void*ctx){
+    os_sink*s=ctx;int key;while((key=kbd_poll())!=-1)if(key==KEY_ESC)return false;
+    if(n>s->info->bytes-s->received||!lfs_append(p,n))return false;
+    sha256_update(&s->hash,p,n);s->received+=n;return true;
+}
+static bool native_stage_iso(void){
+    if(!lfs_ready()){status("OS download needs FalconFS","Choose an authorized data partition; no automatic formatting");return false;}
+    os_sink sink={0};sink.info=&candidate;
+    k_strcpy(sink.path,"/home/falcon/Downloads/");k_strcat(sink.path,candidate.asset);
+    if(lfs_exists(sink.path)){status("ISO file already exists","No overwrite; verify existing download manually");return false;}
+    static char url[256];k_strcpy(url,"https://github.com/hanefimert2016-oss/FalconOS-Marketplace/releases/download/");
+    k_strcat(url,candidate.tag);k_strcat(url,"/");k_strcat(url,candidate.asset);
+    bool ok=native_https_stream(url,iso_begin,iso_write,&sink);
+    u8 digest[32];char hex[65];if(sink.opened){sha256_final(&sink.hash,digest);hex_encode(digest,32,hex);}
+    if(!ok||!sink.opened||sink.received!=candidate.bytes||k_strcmp(hex,candidate.sha)!=0){if(sink.opened)lfs_abort();status("OS download rejected","Transfer incomplete, cancelled or digest mismatch; no commit");return false;}
+    if(!lfs_finish()){status("OS download commit failed","No boot media changed");return false;}
+    iso_saved=true;os_candidate=false;status("Verified ISO downloaded","Downloads contains ISO; use separate installer. Current OS unchanged.");
+    return true;
 }
 void os_update_check(void){
     if(installing)return;
@@ -132,7 +169,7 @@ void os_update_check(void){
      * only auto-dispatches when idle, so this cannot create background
      * polling floods. Keep staged media unchanged until reboot. */
     if(staged||installing)return;
-    if(native_net_is_wifi()){native_update_check();return;}
+    if(native_mode()){native_update_check();return;}
     send("CHECK|" FALCON_RELEASE_SEMVER "|");
     send(channel==0?"stable":channel==2?"alpha":"beta");
     send("\n");
@@ -144,11 +181,12 @@ void os_update_check(void){
 void os_update_apply(void){
     if(!has_update||installing||staged)return;
     if(!owner_can_apply()){status("Owner approval required","Sign in to the primary account to install updates");return;}
-    if(native_net_is_wifi()){
-        i32 attempted=0,done=0;for(i32 i=0;i<market_count();i++)if(market_has_update(i)){attempted++;market_download(i);if(!market_has_update(i))done++;}
-        status(attempted&&done==attempted?"Application updates installed":"No OS image installed",
-            attempted&&done!=attempted?"Some app updates failed; retry Discover":"System boot media replacement requires a separate verified installer");
-        has_update=false;app_updates=0;return;
+    if(native_mode()){
+        installing=true;i32 failed=0;for(i32 i=0;i<market_count();i++)if(market_has_update(i)){market_download(i);if(market_has_update(i))failed++;}
+        app_updates=failed;
+        if(os_candidate)(void)native_stage_iso();
+        else status(failed?"Some app updates failed":"Application updates installed",failed?"Retry after refreshing Discover":"No OS boot media changed");
+        installing=false;has_update=os_candidate||app_updates>0;return;
     }
     send("INSTALL|");send(next_version);send("\n");
     installing=true;status("Update downloading",
@@ -156,7 +194,7 @@ void os_update_apply(void){
     outb(0xE9,'u');outb(0xE9,'I');
 }
 void os_update_poll(void){
-    if(native_net_is_wifi())return; /* user-driven HTTPS check, no blocking boot or COM2 */
+    if(native_mode())return; /* User-driven native HTTPS; no unsolicited serial replies. */
     i32 budget=192;
     while(budget-- >0 && (inb(UPDATE_PORT+5)&1)){
         u8 c=inb(UPDATE_PORT);
@@ -192,7 +230,7 @@ bool os_update_checking(void){return checking;}
 bool os_update_installing(void){return installing;}
 bool os_update_auto_stage(void){return auto_stage;}
 void os_update_toggle_auto(void){
-    if(native_net_is_wifi()){status("Manual updates on physical Wi-Fi","No automatic OS image writes");return;}
+    if(native_mode()){status("Manual native updates","No automatic OS writes or reboot");return;}
     if(!owner_can_apply()){status("Owner approval required","Only primary account may change update mode");return;}
     auto_stage=!auto_stage;
     SET.update_auto_install=auto_stage;

@@ -200,14 +200,32 @@ static void parse_css(fmw_page_t*page,const char*begin,const char*end){
     }
     page->css_rules=rule_count;
 }
-static bool select_node(const fmw_node_t*n,const char*s){
-    if(s[0]=='#')return eq(n->id,s+1);
-    if(s[0]=='.')return contains_class(n->klass,s+1);
-    return eq(n->tag,s);
+/* Compound simple selectors with CSS specificity; unsupported combinators
+ * are rejected, not interpreted as broad selectors. */
+static i32 selector_score(const fmw_node_t*n,const char*s){
+    i32 score=0;bool any=false;
+    if(*s=='*'){s++;any=true;}
+    else if(alpha(*s)){
+        const char*b=s;while(alpha(*s)||(*s>='0'&&*s<='9')||*s=='-')s++;
+        char part[36];slice(part,sizeof part,b,s);if(!eq(n->tag,part))return -1;score++;any=true;
+    }
+    while(*s){
+        char kind=*s++;if(kind!='#'&&kind!='.')return -1;
+        const char*b=s;while(alpha(*s)||(*s>='0'&&*s<='9')||*s=='-'||*s=='_')s++;
+        if(s==b)return -1;char part[36];slice(part,sizeof part,b,s);
+        if(kind=='#'){if(!eq(n->id,part))return -1;score+=256;}
+        else{if(!contains_class(n->klass,part))return -1;score+=16;}
+        any=true;
+    }
+    return any?score:-1;
 }
 static void apply_rules(fmw_node_t*n){
-    for(u32 i=0;i<rule_count;i++)if(select_node(n,rules[i].selector))
-        declarations(n,rules[i].decl,(u32)k_strlen(rules[i].decl));
+    i16 scores[FMW_STYLES];for(u32 i=0;i<rule_count;i++)scores[i]=(i16)selector_score(n,rules[i].selector);
+    for(u32 applied=0;applied<rule_count;applied++){
+        i32 best=-1;for(u32 i=0;i<rule_count;i++)if(scores[i]>=0&&(best<0||scores[i]<scores[best]))best=(i32)i;
+        if(best<0)break;
+        declarations(n,rules[best].decl,(u32)k_strlen(rules[best].decl));scores[best]=-1;
+    }
 }
 /* HTML attributes are quoted literals only. This ignores events other than
  * inline onclick, which is parsed but NEVER evaluated as arbitrary JS. */
@@ -265,23 +283,41 @@ bool fmw_dom_set(fmw_page_t*p,u32 i,const char*property,const char*value){
     else return false;
     return true;
 }
-bool falco_miniweb_parse(fmw_page_t*page,const char*html){
+static char external_text[8193];
+static i32 load_resource(fmw_page_t*page,fmw_resource_fn load,void*ctx,const char*ref,bool script){
+    if(!load||!ref[0]||page->resources_loaded+page->resources_failed>=8)return -1;
+    i32 n=load(ctx,ref,script,external_text,sizeof external_text);
+    if(n<0||n>=sizeof external_text){page->resources_failed++;return -1;}
+    for(i32 i=0;i<n;i++)if(!external_text[i]){page->resources_failed++;return -1;}
+    external_text[n]=0;page->resources_loaded++;return n;
+}
+bool falco_miniweb_parse_with_resources(fmw_page_t*page,const char*html,fmw_resource_fn load,void*ctx){
     if(!page||!html)return false;
     k_memset(page,0,sizeof *page);page->page_bg=0xFFFFFFu;page->page_fg=0x273346u;
     rule_count=0;node_defaults(&page->root,-1,page->page_fg);page->root.padding=8;
     const char*p=html;
-    /* First pass CSS. Limit all scans to input already bounded by host
-     * bridge (browser_result has 4096 bytes). Scripts are never executed. */
-    for(u32 i=0;p[i]&&i<FMW_HTML_LIMIT-1u;i++)if(p[i]=='<'&&starts(p+i,"<style")){
-        const char*open=p+i;while(*open&&*open!='>')open++;
-        if(!*open)break;
-        open++;
-        const char*end=find_ci(open,"</style>");
-        if(!end)break;
-        parse_css(page,open,end);
-        i=(u32)(end-p)+7u;
+    /* Collect inline and linked CSS in document order. Do not interpret
+     * markup hidden inside comments, scripts, or style bodies. */
+    for(u32 i=0;p[i]&&i<FMW_HTML_LIMIT-1u;){
+        if(p[i]!='<'){i++;continue;}
+        if(starts(p+i,"<!--")){const char*e=find_ci(p+i+4,"-->");if(!e)break;i=(u32)(e-p)+3;continue;}
+        const char*name=p+i+1,*b=name;while(alpha(*b)||(*b>='0'&&*b<='9'))b++;
+        char tag[16];slice(tag,sizeof tag,name,b);
+        const char*gt=b;char q=0;
+        while(*gt&&(u32)(gt-p)<FMW_HTML_LIMIT){if(q){if(*gt==q)q=0;}else if(*gt==39||*gt=='"')q=*gt;else if(*gt=='>')break;gt++;}
+        if(*gt!='>')break;i=(u32)(gt-p)+1;
+        if(eq(tag,"style")||eq(tag,"script")){
+            const char*end=find_ci(p+i,eq(tag,"style")?"</style>":"</script>");if(!end)break;
+            if(eq(tag,"style"))parse_css(page,p+i,end);
+            i=(u32)(end-p)+(eq(tag,"style")?8u:9u);
+        }else if(eq(tag,"link")){
+            char rel[40],href[224],media[40];attr(b,gt,"rel",rel,sizeof rel);attr(b,gt,"href",href,sizeof href);attr(b,gt,"media",media,sizeof media);
+            if(eq(rel,"stylesheet")&&(!media[0]||eq(media,"all")||eq(media,"screen"))){
+                i32 n=load_resource(page,load,ctx,href,false);if(n>=0)parse_css(page,external_text,external_text+n);
+            }
+        }
     }
-    const char*scripts[16];u32 sizes[16],script_count=0;i32 cur=-1;u32 depth=0;
+    const char*scripts[16];char sources[16][224];u32 sizes[16],script_count=0;i32 cur=-1;u32 depth=0;
     for(u32 i=0;p[i]&&i<FMW_HTML_LIMIT-1u;){
         if(p[i]!='<'){
             const char*b=p+i;while(p[i]&&p[i]!='<'&&i<FMW_HTML_LIMIT-1u)i++;
@@ -313,8 +349,8 @@ bool falco_miniweb_parse(fmw_page_t*page,const char*html){
                 if(eq(node_tag,"script")&&script_count<16){
                     char src[224],type[40];attr(tag,gt,"src",src,sizeof src);attr(tag,gt,"type",type,sizeof type);
                     u32 count=(u32)(end-(p+i));
-                    if(!src[0]&&(!type[0]||eq(type,"text/javascript")||eq(type,"application/javascript"))&&count<=8192u){
-                        scripts[script_count]=p+i;sizes[script_count++]=count;
+                    if((!type[0]||eq(type,"text/javascript")||eq(type,"application/javascript"))&&count<=8192u){
+                        scripts[script_count]=p+i;sizes[script_count]=count;strcopy(sources[script_count],sizeof sources[0],src);script_count++;
                     }
                 }
                 if(eq(node_tag,"title"))slice(page->title,sizeof page->title,p+i,end);
@@ -355,9 +391,13 @@ bool falco_miniweb_parse(fmw_page_t*page,const char*html){
         if(n->button)page->buttons++;
         if(gt>tag&&gt[-1]=='/'){cur=parent;depth--;}
     }
-    for(u32 j=0;j<script_count;j++)page->js_mutations+=fmw_js_run(page,scripts[j],sizes[j]);
+    for(u32 j=0;j<script_count;j++){
+        if(sources[j][0]){i32 n=load_resource(page,load,ctx,sources[j],true);if(n>=0)page->js_mutations+=fmw_js_run(page,external_text,(u32)n);}
+        else page->js_mutations+=fmw_js_run(page,scripts[j],sizes[j]);
+    }
     return page->count>0;
 }
+bool falco_miniweb_parse(fmw_page_t*page,const char*html){return falco_miniweb_parse_with_resources(page,html,0,0);}
 bool falco_miniweb_action(fmw_page_t*page,u32 index){
     return fmw_js_click(page,index);
 }

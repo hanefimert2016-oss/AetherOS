@@ -370,6 +370,7 @@ void mode_developer_input(i32 key);
 void market_init(void);
 void market_poll(void);
 void market_refresh(void);
+bool market_catalog_fresh(void);
 i32 market_count(void);
 const char *market_name(i32 i);
 const char *market_id(i32 i);

@@ -3,8 +3,8 @@
 #ifndef FALCO_MINIWEB_H
 #define FALCO_MINIWEB_H
 #include "falcon.h"
-#define FMW_NODES 192
-#define FMW_STYLES 128
+#define FMW_NODES 384
+#define FMW_STYLES 256
 #define FMW_HTML_LIMIT 65535u
 #define FMW_ANIMS 16
 #define FMW_JS_VARS 32
@@ -34,7 +34,7 @@ typedef struct {
 typedef struct {
     fmw_node_t nodes[FMW_NODES],root;
     fmw_animation_t anims[FMW_ANIMS];
-    u32 count,css_rules,js_mutations,buttons,anim_count;
+    u32 count,css_rules,js_mutations,buttons,anim_count,resources_loaded,resources_failed;
     u32 page_bg,page_fg;
     fmw_js_var_t vars[FMW_JS_VARS];
     fmw_js_func_t funcs[FMW_JS_FUNCS];
@@ -43,6 +43,8 @@ typedef struct {
 } fmw_page_t;
 typedef struct {i32 x,y,w,h,text_y,text_rows,text_cols;u8 valid;} fmw_box_t;
 typedef struct {u32 fg,bg;i32 dx,dy;u8 opacity;} fmw_visual_t;
+typedef i32 (*fmw_resource_fn)(void*,const char*,bool,char*,u32);
+bool falco_miniweb_parse_with_resources(fmw_page_t*,const char*,fmw_resource_fn,void*);
 bool falco_miniweb_parse(fmw_page_t*,const char*);
 bool falco_miniweb_action(fmw_page_t*,u32);
 u32 fmw_js_run(fmw_page_t*,const char*,u32);

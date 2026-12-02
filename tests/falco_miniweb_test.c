@@ -8,6 +8,12 @@ static fmw_node_t*node(fmw_page_t*p,const char*id){
     for(u32 i=0;i<p->count;i++)if(strcmp(p->nodes[i].id,id)==0)return &p->nodes[i];
     return NULL;
 }
+static i32 resource(void*ctx,const char*ref,bool script,char*out,u32 cap){
+    (void)ctx;const char*s=0;
+    if(!script&&!strcmp(ref,"theme.css"))s="#x{color:#ff0000} p.notice{color:#123456;background-color:#abcdef} #x{font-size:30px}";
+    if(script&&!strcmp(ref,"main.js"))s="let number=4;document.getElementById('x').textContent='External: '+number;";
+    if(!s||strlen(s)>=cap)return -1;strcpy(out,s);return (i32)strlen(s);
+}
 int main(void){
     static fmw_page_t page;
     const char *html="<html><head><title>MiniWeb test</title>"
@@ -58,6 +64,10 @@ int main(void){
     assert(!page.js_errors&&strcmp(node(&page,"x")->text,"Loops: 3")==0&&node(&page,"x")->bg==0xabcdefu);
     assert(falco_miniweb_parse(&page,"<p id='x'>Safe</p><script>/* document.getElementById('x').textContent='bad'; */ if(false){document.getElementById('x').textContent='bad';} while(true){} </script>"));
     assert(page.js_errors==1&&strcmp(node(&page,"x")->text,"Safe")==0);
-    puts("PASS: MiniWeb/4 Flex/Grid, CSS animation, real bounded script expressions/functions/events and loop budget");
+    assert(falco_miniweb_parse_with_resources(&page,"<!-- <link rel='stylesheet' href='ignored'> --><link rel='stylesheet' href='theme.css'><p id='x' class='notice'>Old</p><script src='main.js'></script><script>document.getElementById('x').textContent='After: '+number;</script><script src='missing.js'></script>",resource,0));
+    assert(page.resources_loaded==2&&page.resources_failed==1);
+    assert(node(&page,"x")->color==0xff0000&&node(&page,"x")->bg==0xabcdef&&node(&page,"x")->font_px==30);
+    assert(strcmp(node(&page,"x")->text,"After: 4")==0);
+    puts("PASS: MiniWeb/5 bounded external CSS and JS callbacks, cascade specificity, Flex/Grid and script limits");
     return 0;
 }
