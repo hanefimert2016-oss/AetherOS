@@ -178,7 +178,22 @@ i32 kbd_translate(u8 sc, kbd_layout_t layout, bool shift)
         return letter_upper ? KEY_TR_DOTTED_I_UP : 'i';
 
     if (letter_upper && k >= 'a' && k <= 'z') return k - 'a' + 'A';
-    /* punctuation shift: only US has full mapping; reuse for others       */
+    /* Turkish Q punctuation is physically different from US-QWERTY.
+     * In particular Shift+7 produces '/', and Shift+period produces ':'.
+     * These keys are essential for HTTPS URLs and filesystem paths. */
+    if (shift && layout == KBD_TR_Q) {
+        switch (sc) {
+            case 0x02: return '!'; case 0x03: return '"';
+            case 0x04: return '^'; case 0x05: return '+';
+            case 0x06: return '%'; case 0x07: return '&';
+            case 0x08: return '/'; case 0x09: return '(';
+            case 0x0A: return ')'; case 0x0B: return '=';
+            case 0x0C: return '?'; case 0x0D: return '_';
+            case 0x35: return ':';
+            default: break;
+        }
+    }
+    /* Other punctuation retains the existing layout fallback. */
     if (shift && SC_US_HI[sc] && (k < 0x100)) return SC_US_HI[sc];
     return k;
 }

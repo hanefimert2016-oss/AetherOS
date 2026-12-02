@@ -173,16 +173,25 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
         send_enter(monitor);time.sleep(.6)
         send_key(monitor,"f4");time.sleep(.3)
         url="raw.githubusercontent.com/hanefimert2016-oss/FalconOS-Marketplace/main/site/native/hello-world-v1.0.0.app.pkg"
-        # The installer keyboard layout may be TR-Q. Test URL text through
-        # actual QMP keys (capital letters with explicit shift).
-        special={".":"dot","/":"slash","-":"minus"}
+        # The default Turkish installer selects TR-Q. QMP qcodes name
+        # physical US key positions, not the characters produced by TR-Q.
+        # TR-Q period=slash position, hyphen=equal position, slash=Shift+7.
+        special={".":("slash",False),"/":("7",True),"-":("equal",False)}
         for ch in url:
-            if ch.isupper():
-                command(monitor,"send-key",{"keys":[{"type":"qcode","data":"shift"},{"type":"qcode","data":ch.lower()}],"hold-time":80})
-            else:send_key(monitor,special.get(ch,ch))
-            time.sleep(.10)
+            qcode,shift=special.get(ch,(ch.lower(),ch.isupper()))
+            keys=[{"type":"qcode","data":"shift"}] if shift else []
+            keys.append({"type":"qcode","data":qcode})
+            command(monitor,"send-key",{"keys":keys,"hold-time":80})
+            time.sleep(.15)
+        capture(monitor,shot)
+        with Image.open(shot) as image:image.save("dist/FalconOS-Browser-URL.png")
         offset=len(debug.read_bytes());send_enter(monitor)
-        wait_marker(b"PKG:HTTPS-DOWNLOADED\n",offset,timeout=100)
+        try:
+            wait_marker(b"PKG:HTTPS-DOWNLOADED\n",offset,timeout=100)
+        except RuntimeError:
+            capture(monitor,shot)
+            with Image.open(shot) as image:image.save("dist/FalconOS-Browser-Download-Failure.png")
+            raise
         capture(monitor,shot)
         with Image.open(shot) as image:image.save("dist/FalconOS-Browser-Download.png")
         offset=len(debug.read_bytes());send_enter(monitor)
