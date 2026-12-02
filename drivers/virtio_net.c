@@ -105,8 +105,8 @@ typedef struct {
 } virtio_net_dev_t;
 
 static virtio_net_dev_t NET_DEV;
-static bool g_inited = false;
-void net_backend_changed(void){g_inited=false;}
+static bool g_inited = false,legacy_boot_profile=true;
+void net_backend_changed(void){g_inited=false;legacy_boot_profile=false;}
 
 /* --------------------------------------------------------------------------- */
 /* PCI configuration space access helpers */
@@ -248,7 +248,7 @@ bool net_init(void)
     NET_DEV.connected = NET_DEV.present;
     if (NET_DEV.present) {
         k_memcpy(NET_DEV.mac_addr, native_net_mac(), 6);
-        if(!native_net_is_wifi()){
+        if(!native_net_is_wifi()&&legacy_boot_profile){
             k_strcpy(NET_DEV.ip_addr, "10.0.2.15");
             k_strcpy(NET_DEV.gateway, "10.0.2.2");
         } else {
@@ -268,7 +268,11 @@ bool net_present(void)
 bool net_connected(void)
 {
     if (!g_inited) net_init();
-    return native_net_ready();
+    return native_net_ready()&&k_strcmp(NET_DEV.ip_addr,"0.0.0.0")!=0&&k_strcmp(NET_DEV.gateway,"0.0.0.0")!=0;
+}
+void net_clear_route(void){
+    legacy_boot_profile=false;native_net_clear_route();
+    k_strcpy(NET_DEV.ip_addr,"0.0.0.0");k_strcpy(NET_DEV.netmask,"0.0.0.0");k_strcpy(NET_DEV.gateway,"0.0.0.0");
 }
 
 const u8 *net_mac_addr(void)

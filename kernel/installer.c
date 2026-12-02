@@ -43,7 +43,7 @@ extern bool falcon_rtl8723be_detected(void);
 /* No fabricated SSIDs; only the native station's received beacons. */
 static i32 wifi_selected,wifi_pass_len;
 static char wifi_pass[64];
-static bool wifi_password,wifi_bound,wifi_dhcp,wifi_attempted;
+static bool wifi_password,wifi_dhcp,wifi_attempted;
 static const char *wifi_notice;
 static void wifi_wipe(void){k_explicit_bzero(wifi_pass,sizeof wifi_pass);wifi_pass_len=0;wifi_password=false;}
 static bool installer_wifi_detected(void)
@@ -56,12 +56,7 @@ static bool installer_wifi_detected(void)
 static void installer_wifi_skip(void)
 {
     wifi_wipe();
-    if(!wifi_dhcp){
-        struct falcon_wifi_station *s=falcon_rtl_native_station();
-        if(wifi_bound&&s)native_net_unbind_wifi(s);
-        if(wifi_attempted)falcon_rtl_native_stop();
-        wifi_bound=false;
-    }
+    if(wifi_attempted&&!network_center_has_lease())network_center_disconnect();
     g_step = INST_DISK;
     /* Preserve the existing safe default: only the stamped companion disk
      * is automatically selected, otherwise a RAM-only session. */
@@ -104,33 +99,20 @@ static void wifi_diag_num(char*line,const char*label,u32 value,u32 base){
     char num[20];k_strcat(line,label);k_itoa(value,num,base);k_strcat(line,num);
 }
 static void wifi_scan_start(void){
-    if(wifi_dhcp)return;
-    wifi_wipe();wifi_selected=0;wifi_notice=0;wifi_attempted=true;
-    struct falcon_wifi_station *s=falcon_rtl_native_station();
-    if(wifi_bound&&s){native_net_unbind_wifi(s);wifi_bound=false;}
+    wifi_wipe();wifi_selected=0;wifi_attempted=true;wifi_dhcp=false;
     k_memset(&wifi_rx_baseline,0,sizeof wifi_rx_baseline);
-    if(!falcon_rtl_native_scan()){wifi_notice=falcon_rtl_native_status();return;}
+    (void)network_center_scan();wifi_notice=network_center_status();
     (void)falcon_rtl_native_rx_stats(&wifi_rx_baseline);
 }
 static void wifi_poll_setup(void){
-    struct falcon_wifi_station *s=falcon_rtl_native_station();
-    if(!s){if(wifi_password)wifi_wipe();return;}
-    if(wifi_bound){native_net_poll();if(!native_net_ready()){wifi_dhcp=false;wifi_notice="Wireless link lost";native_net_unbind_wifi(s);wifi_bound=false;}return;}
-    falcon_station_poll(s,0,0);
-    if(s->state==FWS_ERROR){
-        if(wifi_password)wifi_wipe();
-        wifi_notice=s->radio.ready(s->radio.ctx)?falcon_station_error_text(s):falcon_rtl_native_status();
-    }
-    if(s->state==FWS_UP){
-        if(!native_net_bind_wifi(s)){wifi_notice="Another network interface is active";falcon_station_disconnect(s);return;}
-        wifi_bound=true;
-        wifi_dhcp=net_dhcp();
-        wifi_notice=wifi_dhcp?"DHCP lease acquired":"Associated, but DHCP failed";
-    }
+    struct falcon_wifi_station*s=falcon_rtl_native_station();
+    wifi_dhcp=network_center_has_lease()&&native_net_is_wifi();
+    if(wifi_password&&(!s||!network_center_can_select()))wifi_wipe();
+    if(wifi_attempted&&!wifi_password)wifi_notice=network_center_status();
 }
 static void wifi_choose(void){
     struct falcon_wifi_station *s=falcon_rtl_native_station();
-    if(!s||s->state!=FWS_SCAN_DONE||wifi_selected<0||(falcon_size)wifi_selected>=s->count)return;
+    if(!s||!network_center_can_select()||s->state!=FWS_SCAN_DONE||wifi_selected<0||(falcon_size)wifi_selected>=s->count)return;
     const struct falcon_station_ap *a=&s->aps[wifi_selected];
     if(!a->ap.privacy||!a->ap.rsn||!a->ap.psk||!a->ap.ccmp||!a->rsn_len){wifi_notice="Only WPA2-Personal AES/CCMP is supported";return;}
     wifi_wipe();wifi_password=true;wifi_notice=0;
@@ -139,8 +121,7 @@ static void wifi_connect(void){
     if(wifi_pass_len<8||wifi_pass_len>63){wifi_notice="WPA2 password must be 8-63 bytes";return;}
     int ok=network_center_connect((u32)wifi_selected,(const u8*)wifi_pass,(u32)wifi_pass_len);
     wifi_wipe();
-    struct falcon_wifi_station*s=falcon_rtl_native_station();
-    wifi_notice=ok?"Authenticating...":s&&s->radio.ready(s->radio.ctx)?falcon_station_error_text(s):falcon_rtl_native_status();
+    wifi_notice=network_center_status();(void)ok;
 }
 static void wifi_ssid(char out[33],const struct falcon_wifi_ap*a){
     unsigned n=a->ssid_len;if(n>32)n=32;
@@ -434,7 +415,7 @@ void installer_render(u32 frame)
                 gfx_round_outline(cx-380,cy+56,156,42,12,PAL_ACCENT);
                 gfx_text_centered(cx-302,cy+70,T("Scan [F5]","Tara [F5]"),PAL_TEXT);
             }
-            if(!wifi_password)gfx_text_centered(cx,cy+118,T("F7: Ethernet DHCP / F8: PCM audio test","F7: Ethernet DHCP / F8: PCM ses testi"),PAL_TEXT_DIM);
+            if(!wifi_password)gfx_text_centered(cx,cy+118,T("F6: Disconnect | F7: Ethernet | F8: PCM","F6: Kes | F7: Ethernet | F8: PCM"),PAL_TEXT_DIM);
             gfx_round_rect(cx-205,cy+56,410,48,14,PAL_ACCENT);
             gfx_text_centered(cx,cy+72,wifi_dhcp?T("Continue [Enter]","Devam et [Enter]"):T("Continue without Wi-Fi [Esc]","Wi-Fi olmadan devam et [Esc]"),0xffffff);
             break;
@@ -758,6 +739,7 @@ void installer_input(i32 key)
             else if(key>=32&&key<127&&wifi_pass_len<63){wifi_pass[wifi_pass_len++]=(char)key;wifi_pass[wifi_pass_len]=0;}
             return;
         }
+        if(key==KEY_F6){network_center_disconnect();wifi_attempted=false;wifi_dhcp=false;wifi_notice=network_center_status();return;}
         if(!wifi_dhcp&&key==KEY_F7){
             bool ok=network_center_wired();wifi_notice=network_center_status();
             u8 gw[4];bool reply=ok&&native_net_parse_ipv4(net_gateway(),gw)&&native_net_ping(gw);

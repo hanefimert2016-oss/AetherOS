@@ -409,8 +409,9 @@ static void modal_loop(pred_fn done, render_fn ren, key_fn ki)
         ren(frame);
         draw_cursor();
         gfx_present();
-        /* Preserve authenticated Wi-Fi during remaining setup and lock screens. */
+        /* Use the same connection lifecycle in setup, lock and desktop. */
         native_net_poll();
+        network_center_tick();
         frame++;
 
         while (g_ticks - last < 2) __asm__ volatile ("hlt");
@@ -637,7 +638,8 @@ void long_start(u64 magic, u64 info_ptr)
         /* Sign out / Sleep from the power menu set lockscreen back to
          * locked — re-enter the lockscreen modal until unlocked again.   */
         if (!lockscreen_is_unlocked()) {
-            network_center_forget();
+            /* Network is device-level and stays connected through lock/sleep.
+             * The single PMK is volatile and cleared on explicit disconnect. */
             apps_close_all();
             if (launchpad_is_open()) launchpad_close();
             power_menu_close();

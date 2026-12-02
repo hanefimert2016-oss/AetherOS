@@ -42,7 +42,7 @@ bool native_net_ready(void){
     return wifi ? wifi->state==FWS_UP && wifi->radio.ready(wifi->radio.ctx) : native_net_wired_link();
 }
 const u8 *native_net_mac(void){return wifi ? wifi->radio.mac : rtl8139_ready()?rtl8139_mac():e1000e_mac();}
-static void wifi_clear_route(void){
+void native_net_clear_route(void){
     k_memset(guest_ip,0,4);k_memset(guest_mask,0,4);k_memset(gateway_ip,0,4);
     k_memset(dns_ip,0,4);peer_known=false;dns_waiting=false;dns_received=false;echo_seen=false;
     native_tcp_reset_all();
@@ -54,13 +54,12 @@ bool native_net_bind_wifi(struct falcon_wifi_station *s){
     if(!s||!s->initialized||s->state!=FWS_UP||!s->radio.ready(s->radio.ctx))return false;
     if(wifi==s)return true;
     if(wifi)return false; /* explicitly selected Wi-Fi supersedes wired routing */
-    wifi=s;wifi_was_up=true;wifi_clear_route();net_backend_changed();return true;
+    wifi=s;wifi_was_up=true;native_net_clear_route();net_backend_changed();return true;
 }
 bool native_net_wifi_bound(const struct falcon_wifi_station*s){return s&&wifi==s;}
 void native_net_unbind_wifi(struct falcon_wifi_station *s){
     if(wifi!=s||!s)return;
-    wifi_clear_route();wifi=0;wifi_was_up=false;
-    if(rtl8139_ready()||e1000e_ready()){const u8 ip[]={10,0,2,15},mask[]={255,255,255,0},gw[]={10,0,2,2},dns[]={10,0,2,3};k_memcpy(guest_ip,ip,4);k_memcpy(guest_mask,mask,4);k_memcpy(gateway_ip,gw,4);k_memcpy(dns_ip,dns,4);}
+    native_net_clear_route();wifi=0;wifi_was_up=false;
     net_backend_changed();
 }
 static bool native_send(const u8 *frame,u32 n){
@@ -208,7 +207,7 @@ void native_net_poll(void){
     if(!wifi){if(rtl8139_ready())rtl8139_poll(native_receive);else if(e1000e_ready())e1000e_poll(native_receive);return;}
     falcon_station_poll(wifi,wifi_receive,0);
     bool up=native_net_ready();
-    if(up!=wifi_was_up){wifi_clear_route();wifi_was_up=up;net_backend_changed();}
+    if(up!=wifi_was_up){native_net_clear_route();wifi_was_up=up;net_backend_changed();}
 }
 void native_net_config(u8 ip[4],u8 mask[4],u8 gw[4]){
     k_memcpy(guest_ip,ip,4);k_memcpy(guest_mask,mask,4);k_memcpy(gateway_ip,gw,4);

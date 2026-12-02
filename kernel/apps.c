@@ -5652,10 +5652,10 @@ static void nc_input(i32 key){
     struct falcon_wifi_station*s=falcon_rtl_native_station();
     if(nc_edit){
         if(key==KEY_BACKSPACE&&nc_pass_len){nc_pass[--nc_pass_len]=0;return;}
-        if(key==KEY_ENTER){(void)network_center_connect((u32)nc_selected,(const u8*)nc_pass,(u32)nc_pass_len);nc_wipe();return;}
+        if(key==KEY_ENTER){if(nc_pass_len<8)return;(void)network_center_connect((u32)nc_selected,(const u8*)nc_pass,(u32)nc_pass_len);nc_wipe();return;}
         if(key>=32&&key<127&&nc_pass_len<63){nc_pass[nc_pass_len++]=(char)key;nc_pass[nc_pass_len]=0;}return;
     }
-    if(!s||s->state!=FWS_SCAN_DONE||!s->count)return;
+    if(!s||!network_center_can_select()||s->state!=FWS_SCAN_DONE||!s->count)return;
     if(key==KEY_UP&&nc_selected>0)nc_selected--;
     if(key==KEY_DOWN&&nc_selected+1<(i32)s->count)nc_selected++;
     if(key==KEY_ENTER){nc_wipe();nc_edit=true;}
@@ -5670,6 +5670,7 @@ static void render_network_center(i32 x,i32 y,i32 w,i32 h,u32 frame){
     for(i32 i=0;i<3;i++){i32 bx=x+16+i*(bw+8),by=y+100;aero_card(bx,by,bw,36,9,false);gfx_text_centered(bx+bw/2,by+10,actions[i],aero_text());
         if(wm_click_enabled()&&mx>=bx&&mx<bx+bw&&my>=by&&my<by+36){(void)mouse_consume_click();nc_input(KEY_F5+i);return;}}
     struct falcon_wifi_station*s=falcon_rtl_native_station();
+    if(nc_edit&&!network_center_can_select())nc_wipe();
     if(nc_edit){
         char stars[33];i32 n=nc_pass_len<32?nc_pass_len:32;for(i32 i=0;i<n;i++)stars[i]='*';stars[n]=0;
         gfx_text(x+20,y+160,T("Enter WPA2 password (8-63 characters)","WPA2 parolasi (8-63 karakter)"),aero_text());
@@ -5690,7 +5691,7 @@ static void render_network_center(i32 x,i32 y,i32 w,i32 h,u32 frame){
             if(wm_click_enabled()&&mx>=x+16&&mx<x+w-16&&my>=yy&&my<yy+29){(void)mouse_consume_click();nc_selected=at;nc_input(KEY_ENTER);return;}
         }
     }else if(s&&s->state==FWS_SCAN){char n[16],msg[64]="Scanning channel ";k_itoa(s->channel,n,10);k_strcat(msg,n);gfx_text(x+20,y+158,msg,aero_text());}
-    else if(s&&s->state==FWS_UP)gfx_text(x+20,y+158,T("WPA2 association active","WPA2 baglantisi etkin"),aero_text());
+    else if(network_center_has_lease())gfx_text(x+20,y+158,native_net_is_wifi()?T("WPA2 and DHCP connected","WPA2 ve DHCP bagli"):T("Ethernet and DHCP connected","Ethernet ve DHCP bagli"),aero_text());
     gfx_text(x+20,y+h-24,T("Scan disconnects current Wi-Fi. Passwords are not saved to disk.","Tarama mevcut Wi-Fi'yi keser. Parola diske kaydedilmez."),aero_dim());
 }
 

@@ -125,6 +125,8 @@ jobs:
           /tmp/falcon-largefs-test
           cc -std=gnu11 -Ikernel tests/winpack_test.c kernel/winpack.c kernel/auth.c -o /tmp/falcon-winpack-test
           /tmp/falcon-winpack-test
+          cc -std=gnu11 -Ikernel -Idrivers tests/network_center_test.c kernel/network_center.c -o /tmp/falcon-network-center-test
+          /tmp/falcon-network-center-test
           cc -std=c11 -Wall -Wextra -Werror tests/falcon_boot_abi_test.c -o /tmp/falcon-boot-abi-test
           /tmp/falcon-boot-abi-test
           cc -std=c11 -Wall -Wextra -Werror tests/falcon_paging64_test.c -o /tmp/falcon-paging64-test
