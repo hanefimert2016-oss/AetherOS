@@ -596,7 +596,7 @@ static void parse_css(fmw_page_t*page,const char*begin,const char*end,u32 viewpo
         }
         p=e+1;
     }
-    page->css_rules=rule_count;
+    page->css_rules=rule_count;if(rule_count==FMW_STYLES&&p<end)page->limits_hit++;
 }
 /* Compound simple selectors with CSS specificity; unsupported combinators
  * are rejected, not interpreted as broad selectors. */
@@ -784,9 +784,15 @@ bool fmw_dom_set(fmw_page_t*p,u32 i,const char*property,const char*value){
 }
 static char external_text[FMW_RESOURCE_LIMIT+1u];
 static i32 load_resource(fmw_page_t*page,fmw_resource_fn load,void*ctx,const char*ref,bool script){
-    if(!load||!ref[0]||page->resources_loaded+page->resources_failed>=16)return -1;
-    i32 n=load(ctx,ref,script,external_text,sizeof external_text);
-    if(n<0||n>=sizeof external_text){page->resources_failed++;return -1;}
+    if(!load||!ref[0])return -1;
+    if(page->resources_loaded+page->resources_failed>=FMW_RESOURCES||page->resource_bytes>=FMW_RESOURCE_TOTAL){
+        page->limits_hit++;return -1;
+    }
+    u32 cap=FMW_RESOURCE_TOTAL-page->resource_bytes+1u;
+    if(cap>sizeof external_text)cap=sizeof external_text;
+    i32 n=load(ctx,ref,script,external_text,cap);
+    if(n<0||(u32)n>=cap){page->resources_failed++;return -1;}
+    page->resource_bytes+=(u32)n;
     for(i32 i=0;i<n;i++)if(!external_text[i]){page->resources_failed++;return -1;}
     external_text[n]=0;page->resources_loaded++;return n;
 }
@@ -822,7 +828,7 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
     root_custom_properties();
     strcopy(page->root.tag,sizeof page->root.tag,"body");apply_rules(page,&page->root,-1);
     page->page_bg=page->root.bg==0xffffffffu?page->page_bg:page->root.bg;page->page_fg=page->root.color;
-    const char*scripts[16];char sources[16][224];u32 sizes[16],script_count=0;i32 cur=-1;u32 depth=0;
+    const char*scripts[FMW_SCRIPTS];char sources[FMW_SCRIPTS][224];u32 sizes[FMW_SCRIPTS],script_count=0;i32 cur=-1;u32 depth=0;
     for(u32 i=0;p[i]&&i<FMW_HTML_LIMIT-1u;){
         if(!work_ok())return false;
         if(p[i]!='<'){
@@ -858,11 +864,14 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
                 for(u32 k=0;node_tag[k]&&n+2<sizeof close;k++)close[n++]=node_tag[k];
                 close[n++]='>';close[n]=0;
                 const char*end=find_ci(p+i,close);if(!end)break;
-                if(eq(node_tag,"script")&&script_count<16){
+                if(eq(node_tag,"script")){
+                    if(script_count>=FMW_SCRIPTS){page->limits_hit++;i=(u32)(end-p)+(u32)k_strlen(close);continue;}
                     char src[224],type[40];attr(tag,gt,"src",src,sizeof src);attr(tag,gt,"type",type,sizeof type);
                     u32 count=(u32)(end-(p+i));
-                    if((!type[0]||eq(type,"text/javascript")||eq(type,"application/javascript"))&&count<=8192u){
-                        scripts[script_count]=p+i;sizes[script_count]=count;strcopy(sources[script_count],sizeof sources[0],src);script_count++;
+                    if(!type[0]||eq(type,"text/javascript")||eq(type,"application/javascript")){
+                        if(src[0]||count<=FMW_SCRIPT_LIMIT){
+                            scripts[script_count]=p+i;sizes[script_count]=count;strcopy(sources[script_count],sizeof sources[0],src);script_count++;
+                        }else page->limits_hit++;
                     }
                 }
                 if(eq(node_tag,"title"))slice(page->title,sizeof page->title,p+i,end);
@@ -883,7 +892,7 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
             declarations(&body,style,(u32)k_strlen(style));
             page->root=body;page->page_bg=body.bg;page->page_fg=body.color;continue;
         }
-        if(!is_node(node_tag)||page->count>=FMW_NODES||depth>=16){if(svg_end)i=(u32)(svg_end-p)+6u;continue;}
+        if(!is_node(node_tag)||page->count>=FMW_NODES||depth>=16){if(is_node(node_tag)&&(page->count>=FMW_NODES||depth>=16))page->limits_hit++;if(svg_end)i=(u32)(svg_end-p)+6u;continue;}
         i32 parent=cur;cur=(i32)page->count++;depth++;
         fmw_node_t*n=&page->nodes[cur];node_defaults(n,(i16)parent,parent>=0?page->nodes[parent].color:page->page_fg);
         strcopy(n->tag,sizeof n->tag,node_tag);

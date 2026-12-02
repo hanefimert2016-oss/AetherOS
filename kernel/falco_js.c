@@ -251,8 +251,9 @@ static void execute(vm_t*v,const char*b,const char*e,u32 depth){
     while(!v->failed){ws(&p);if(p.p>=p.end)break;const char*old=p.p;statement(&p);if(p.p<=old){bad(&p);break;}}
 }
 u32 fmw_js_run(fmw_page_t*p,const char*code,u32 len){
-    if(!p||!code||len>8192u)return 0;
-    vm_t v={p,2048u,0,false};execute(&v,code,code+len,0);
+    if(!p||!code)return 0;
+    if(len>FMW_SCRIPT_LIMIT){p->limits_hit++;p->js_errors++;return 0;}
+    vm_t v={p,FMW_JS_FUEL,0,false};execute(&v,code,code+len,0);
     if(v.failed)p->js_errors++;return v.changes;
 }
 bool fmw_js_click(fmw_page_t*p,u32 i){
@@ -261,7 +262,7 @@ bool fmw_js_click(fmw_page_t*p,u32 i){
     u32 before=p->js_errors;
     if(n->onclick[0])p->js_mutations+=fmw_js_run(p,n->onclick,(u32)k_strlen(n->onclick));
     if(n->listener[0]){
-        vm_t v={p,2048u,0,false};i32 fn=find_func(&v,n->listener);
+        vm_t v={p,FMW_JS_FUEL,0,false};i32 fn=find_func(&v,n->listener);
         if(fn>=0){fmw_js_func_t*f=&p->funcs[fn];execute(&v,f->body,f->body+f->length,1);}else v.failed=true;
         if(v.failed)p->js_errors++;p->js_mutations+=v.changes;
     }

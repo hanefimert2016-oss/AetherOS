@@ -4028,10 +4028,10 @@ static bool browser_host_gateway=false;
 static bool browser_host_gateway=true;
 #endif
 static bool browser_dhcp_attempted=false;
-static char browser_result[FH_RAW];
+static char browser_result[FH_BROWSER_RAW];
 static char browser_base[FH_URL],browser_request[FH_URL];
 static char web_history[16][FH_URL];static i32 web_count,web_pos=-1;static bool web_replay;
-static char browser_text[16384];
+static char browser_text[65536];
 static fmw_page_t browser_dom;
 static bool browser_miniweb;
 static char browser_status[120]="Type an HTTPS address, then press Enter to load.";
@@ -4054,15 +4054,16 @@ static bool browser_work_poll(void);
 static bool browser_parse_work_poll(void);
 /* Native same-origin external resources. No redirects, cookies, auth,
  * cross-origin requests or arbitrary JS networking. Complete HTTPS only.
- * The parser caps total loads at eight; resource size is bounded to 8 KiB. */
+ * Bounded browser-only response buffers; package/update limits unchanged. */
 static i32 browser_resource(void*ctx,const char*ref,bool script,char*out,u32 cap){
     if(!browser_work_poll())return -1;
     const char*base=(const char*)ctx;
-    static char url[FH_URL],path[FH_PATH],origin_path[FH_PATH],host[201],origin[201],response[FH_RAW];
+    static char url[FH_URL],path[FH_PATH],origin_path[FH_PATH],host[201],origin[201],response[FH_BROWSER_RAW];
     if(browser_host_gateway||!fh_resolve(base,ref,url,sizeof url)||!fh_split(url,host,path)||!fh_split(base,origin,origin_path)||k_strcmp(host,origin)!=0)return -1;
     browser_phase=script?"Loading JavaScript":"Loading CSS";
     browser_resource_active=true;browser_resource_start=pit_ms();
-    bool ok=native_https_browser_get(host,path,response,sizeof response);
+    u32 receive_cap=cap>FH_BROWSER_BODY?sizeof response:cap+FH_BROWSER_OVERHEAD;
+    bool ok=native_https_browser_get(host,path,response,receive_cap);
     browser_resource_active=false;browser_phase="Parsing HTML and CSS";
     if(!ok)return -1;
     u32 len=native_https_response_size(),at=0;
@@ -4084,7 +4085,7 @@ static void browser_load_images(void){
         browser_resource_active=false;browser_phase="Decoding image";
         if(!ok||!browser_parse_work_poll())continue;
         u32 len=native_https_response_size();fh_info info;
-        if(fh_headers(response,len,&info)!=FH_DONE||info.head>len||!falco_image_signature((const u8*)response+info.head,len-info.head))continue;
+        if(fh_browser_headers(response,len,&info)!=FH_DONE||info.head>len||!falco_image_signature((const u8*)response+info.head,len-info.head))continue;
         n->image_slot=(i16)falco_image_load((const u8*)response+info.head,len-info.head,&n->image_width,&n->image_height);
     }
 }
@@ -4152,7 +4153,7 @@ static void browser_page_from_http(void){
     browser_loaded=true;
     browser_scroll=0;browser_started=pit_ms();
     k_strcpy(browser_status,browser_miniweb?
-        "Authenticated HTML | MiniWeb/12 | Bounded CSS + JS":
+        "Authenticated HTML | MiniWeb/13 | Bounded CSS + JS":
         "Authenticated HTML | SemanticText/2 fallback");
 }
 /* Direct HTTPS .app.pkg download. CA and redirect policy are checked by
@@ -4414,7 +4415,7 @@ static void browser_load_inner(void){
             "HOST-verified HTTPS | local VM link plaintext | read-only");
     else if(browser_loaded){
         browser_tls_verified=true;
-        k_strcpy(browser_status,browser_miniweb?"NATIVE TLS verified | MiniWeb/12 CSS + JS subset":"NATIVE TLS verified | SemanticText/2 fallback (unsupported HTML)");
+        k_strcpy(browser_status,browser_miniweb?"NATIVE TLS verified | MiniWeb/13 CSS + JS subset":"NATIVE TLS verified | SemanticText/2 fallback (unsupported HTML)");
         const char *tag="FALCON_NATIVE_HTTPS_OK\n";
         while(*tag)outb(0xE9,(u8)*tag++);
     }
@@ -4429,9 +4430,9 @@ static bool browser_work_poll(void){
     if(browser_cancelled||browser_timed_out)return false;
     u32 now=pit_ms();
     i32 key;while((key=kbd_poll())!=-1)if(key==KEY_ESC)browser_cancelled=true;
-    if(now-browser_work_start>=30000u)browser_timed_out=true;
+    if(now-browser_work_start>=60000u)browser_timed_out=true;
     if(browser_cancelled||browser_timed_out)return false;
-    if(browser_resource_active&&now-browser_resource_start>=6500u){browser_resource_limited=true;return false;}
+    if(browser_resource_active&&now-browser_resource_start>=15000u){browser_resource_limited=true;return false;}
     if(now-browser_last_paint>=250u){
         browser_last_paint=now;
         i32 w=(i32)FB.width,h=(i32)FB.height;
@@ -4440,10 +4441,10 @@ static bool browser_work_poll(void){
             gfx_round_rect(x,y,bw,bh,12,0x142740u);
             gfx_text_centered(w/2,y+12,browser_phase?browser_phase:"Loading page",0xffffffu);
             char msg[76]="Elapsed: ",num[16];
-            k_itoa((now-browser_work_start)/1000u,num,10);k_strcat(msg,num);k_strcat(msg," s / 30 s  |  Esc: cancel");
+            k_itoa((now-browser_work_start)/1000u,num,10);k_strcat(msg,num);k_strcat(msg," s / 60 s  |  Esc: cancel");
             gfx_text_centered(w/2,y+38,msg,0xbad6f2u);
             gfx_round_rect(x+18,y+70,bw-36,10,5,0x314967u);
-            i32 bar=(i32)((u64)(bw-36)*(now-browser_work_start)/30000u);
+            i32 bar=(i32)((u64)(bw-36)*(now-browser_work_start)/60000u);
             if(bar>0)gfx_round_rect(x+18,y+70,bar,10,5,0x76b8ffu);
             gfx_present();
         }
@@ -4477,9 +4478,12 @@ static void browser_load(void){
     if(browser_cancelled||browser_timed_out){
         browser_loaded=false;browser_miniweb=false;browser_tls_verified=false;
         browser_request[0]=0;browser_layout_width=-1;
-        k_strcpy(browser_status,browser_cancelled?"Navigation cancelled. Enter or F5 to retry.":"Page time limit reached (30 s). Enter or F5 to retry.");
+        k_strcpy(browser_status,browser_cancelled?"Navigation cancelled. Enter or F5 to retry.":"Page time limit reached (60 s). Enter or F5 to retry.");
         const char*tag=browser_cancelled?"\nFALCO:CANCELLED\n":"\nFALCO:TIMEOUT\n";while(*tag)outb(0xe9,(u8)*tag++);
-    }else if(browser_resource_limited&&browser_loaded)k_strcpy(browser_status,"HTTPS page loaded; slow resources omitted. F5 to retry.");
+    }else if(browser_loaded&&browser_miniweb&&browser_dom.limits_hit)
+        k_strcpy(browser_status,"HTTPS page loaded partially: DOM, CSS or script budget reached.");
+    else if(browser_loaded&&browser_miniweb&&(browser_resource_limited||browser_dom.resources_failed||browser_dom.js_errors))
+        k_strcpy(browser_status,"HTTPS page loaded; some resources or scripts unsupported.");
 }
 /* Native text-web view is shared by Falco and the Browser, not simulated.
  * F6 in Falco loads the requested site with the same certificate checks.
@@ -4758,6 +4762,7 @@ static i32 browser_miniweb_layout(i32 x,i32 y,i32 w,i32 h,bool paint){
         u32 at=0;char line[224];
         for(i32 row=0;row<b->text_rows&&fmw_text_line_px(n->text,at,b->text_cols,n->font_px,line,sizeof line,&at);row++){
             i32 ty=origin_y+b->text_y+v.dy+row*step;if(ty>=y+h||ty+step<y)continue;
+            ty+=(step-(i32)n->font_px)/2;
             i32 tw=gfx_web_text_width(line,n->font_px),tx=bx+n->pad[3];
             if(n->align==1)tx+=(b->text_cols-tw)/2;else if(n->align==2)tx+=b->text_cols-tw;
             u32 backdrop=bg;
@@ -4914,7 +4919,7 @@ static void render_browser(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
         gfx_text(sx+20,py+102,
             "Certificates validated by BearSSL, no HTTP fallback.",PAL_TEXT_DIM);
         gfx_text(sx+20,py+128,
-            "MiniWeb/12: Flex, Grid, responsive CSS and bounded DOM.",PAL_TEXT_DIM);
+            "MiniWeb/13: Flex, Grid, responsive CSS and bounded DOM.",PAL_TEXT_DIM);
     }else if(browser_miniweb){
         browser_miniweb_layout(sx+1,py+1,sw-2,height-2,true);
     }else{

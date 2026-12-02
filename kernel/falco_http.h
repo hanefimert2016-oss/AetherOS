@@ -4,12 +4,21 @@
 #define FH_BODY (128u*1024u)
 #define FH_STREAM_MAX 0x80000000u
 #define FH_RAW (160u*1024u)
+/* Larger limits are only for read-only browser navigation/resources.
+ * Package, publish and OS update parsers retain FH_BODY/FH_RAW. */
+#define FH_BROWSER_BODY (2u*1024u*1024u)
+#define FH_BROWSER_OVERHEAD (256u*1024u)
+#define FH_BROWSER_RAW (FH_BROWSER_BODY+FH_BROWSER_OVERHEAD)
 #define FH_URL 2048u
 #define FH_PATH 1840u
 enum {FH_BAD=-1,FH_MORE=0,FH_DONE=1,FH_REDIRECT=2};
 typedef struct{u32 code,head,len;bool chunked,length,identity;char location[FH_URL];} fh_info;
 i32 fh_headers(const char*,u32,fh_info*);
 i32 fh_parse(const char*,u32,fh_info*);
+i32 fh_browser_headers(const char*,u32,fh_info*);
+i32 fh_browser_parse(const char*,u32,fh_info*);
+bool fh_browser_finish(char*,u32*,u32,const fh_info*);
+bool fh_browser_finish_tls_close(char*,u32*,u32,bool);
 i32 fh_parse_expected(const char*,u32,fh_info*,u32);
 bool fh_finish(char*,u32*,u32,const fh_info*);
 /* Browser-only close framing requires an authenticated TLS close_notify.

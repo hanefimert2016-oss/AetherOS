@@ -629,28 +629,21 @@ void gfx_line(i32 x0, i32 y0, i32 x1, i32 y1, u32 c)
  * walk off the end of a string.                                        */
 static u32 utf8_next(const char **pp)
 {
-    const u8 *p = (const u8 *)*pp;
-    u32 cp = 0;
-    if (p[0] < 0x80) {
-        cp = p[0];
-        *pp = (const char *)(p + 1);
-    } else if ((p[0] & 0xE0) == 0xC0 && (p[1] & 0xC0) == 0x80) {
-        cp = ((u32)(p[0] & 0x1F) << 6) | (p[1] & 0x3F);
-        *pp = (const char *)(p + 2);
-    } else if ((p[0] & 0xF0) == 0xE0 &&
-               (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80) {
-        cp = ((u32)(p[0] & 0x0F) << 12) |
-             ((u32)(p[1] & 0x3F) <<  6) |
-             ((u32)(p[2] & 0x3F)      );
-        *pp = (const char *)(p + 3);
-    } else if ((p[0] & 0xF8) == 0xF0) {
-        cp = '?';
-        *pp = (const char *)(p + 4);
-    } else {
-        cp = '?';
-        *pp = (const char *)(p + 1);
+    const u8*p=(const u8*)*pp;u32 c=p[0],cp=0,n=0;
+    if(c<0x80){*pp=(const char*)(p+(c?1:0));return c;}
+    if(c>=0xc2&&c<=0xdf){n=2;cp=c&31u;}
+    else if(c>=0xe0&&c<=0xef){n=3;cp=c&15u;}
+    else if(c>=0xf0&&c<=0xf4){n=4;cp=c&7u;}
+    if(n){
+        for(u32 i=1;i<n;i++){
+            if(!p[i]||(p[i]&0xc0u)!=0x80u)goto invalid;
+            cp=(cp<<6)|(p[i]&63u);
+        }
+        if((n==3&&cp<0x800u)||(n==4&&cp<0x10000u)||cp>0x10ffffu||(cp>=0xd800u&&cp<=0xdfffu))goto invalid;
+        *pp=(const char*)(p+n);return cp;
     }
-    return cp;
+invalid:
+    *pp=(const char*)(p+1);return '?';
 }
 
 /* Codepoint → glyph index.  ASCII printables map directly; the 12
@@ -798,6 +791,8 @@ void gfx_text_hero_centered(i32 cx,i32 y,const char *s,u32 color){
 extern const u8 FC_FONT_18[107][29*30],FC_FONT_36[107][53*55],
                 FC_FONT_70[107][99*105];
 extern const u8 FC_ADV_18[107],FC_ADV_36[107],FC_ADV_70[107];
+extern const u16 FC_WEB_ADV64_18[107],FC_WEB_ADV64_36[107],FC_WEB_ADV64_70[107];
+extern const i16 FC_WEB_TOP_18[107],FC_WEB_TOP_36[107],FC_WEB_TOP_70[107];
 static i32 contour_size(i32 size){return size>=55?70:(size>=27?36:18);}
 i32 gfx_contour_text_width(const char *text,i32 size){
     if(!text)return 0;
@@ -979,23 +974,29 @@ void gfx_dim(u8 amount)
  * Every output pixel is clipped to the caller's actual browser viewport. */
 i32 gfx_web_text_width(const char*text,i32 size){
     if(!text||size<1)return 0;u64 units=0;
-    const u8*adv=size<=24?FC_ADV_18:size<=48?FC_ADV_36:FC_ADV_70;
-    i32 actual=size<=24?18:size<=48?36:70;
+    const u16*adv=size<=24?FC_WEB_ADV64_18:size<=48?FC_WEB_ADV64_36:FC_WEB_ADV64_70;
+    u32 denominator=(size<=24?18u:size<=48?36u:70u)*64u;
     while(*text){u32 cp=utf8_next(&text);i32 i=glyph_index(cp);if(i<0)i='?'-0x20;
         units+=(u64)adv[i]*(u32)size;
-        if(units>(u64)0x7fffffffu*actual)return 0x7fffffff;
+        if(units>(u64)0x7fffffffu*denominator)return 0x7fffffff;
     }
-    return (i32)((units+actual/2)/actual);
+    return (i32)((units+denominator/2)/denominator);
 }
 void gfx_web_text(i32 x,i32 y,const char*text,i32 size,u32 color,bool stroke,i32 l,i32 t,i32 r,i32 b){
     if(!text||size<8||size>144)return;
     i32 actual=size<=24?18:size<=48?36:70,w=actual==70?99:actual==36?53:29,h=actual==70?105:actual==36?55:30;
-    const u8*adv=actual==70?FC_ADV_70:actual==36?FC_ADV_36:FC_ADV_18;
+    const u16*adv=actual==70?FC_WEB_ADV64_70:actual==36?FC_WEB_ADV64_36:FC_WEB_ADV64_18;
+    const i16*tops=actual==70?FC_WEB_TOP_70:actual==36?FC_WEB_TOP_36:FC_WEB_TOP_18;
+    u32 denominator=(u32)actual*64u;
     i32 dw=w*size/actual,dh=h*size/actual,origin=x;u64 units=0;
     while(*text&&x<r){u32 cp=utf8_next(&text);i32 i=glyph_index(cp);if(i<0)i='?'-0x20;
         const u8*alpha=actual==70?FC_FONT_70[i]:actual==36?FC_FONT_36[i]:FC_FONT_18[i];
-        for(i32 yy=0;yy<dh;yy++){i32 py=y+yy;if(py<t||py>=b)continue;i32 sy=yy*actual/size;
-            for(i32 xx=0;xx<dw;xx++){i32 px=x+xx;if(px<l||px>=r)continue;i32 sx=xx*actual/size;u8 cov=alpha[sy*w+sx];
+        /* Baked 'lt' glyphs share a real baseline using their signed
+         * font top bearing. The atlas has 2px horizontal, 3px top padding. */
+        i32 gy=y+(size*84+50)/100+((i32)tops[i]-3)*size/actual;
+        i32 gx=x-(2*size+actual/2)/actual;
+        for(i32 yy=0;yy<dh;yy++){i32 py=gy+yy;if(py<t||py>=b)continue;i32 sy=yy*actual/size;
+            for(i32 xx=0;xx<dw;xx++){i32 px=gx+xx;if(px<l||px>=r)continue;i32 sx=xx*actual/size;u8 cov=alpha[sy*w+sx];
                 /* Area average at small sizes preserves thin antialiased strokes. */
                 if(size<actual&&!stroke){i32 ex=(xx+1)*actual/size,ey=(yy+1)*actual/size;if(ex<=sx)ex=sx+1;if(ey<=sy)ey=sy+1;if(ex>w)ex=w;if(ey>h)ey=h;u32 sum=0,count=0;for(i32 ay=sy;ay<ey;ay++)for(i32 ax=sx;ax<ex;ax++){sum+=alpha[ay*w+ax];count++;}if(count)cov=(u8)(sum/count);}
                 if(!cov)continue;if(stroke&&sx>0&&sx+1<w&&sy>0&&sy+1<h&&alpha[sy*w+sx-1]>205&&alpha[sy*w+sx+1]>205&&alpha[(sy-1)*w+sx]>205&&alpha[(sy+1)*w+sx]>205)continue;
@@ -1003,6 +1004,6 @@ void gfx_web_text(i32 x,i32 y,const char*text,i32 size,u32 color,bool stroke,i32
             }
         }
         units+=(u64)adv[i]*(u32)size;
-        x=origin+(i32)((units+actual/2)/actual);
+        x=origin+(i32)((units+denominator/2)/denominator);
     }
 }

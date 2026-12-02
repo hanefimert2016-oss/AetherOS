@@ -8,12 +8,12 @@ static bool token(char c){return(c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<=
 static i32 line(const char*d,u32 at,u32 n,u32 limit){for(u32 k=at;k+1<n&&k<limit;k++)if(d[k]=='\r'&&d[k+1]=='\n')return (i32)k;return -1;}
 static i32 hex(char c){c=low(c);return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:-1;}
 static bool num(const char*b,const char*e,u32*out){u32 v=0;if(b==e)return false;for(;b<e;b++){if(*b<'0'||*b>'9'||v>FH_STREAM_MAX/10u)return false;v=v*10u+(u32)(*b-'0');if(v>FH_STREAM_MAX)return false;}*out=v;return true;}
-static i32 chunk(const char*d,u32 n,u32 at,u32*bytes,char*out){
+static i32 chunk(const char*d,u32 n,u32 at,u32*bytes,char*out,u32 max_body){
     u32 total=0;
     for(u32 budget=0;budget<32768u;budget++){
         i32 end=line(d,at,n,at+256u);if(end<0)return n-at>=256u?FH_BAD:FH_MORE;
         u32 p=at,v=0,digits=0;
-        while(p<(u32)end&&d[p]!=';'){i32 x=hex(d[p++]);if(x<0||++digits>8||v>FH_BODY/16u)return FH_BAD;v=v*16u+(u32)x;if(v>FH_BODY)return FH_BAD;}
+        while(p<(u32)end&&d[p]!=';'){i32 x=hex(d[p++]);if(x<0||++digits>8||v>max_body/16u)return FH_BAD;v=v*16u+(u32)x;if(v>max_body)return FH_BAD;}
         if(!digits)return FH_BAD;
         for(;p<(u32)end;p++)if((u8)d[p]<32u||(u8)d[p]>126u)return FH_BAD;
         at=(u32)end+2u;
@@ -28,15 +28,15 @@ static i32 chunk(const char*d,u32 n,u32 at,u32*bytes,char*out){
                 at=(u32)end+2u;
             }
         }
-        if(v>FH_BODY-total)return FH_BAD;
+        if(v>max_body-total)return FH_BAD;
         if(v>n-at||n-at-v<2u)return FH_MORE;
         if(d[at+v]!='\r'||d[at+v+1]!='\n')return FH_BAD;
         if(out)for(u32 k=0;k<v;k++)out[total+k]=d[at+k];
         total+=v;at+=v+2u;
     }return FH_BAD;
 }
-static i32 headers_expected(const char*d,u32 n,fh_info*i,u32 expected){
-    if(!d||!i||n>FH_RAW)return FH_BAD;
+static i32 headers_expected(const char*d,u32 n,fh_info*i,u32 expected,u32 max_raw){
+    if(!d||!i||n>max_raw)return FH_BAD;
     k_memset(i,0,sizeof *i);i->identity=true;if(n<13)return FH_MORE;
     if((!eqn(d,"HTTP/1.0 ",9)&&!eqn(d,"HTTP/1.1 ",9))||d[12]!=' ')return FH_BAD;
     for(u32 k=9;k<12;k++)if(d[k]<'0'||d[k]>'9')return FH_BAD;
@@ -67,19 +67,22 @@ static i32 headers_expected(const char*d,u32 n,fh_info*i,u32 expected){
     if(i->code!=expected||!i->identity)return FH_BAD;
     return FH_DONE;
 }
-i32 fh_headers(const char*d,u32 n,fh_info*i){return headers_expected(d,n,i,200);}
-i32 fh_parse_expected(const char*d,u32 n,fh_info*i,u32 expected){
+i32 fh_headers(const char*d,u32 n,fh_info*i){return headers_expected(d,n,i,200,FH_RAW);}
+i32 fh_browser_headers(const char*d,u32 n,fh_info*i){return headers_expected(d,n,i,200,FH_BROWSER_RAW);}
+static i32 parse_limited(const char*d,u32 n,fh_info*i,u32 expected,u32 max_raw,u32 max_body){
     if(expected!=200&&expected!=201)return FH_BAD;
-    i32 code=headers_expected(d,n,i,expected);if(code!=FH_DONE)return code;
-    if(i->chunked)return chunk(d,n,i->head,&i->len,0);
-    if(i->length&&i->len>FH_BODY)return FH_BAD;
-    if(!i->length)return FH_MORE;
+    i32 code=headers_expected(d,n,i,expected,max_raw);if(code!=FH_DONE)return code;
+    if(i->chunked)return chunk(d,n,i->head,&i->len,0,max_body);
+    if(i->length&&i->len>max_body)return FH_BAD;
+    if(!i->length)return n-i->head>max_body?FH_BAD:FH_MORE;
     if(n-i->head>i->len)return FH_BAD;
     return n-i->head==i->len?FH_DONE:FH_MORE;
 }
+i32 fh_parse_expected(const char*d,u32 n,fh_info*i,u32 expected){return parse_limited(d,n,i,expected,FH_RAW,FH_BODY);}
 i32 fh_parse(const char*d,u32 n,fh_info*i){return fh_parse_expected(d,n,i,200);}
-static bool normalize_body(char*d,u32*n,u32 cap,u32 head,u32 total,u32 code){
-    if(!d||!n||*n>=cap||head>*n||total>*n-head||total>FH_BODY)return false;
+i32 fh_browser_parse(const char*d,u32 n,fh_info*i){return parse_limited(d,n,i,200,FH_BROWSER_RAW,FH_BROWSER_BODY);}
+static bool normalize_body(char*d,u32*n,u32 cap,u32 head,u32 total,u32 code,u32 max_body){
+    if(!d||!n||*n>=cap||head>*n||total>*n-head||total>max_body)return false;
     char header[80]="HTTP/1.1 200 OK\r\nContent-Length: ",digits[12];u32 at=(u32)k_strlen(header),m=0,v=total;
     if(code==201)header[11]='1';else if(code!=200)return false;
     do{digits[m++]=(char)('0'+v%10);v/=10;}while(v);while(m)header[at++]=digits[--m];
@@ -89,19 +92,23 @@ static bool normalize_body(char*d,u32*n,u32 cap,u32 head,u32 total,u32 code){
     else for(u32 k=0;k<total;k++)d[at+k]=d[head+k];
     for(u32 k=0;k<at;k++)d[k]=header[k];*n=at+total;d[*n]=0;return true;
 }
-bool fh_finish(char*d,u32*n,u32 cap,const fh_info*i){
-    if(!d||!n||!i||*n>=cap||i->head>*n)return false;
-    if(!i->chunked)return i->length&&i->len==*n-i->head&&i->len<=FH_BODY;
-    u32 total=0;if(chunk(d,*n,i->head,&total,d+i->head)!=FH_DONE||total!=i->len)return false;
-    return normalize_body(d,n,cap,i->head,total,i->code);
+static bool finish_limited(char*d,u32*n,u32 cap,const fh_info*i,u32 max_body,u32 max_raw){
+    if(!d||!n||!i||*n>=cap||*n>max_raw||i->head>*n)return false;
+    if(!i->chunked)return i->length&&i->len==*n-i->head&&i->len<=max_body;
+    u32 total=0;if(chunk(d,*n,i->head,&total,d+i->head,max_body)!=FH_DONE||total!=i->len)return false;
+    return normalize_body(d,n,cap,i->head,total,i->code,max_body);
 }
-bool fh_finish_tls_close(char*d,u32*n,u32 cap,bool authenticated_close){
+bool fh_finish(char*d,u32*n,u32 cap,const fh_info*i){return finish_limited(d,n,cap,i,FH_BODY,FH_RAW);}
+bool fh_browser_finish(char*d,u32*n,u32 cap,const fh_info*i){return finish_limited(d,n,cap,i,FH_BROWSER_BODY,FH_BROWSER_RAW);}
+static bool finish_close_limited(char*d,u32*n,u32 cap,bool authenticated_close,u32 max_body,u32 max_raw){
     if(!authenticated_close||!d||!n||*n>=cap)return false;
     fh_info info;
-    if(fh_headers(d,*n,&info)!=FH_DONE||info.length||info.chunked)return false;
-    if(info.head>*n||*n-info.head>FH_BODY)return false;
-    return normalize_body(d,n,cap,info.head,*n-info.head,200);
+    if(headers_expected(d,*n,&info,200,max_raw)!=FH_DONE||info.length||info.chunked)return false;
+    if(info.head>*n||*n-info.head>max_body)return false;
+    return normalize_body(d,n,cap,info.head,*n-info.head,200,max_body);
 }
+bool fh_finish_tls_close(char*d,u32*n,u32 cap,bool authenticated_close){return finish_close_limited(d,n,cap,authenticated_close,FH_BODY,FH_RAW);}
+bool fh_browser_finish_tls_close(char*d,u32*n,u32 cap,bool authenticated_close){return finish_close_limited(d,n,cap,authenticated_close,FH_BROWSER_BODY,FH_BROWSER_RAW);}
 bool fh_split(const char*u,char*host,char*path){
     if(!u||!host||!path)return false;u32 n=(u32)k_strlen(u);
     if(n<9||n>=FH_URL||!eqn(u,"https://",8))return false;

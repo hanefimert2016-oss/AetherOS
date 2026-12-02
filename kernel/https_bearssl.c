@@ -140,7 +140,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
                           const u8 *override_addr,u16 dest_port,bool allow_preview,bool browser_mode,const review_post_t*review){
     last_tls_error=0;last_complete_bytes=0;redirect_url[0]=0;last_status="HTTPS: invalid request or missing CA roots";
     if(result && cap)result[0]=0;
-    if(!result||cap<128||cap>FH_RAW||!valid_host(host)||!valid_path(path) ||
+    if(!result||cap<128||cap>(browser_mode?FH_BROWSER_RAW:FH_RAW)||!valid_host(host)||!valid_path(path) ||
        falcon_tls_anchor_count==0){
 #ifdef FALCON_QEMU_TLS_PUBLIC_TEST
         outb(0xE9,'v');
@@ -216,7 +216,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
     u32 at=0;
     const char*p=review?"POST ":"GET ";
     const char*middle=browser_mode||review?" HTTP/1.1\r\nHost: ":" HTTP/1.0\r\nHost: ";
-    const char*suffix=review?"\r\nUser-Agent: FalconOS-Codedium/1\r\nAccept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\nContent-Type: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\nAuthorization: Bearer ":browser_mode?"\r\nUser-Agent: FalconOS-Falco/11\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n":"\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
+    const char*suffix=review?"\r\nUser-Agent: FalconOS-Codedium/1\r\nAccept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\nContent-Type: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\nAuthorization: Bearer ":browser_mode?"\r\nUser-Agent: FalconOS-Falco/13\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n":"\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
     char len_header[64]="";
     if(review){char number[16];k_itoa(review->bytes,number,10);k_strcpy(len_header,"\r\nContent-Length: ");k_strcat(len_header,number);k_strcat(len_header,"\r\n\r\n");}
     const char*pieces[]={p,path,middle,host,suffix,review?review->token:"",len_header};
@@ -238,12 +238,12 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
     if(stream_begin&&stream_data){result_ok=read_stream();goto end;}
     last_status="HTTPS: incomplete or unsupported HTTP response";
     static fh_info info;k_memset(&info,0,sizeof info);i32 framing=FH_MORE;u32 started=pit_ms();bool clean_close=false;
-    for(u32 i=0;i<4096u&&received+1<cap;i++){
+    for(u32 i=0;i<(browser_mode?16384u:4096u)&&received+1<cap;i++){
         if(pit_ms()-started>60000u){last_status="HTTPS: response time limit";break;}
         int n=br_sslio_read(&SSLIO,result+received,cap-received-1u);
         if(n<1){clean_close=br_ssl_engine_current_state(&CLIENT.eng)==BR_SSL_CLOSED&&br_ssl_engine_last_error(&CLIENT.eng)==0;break;}
         received+=(u32)n;result[received]=0;
-        framing=fh_parse_expected(result,received,&info,review?201:200);
+        framing=browser_mode?fh_browser_parse(result,received,&info):fh_parse_expected(result,received,&info,review?201:200);
         if(framing==FH_REDIRECT){k_strcpy(redirect_url,info.location);last_status="HTTPS: redirect";break;}
         if(framing==FH_BAD){
             if(review){
@@ -252,17 +252,19 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
                 else if(info.code==422)last_status="Publish: invalid submission (422)";
                 else if(info.code==429)last_status="Publish: API rate limited (429)";
                 else last_status="Publish: API rejected request or invalid response";
-            }else last_status="HTTPS: invalid HTTP framing or body limit";
+            }else if(browser_mode&&info.length&&info.len>FH_BROWSER_BODY)last_status="Falco: HTTP body exceeds 2 MiB browser limit";
+            else if(browser_mode&&!info.identity)last_status="Falco: unsupported compressed HTTP encoding";
+            else last_status="HTTPS: invalid HTTP framing or body limit";
             break;
         }
-        if(framing==FH_DONE){result_ok=fh_finish(result,&received,cap,&info);if(result_ok)last_complete_bytes=received;break;}
+        if(framing==FH_DONE){result_ok=browser_mode?fh_browser_finish(result,&received,cap,&info):fh_finish(result,&received,cap,&info);if(result_ok)last_complete_bytes=received;break;}
     }
     /* HTTP/1.x permits close-delimited bodies. Accept them ONLY for
      * ordinary browser resources and ONLY after the TLS peer authenticated
      * the end of its stream with close_notify. TCP FIN, timeout, truncation,
      * invalid framing and incomplete explicit lengths are still rejected. */
     if(!result_ok&&browser_mode&&framing==FH_MORE&&clean_close&&
-       fh_finish_tls_close(result,&received,cap,true)){
+       fh_browser_finish_tls_close(result,&received,cap,true)){
         result_ok=true;last_complete_bytes=received;
     }
     if(!result_ok&&framing==FH_MORE){

@@ -47,15 +47,21 @@ for size,w,h in SIZES:
         except (AttributeError,ValueError,OSError):pass
     data.append(f"const u8 FC_FONT_{size}[107][{w*h}] = {{")
     advances=[]
+    web_adv64=[]
+    web_tops=[]
     for ch in CHARS:
         im=Image.new("L",(w,h),0)
         ImageDraw.Draw(im).text((2,3),ch,fill=255,font=font,anchor="lt")
         advance=min(w,int(font.getlength(ch)+.5)+1)
         advances.append(advance)
+        web_adv64.append(max(1,round(font.getlength(ch)*64)))
+        web_tops.append(font.getbbox(ch,anchor='ls')[1])
         row=im.tobytes()
         # 1 C array per codepoint; reject interpolated font graphics.
         data.append("{"+",".join(str(c) for c in row)+"},")
     data.append("};")
     data.append(f"const u8 FC_ADV_{size}[107]={{"+",".join(str(k) for k in advances)+"};")
+    data.append(f"const u16 FC_WEB_ADV64_{size}[107]={{"+",".join(str(k) for k in web_adv64)+"};")
+    data.append(f"const i16 FC_WEB_TOP_{size}[107]={{"+",".join(str(k) for k in web_tops)+"};")
 (ROOT/"kernel/contour_font_data.c").write_text("\n".join(data)+"\n")
 print("Native antialiased proportional font glyphs built:",[(s,w,h) for s,w,h in SIZES])

@@ -179,5 +179,18 @@ int main(void){
     assert(falco_miniweb_parse(&page,"<p id='recovered'>Recovered</p>"));
     assert(!strcmp(node(&page,"recovered")->text,"Recovered"));
     puts("PASS: cancellable MiniWeb parse and recovery");
+    static char big[512u*1024u];u32 used=0;
+    strcpy(big,"<html><head><style>");used=(u32)strlen(big);
+    for(u32 j=0;j<1200;j++)used+=(u32)sprintf(big+used,".c%u{color:#123456;padding:0}",j);
+    strcpy(big+used,"</style></head><body>");used+=(u32)strlen(big+used);
+    memset(big+used,' ',180000);used+=180000;
+    for(u32 j=0;j<800;j++)used+=(u32)sprintf(big+used,"<p id='n%u' class='c%u'>Text %u</p>",j,j,j);
+    strcpy(big+used,"<p id='large-tail'>After old HTML limit</p><script>");used+=(u32)strlen(big+used);
+    memset(big+used,' ',12000);used+=12000;
+    strcpy(big+used,"document.getElementById('large-tail').textContent='Long script passed';</script></body></html>");
+    assert(falco_miniweb_parse(&page,big)&&page.count==801&&page.css_rules==1200);
+    assert(node(&page,"n799")->color==0x123456);
+    assert(!strcmp(node(&page,"large-tail")->text,"Long script passed"));
+    puts("PASS: HTML beyond 128 KiB, >1024 CSS rules, >768 nodes, inline JS beyond 8 KiB");
     return 0;
 }

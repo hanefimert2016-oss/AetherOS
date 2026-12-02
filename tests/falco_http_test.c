@@ -39,5 +39,26 @@ int main(void){
     assert(fh_parse_expected(data,n,&i,201)==FH_DONE&&fh_finish(data,&n,sizeof data,&i)&&fh_parse_expected(data,n,&i,201)==FH_DONE);
     strcpy(data,"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");n=(u32)strlen(data);
     assert(fh_parse_expected(data,n,&i,201)==FH_BAD);
+    /* Browser-only large fixed, chunked, close-delimited and oversized bodies. */
+    static char large[FH_BROWSER_RAW];u32 body=1024u*1024u;
+    n=(u32)sprintf(large,"HTTP/1.1 200 OK\r\nContent-Length: %u\r\n\r\n",body);
+    memset(large+n,'x',body);n+=body;large[n]=0;
+    assert(fh_browser_parse(large,n-1,&i)==FH_MORE);
+    assert(fh_browser_parse(large,n,&i)==FH_DONE&&i.len==body);
+    assert(fh_browser_finish(large,&n,sizeof large,&i));
+    assert(fh_parse(large,n,&i)==FH_BAD);
+    n=(u32)sprintf(large,"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n",body);
+    memset(large+n,'z',body);n+=body;strcpy(large+n,"\r\n0\r\n\r\n");n+=7;
+    assert(fh_browser_parse(large,n,&i)==FH_DONE&&i.len==body);
+    assert(fh_browser_finish(large,&n,sizeof large,&i));
+    assert(fh_browser_parse(large,n,&i)==FH_DONE&&i.len==body&&large[i.head+body-1]=='z');
+    n=(u32)sprintf(large,"HTTP/1.1 200 OK\r\n\r\n");
+    memset(large+n,'a',body);n+=body;large[n]=0;
+    assert(!fh_browser_finish_tls_close(large,&n,sizeof large,false));
+    assert(fh_browser_finish_tls_close(large,&n,sizeof large,true));
+    assert(fh_browser_parse(large,n,&i)==FH_DONE&&i.len==body);
+    n=(u32)sprintf(large,"HTTP/1.1 200 OK\r\nContent-Length: %u\r\n\r\n",FH_BROWSER_BODY+1u);
+    assert(fh_browser_parse(large,n,&i)==FH_BAD);
+    puts("PASS: 1 MiB browser fixed/chunked/authenticated close; package limit retained");
     puts("PASS: HTTP exact framing, chunk decoding, binary bytes, secure redirects, authenticated browser EOF and truncation rejection");return 0;
 }

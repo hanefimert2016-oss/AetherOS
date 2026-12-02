@@ -1,0 +1,5 @@
+# Build 63: bounded large page transport and typography
+- Native browser body limit: 2 MiB; wire buffer: 2 MiB + 256 KiB. Old package, update and submission limits remain 128 KiB / 160 KiB. TLS certificate and complete-response checks remain mandatory.
+- HTML and linked resources up to 2 MiB, 8 MiB cumulative linked resource budget, 32 resource attempts, 1536 DOM nodes, 2048 rules. The interpreter accepts up to 128 KiB of its existing restricted language with 8192 execution steps. This does NOT implement modern JavaScript Web APIs, TLS compression codecs, full browser DOM, video, or YouTube compatibility.
+- The baked font metrics provide baseline-relative bearings and fractional advances. No new privileged web-code execution. Existing Build 62 Wi-Fi protections remain.
+- Tests exercise >128 KiB HTML, >1024 CSS rules, >768 nodes, >8 KiB supported inline script, 1 MiB fixed/chunked/authenticated-close HTTP entities, and unchanged package caps. QEMU and real live-site smoke must pass before an ISO is considered verified.
