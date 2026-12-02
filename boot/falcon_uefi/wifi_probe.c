@@ -121,7 +121,8 @@ static int table_range(const uint8_t*map,uint64_t bytes,uint64_t stride,uint64_t
  }
  return 0;
 }
-static int no_remapper(ST*st,const uint8_t*map,uint64_t bytes,uint64_t stride){
+static int dma_topology(ST*st,const uint8_t*map,uint64_t bytes,uint64_t stride,struct falcon_wifi_boot_record*r){
+ r->dmar_count=0;r->flags&=~(FWIFI_DMAR_MAPPED|FWIFI_DMAR_INACTIVE);
  if(!st||!st->config||st->nconfig>1024)return 0;
  const struct config_entry*e=st->config;const uint8_t*r=0;
  for(uint64_t i=0;i<st->nconfig;i++)if(equal_bytes(&e[i].guid,&acpi2,16))r=e[i].table;
@@ -134,7 +135,10 @@ static int no_remapper(ST*st,const uint8_t*map,uint64_t bytes,uint64_t stride){
   uint64_t a=get64(x+off);if(!table_range(map,bytes,stride,a,36))return 0;
   const uint8_t*t=(const uint8_t*)(uintptr_t)a;unsigned len=get32(t+4);
   if(len<36||len>0x200000||!table_range(map,bytes,stride,a,len)||!sum_ok(t,len))return 0;
-  if(equal_bytes(t,"DMAR",4)||equal_bytes(t,"IVRS",4)||equal_bytes(t,"IORT",4))return -1;
+  if(equal_bytes(t,"IVRS",4)||equal_bytes(t,"IORT",4))return -1;
+  if(equal_bytes(t,"DMAR",4)){
+   if(r->dmar_count||!falcon_dmar_parse(t,len,r->dmar_units,&r->dmar_count))return -1;
+  }
  }
  return 1;
 }
@@ -155,7 +159,7 @@ void falcon_uefi_wifi_direct(ST*st,const uint8_t*map,uint64_t bytes,uint64_t str
  if(!tables||tables>=0x100000000ULL-24576||stride<sizeof(MEMDESC)||bytes%stride)FAIL_GATE(FWG_TABLES);
  uint64_t start=r->resource_min&~0x1fffffULL,end=start+0x200000ULL;
  if(r->resource_min+r->resource_len>end)FAIL_GATE(FWG_BAR);
- int remap=no_remapper(st,map,bytes,stride);
+ int remap=dma_topology(st,map,bytes,stride,r);
  if(remap<0)FAIL_GATE(FWG_REMAPPER);
  if(!remap)FAIL_GATE(FWG_ACPI);
  /* No RAM, ACPI or runtime data may share the 2 MiB MMIO mapping. */
@@ -172,7 +176,25 @@ void falcon_uefi_wifi_direct(ST*st,const uint8_t*map,uint64_t bytes,uint64_t str
  uint64_t*pd=(uint64_t*)(uintptr_t)(tables+8192u+(start>>30)*4096u);
  unsigned slot=(unsigned)((start>>21)&511u);
  if(pd[slot]!=(start|0x83u)&&pd[slot]!=(start|0x9bu))FAIL_GATE(FWG_PAGE);
+ /* DMAR discovery is not equivalent to active translation. Map every
+  * validated DRHD register region UC; kernel reads GSTS after EBS before
+  * allowing ANY bus mastering. Never program VT-d or disable protection.
+  * A normal RAM/ACPI overlap or unmappable unit stays fail-closed. */
+ for(uint32_t j=0;j<r->dmar_count;j++){
+  uint64_t base=r->dmar_units[j],lo=base&~0x1fffffULL,hi=lo+0x200000ULL;
+  if(base>=r->resource_min&&base<r->resource_min+r->resource_len)FAIL_GATE(FWG_DMAR_MAP);
+  for(uint64_t pos=0;pos<bytes;pos+=stride){
+   const MEMDESC*d=(const MEMDESC*)(map+pos);
+   uint64_t e=d->physical+d->pages*4096u;
+   if(d->pages&&d->physical<hi&&lo<e&&d->type!=0&&d->type!=11)FAIL_GATE(FWG_DMAR_MAP);
+  }
+  uint64_t *unitpd=(uint64_t*)(uintptr_t)(tables+8192u+(lo>>30)*4096u);
+  unsigned unitslot=(unsigned)((lo>>21)&511u);
+  if(unitpd[unitslot]!=(lo|0x83u)&&unitpd[unitslot]!=(lo|0x9bu))FAIL_GATE(FWG_DMAR_MAP);
+  unitpd[unitslot]=lo|0x9bu;
+ }
  pd[slot]=start|0x9bu; /* Present/RW, 2 MiB, PCD/PWT -> UC */
+ if(r->dmar_count)r->flags|=FWIFI_DMAR_MAPPED;
  r->flags|=FWIFI_DIRECT;r->reserved=FWG_OK;
  #undef FAIL_GATE
 }

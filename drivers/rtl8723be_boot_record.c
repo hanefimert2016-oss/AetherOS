@@ -3,16 +3,33 @@
 static struct falcon_wifi_boot_record record;
 static bool valid;
 const struct falcon_wifi_boot_record *falcon_wifi_boot_evidence(void){return valid?&record:0;}
+static int read_vtd_status(void*ctx,fd_u64 addr,fd_u32*out){
+ (void)ctx;
+ if(!out||addr>=0x100000000ULL||(addr&3u))return 0;
+ *out=*(const volatile u32*)(uintptr_t)addr;return 1;
+}
+int falcon_wifi_dma_recheck(void){
+ if(!valid||!(record.flags&FWIFI_DIRECT))return 0;
+ if(!record.dmar_count)return !(record.flags&FWIFI_DMAR_MAPPED);
+ record.flags&=~FWIFI_DMAR_INACTIVE;
+ int status=(record.flags&FWIFI_DMAR_MAPPED)?
+    falcon_dmar_status(record.dmar_units,record.dmar_count,read_vtd_status,0):FDM_UNKNOWN;
+ if(status==FDM_INACTIVE){record.flags|=FWIFI_DMAR_INACTIVE;return 1;}
+ record.flags&=~FWIFI_DIRECT;
+ record.reserved=status==FDM_ACTIVE?FWG_DMAR_ACTIVE:FWG_DMAR_UNKNOWN;
+ return 0;
+}
 void falcon_wifi_boot_record_take(const void*p,u32 n){
  if(!p||n!=sizeof record)return;
  struct falcon_wifi_boot_record copy;k_memcpy(&copy,p,sizeof copy);
  if(copy.version!=FALCON_WIFI_BOOT_VERSION)return;
  record=copy;valid=true;
+ if(record.flags&FWIFI_DIRECT)(void)falcon_wifi_dma_recheck();
 }
 const char *falcon_wifi_admission_status(void){
  if(!valid)return "No boot evidence";
  if(!(record.flags&FWIFI_PROBED))return "Restart and press W for Wi-Fi probe";
- if(record.flags&FWIFI_DIRECT)return "Native PCI/DMA admitted";
+ if(record.flags&FWIFI_DIRECT)return (record.flags&FWIFI_DMAR_INACTIVE)?"VT-d inactive; native DMA admitted":"Native PCI/DMA admitted";
  switch(record.reserved){
   case FWG_NO_CARD:return "UEFI: RTL8723BE not found";
   case FWG_MULTIPLE:return "Multiple matching Wi-Fi cards";
@@ -24,7 +41,10 @@ const char *falcon_wifi_admission_status(void){
   case FWG_DMA_ADDRESS:return "DMA32 / identity mapping unavailable";
   case FWG_TABLES:return "Boot memory map or page tables invalid";
   case FWG_ACPI:return "ACPI DMA topology not validated";
-  case FWG_REMAPPER:return "IOMMU detected; native DMA driver required";
+  case FWG_REMAPPER:return "Unsupported IOMMU topology";
+  case FWG_DMAR_MAP:return "VT-d register mapping not safe";
+  case FWG_DMAR_ACTIVE:return "VT-d translation ACTIVE; IOMMU driver needed";
+  case FWG_DMAR_UNKNOWN:return "VT-d state could not be verified";
   case FWG_MMIO_ALIAS:return "MMIO overlaps reserved or normal RAM";
   case FWG_PAT:return "Uncached MMIO attribute unavailable";
   case FWG_PAGE:return "MMIO page table mismatch";
@@ -50,6 +70,7 @@ void falcon_wifi_boot_report(char*out,u32 cap){
  field(out,cap,"PCI BDF: ",record.bdf);field(out,cap,"Subsystem: ",record.subsystem);
  field(out,cap,"PCI command: ",record.command);field(out,cap,"Revision: ",record.revision);
  field(out,cap,"PM state: ",record.pm_state);field(out,cap,"Probe flags: ",record.flags);
+ field(out,cap,"DMAR unit count: ",record.dmar_count);
  if(record.flags&FWIFI_MULTIPLE){add(out,cap,"Multiple cards: refusing ownership.\n");return;}
  if(record.flags&FWIFI_BAR){field(out,cap,"BAR resource min: ",record.resource_min);field(out,cap,"BAR resource length: ",record.resource_len);field(out,cap,"BAR translation: ",record.translation);}
  if(record.flags&FWIFI_MMIO_READ){field(out,cap,"SYS_CFG: ",record.sys_cfg);field(out,cap,"MCUFWDL: ",record.firmware_status);add(out,cap,record.mac_valid?"MAC valid in chip registers.\n":"MAC not initialized.\n");}

@@ -10,6 +10,9 @@
 /* Files, Falco, Browser, Codedium, Discover, Notes and Settings. */
 static const i32 SHELF_APPS[SHELF_SLOTS]={1,13,14,18,2,7,3};
 static i32 shelf_cursor;
+static bool window_overview;
+static i32 window_selected;
+static void overview_set(bool open){window_overview=open;window_selected=apps_window_count()-1;if(window_selected<0)window_selected=0;apps_window_modal(open);}
 static bool within(i32 px,i32 py,i32 x,i32 y,i32 w,i32 h){
     return px>=x&&px<x+w&&py>=y&&py<y+h;
 }
@@ -19,6 +22,18 @@ static u32 muted(void){return is_dark()?0xB1BCD0u:0x637794u;}
 static u32 surface(void){return is_dark()?0x29344Cu:0xFBFDFFu;}
 static void use_app(i32 id){if(id>=0&&id<apps_count())apps_open(id);}
 void mode_personal_input(i32 key){
+    if(key==KEY_F3){overview_set(!window_overview);return;}
+    if(key==KEY_TAB&&(kbd_mod_state()&(1u<<2))){
+        overview_set(false);apps_window_cycle();return;
+    }
+    if(window_overview){
+        i32 n=apps_window_count();
+        if(key==KEY_ESC){overview_set(false);return;}
+        if((key==KEY_LEFT||key==KEY_UP)&&window_selected>0)window_selected--;
+        if((key==KEY_RIGHT||key==KEY_DOWN)&&window_selected+1<n)window_selected++;
+        if(key==KEY_ENTER&&n>0){apps_window_focus(window_selected);overview_set(false);}
+        return;
+    }
     if(apps_active()>=0){apps_input_active(key);return;}
     if(key==KEY_LEFT&&shelf_cursor>0)shelf_cursor--;
     if(key==KEY_RIGHT&&shelf_cursor<SHELF_SLOTS-1)shelf_cursor++;
@@ -104,7 +119,7 @@ static void real_status_widgets(void){
     gfx_text(x+22,y+352,T("Real firmware memory map","Gercek bellek haritasi"),aero_dim());
 }
 static void quick_cards(void){
-    if(!SET.widgets_shown||apps_active()>=0||launchpad_is_open())return;
+    if(window_overview||!SET.widgets_shown||apps_active()>=0||launchpad_is_open())return;
     const i32 W=(i32)FB.width,H=(i32)FB.height;
     real_status_widgets();
     i32 content=W-88;
@@ -168,7 +183,7 @@ static void shelf(void){
     const i32 x=(W-w)/2,y=H-97;
     aero_panel(x,y,w,76,23);
     i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
-    bool click=!launchpad_is_open()&&mouse_peek_click();
+    bool click=!window_overview&&!launchpad_is_open()&&mouse_peek_click();
     const bool hot=within(mx,my,x+11,y+11,54,54);
     gfx_round_rect(x+13,y+13,48,48,15,hot?PAL_ACCENT_DIM:aero_accent());
     gfx_round_outline(x+13,y+13,48,48,15,aero_accent());
@@ -212,6 +227,33 @@ static void shelf(void){
         (void)mouse_consume_click();use_app(10);
     }
 }
+/* Native, live window overview: each card refers to an existing window,
+ * including minimized apps outside the pinned shelf. No fake thumbnails. */
+static void draw_window_overview(void){
+    i32 W=(i32)FB.width,H=(i32)FB.height,n=apps_window_count();
+    i32 w=W-96;if(w>1024)w=1024;
+    i32 cols=4,rows=(n+cols-1)/cols;if(rows<1)rows=1;
+    i32 h=126+rows*112,x=(W-w)/2,y=(H-h)/2;
+    gfx_rect_a(0,30,W,H-30,0x000000u,104);
+    aero_panel(x,y,w,h,24);
+    gfx_text_lg(x+26,y+18,T("Open windows","Acik pencereler"),aero_text());
+    gfx_text(x+27,y+58,T("F3 / Esc to close   |   Alt+Tab to switch","F3 / Esc kapat   |   Alt+Tab gecis"),aero_dim());
+    if(n==0)gfx_text_centered(W/2,y+110,T("No windows open","Acik pencere yok"),aero_text());
+    i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
+    bool click=mouse_peek_click();
+    i32 tile=(w-60)/cols;
+    for(i32 j=0;j<n;j++){
+        i32 ax=x+24+(j%cols)*tile,ay=y+92+(j/cols)*112;
+        bool hover=within(mx,my,ax,ay,tile-12,100);
+        aero_card(ax,ay,tile-12,100,15,hover||j==window_selected);
+        i32 id=apps_window_id(j);
+        apps_draw_icon(id,ax+32,ay+32);
+        gfx_text(ax+12,ay+58,apps_display_name(id),aero_text());
+        gfx_text(ax+12,ay+80,apps_window_hidden(j)?T("Minimized","Simge durumunda"):T("Open","Acik"),aero_dim());
+        if(click&&hover){(void)mouse_consume_click();apps_window_focus(j);overview_set(false);return;}
+    }
+    if(click){(void)mouse_consume_click();if(!within(mx,my,x,y,w,h))overview_set(false);}
+}
 void mode_personal_render(u32 frame){
     (void)frame;
     /* A PS/2 click can arrive during expensive 2K framebuffer painting.
@@ -221,7 +263,7 @@ void mode_personal_render(u32 frame){
     backdrop();
     quick_cards();
     /* Persistent shortcuts are user-controlled and never auto-filled. */
-    if(apps_active()<0)desktop_pins_render(frame);
+    if(!window_overview&&apps_active()<0)desktop_pins_render(frame);
     {
         static bool previous_held;
         i32 mx,my;bool held;mouse_get(&mx,&my,&held);
@@ -229,13 +271,12 @@ void mode_personal_render(u32 frame){
          * the frame. Held-button detection also supports drag gestures. */
         bool edge=mouse_peek_click() || (held && !previous_held);
         previous_held=held;
-        if(apps_active()>=0 && !launchpad_is_open() &&
-           my<(i32)FB.height-102) {
+        if(!window_overview&&apps_active()>=0&&!launchpad_is_open()) {
             bool wm_used=apps_wm_handle_mouse(mx,my,held,edge);
             if(edge&&wm_used)(void)mouse_consume_click();
         }
     }
-    if(apps_active()<0 && mouse_peek_click() && !launchpad_is_open()){
+    if(!window_overview&&apps_active()<0&&mouse_peek_click()&&!launchpad_is_open()){
         i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
         if(my>70&&my<(i32)FB.height-110&&!within(mx,my,
               ((i32)FB.width-1060)/2,(i32)FB.height/2-178,
@@ -246,6 +287,7 @@ void mode_personal_render(u32 frame){
     }
     apps_render_active(frame);
     shelf();
+    if(window_overview)draw_window_overview();
     if(click_pending_at_frame_start && apps_active()>=0 && mouse_peek_click())
         (void)mouse_consume_click();
 }

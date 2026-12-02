@@ -424,6 +424,12 @@ void         apps_open(i32 i);
 void         apps_close(void);
 i32          apps_active(void);
 i32          apps_window_count(void);  /* visible and minimized windows */
+i32          apps_window_id(i32 index);
+bool         apps_window_hidden(i32 index);
+void         apps_window_focus(i32 index);
+void         apps_window_cycle(void);
+void         apps_window_modal(bool open);
+void         apps_window_snap(i32 side);
 void         apps_close_all(void);
 i32          apps_minimized(void);
 bool         apps_is_open(i32 app); /* any visible native window */

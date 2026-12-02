@@ -266,7 +266,7 @@ void falcon_rtl_native_stop(void){
 static int stop_error(const char*s){C.status=s;falcon_rtl_native_stop();C.failed=true;return 0;}
 int falcon_rtl_native_start(void){
  if(C.live&&!C.failed)return 1;
- if(!falcon_rtl_native_admitted()){C.status="Platform DMA/MMIO admission unavailable";return 0;}
+ if(!falcon_rtl_native_admitted()||!falcon_wifi_dma_recheck()){C.status=falcon_wifi_admission_status();return 0;}
  if(!timer_calibrate()){C.status="Invariant TSC timing unavailable";return 0;}
  const struct falcon_wifi_boot_record*r=falcon_wifi_boot_evidence();u32 b=r->bdf;
  if(!falcon_rtl8723be_probe(config,b>>16,(b>>8)&31u,b&7u,&C.pci)||C.pci.malformed_caps||C.pci.subsystem!=r->subsystem)return stop_error("PCI identity changed");
@@ -295,6 +295,7 @@ int falcon_rtl_native_start(void){
  struct falcon_rtl_dma_ops ops={&C,dma_alloc,dma_release};
  if(!falcon_rtl_dma_allocate(&C.pool,&ops)||!falcon_rtl_dma_program(&C.pool,&C.io)||
     !falcon_rtl_packets_attach(&C.packets,&C.pool,&C,live,kick))return stop_error("DMA ring initialization failed");
+ if(!falcon_wifi_dma_recheck())return stop_error(falcon_wifi_admission_status());
  if(!pci_write16(&C,b,4,(u16)(cmd|4))||!pci_read16(&C,b,4,&cmd)||!(cmd&4))return stop_error("Bus mastering not enabled");
  if(!w8(&C,0x301,0)||!b8(&C,0x286,4,0)||!w16(&C,0x100,0x02ff))return stop_error("DMA engine start failed");
  C.io.dma_stopped=0;C.live=true;

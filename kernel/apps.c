@@ -52,13 +52,19 @@ typedef struct { i32 app, dx, dy, dw, dh; bool maximized, minimized; } wm_slot_t
 static wm_slot_t wm_slots[WM_MAX_WINDOWS];
 static i32 wm_slot_count;
 static i32 wm_dx, wm_dy, wm_dw, wm_dh;
-static bool wm_max, wm_dragging, wm_resizing, wm_passive_paint;
+static bool wm_max, wm_dragging, wm_resizing, wm_passive_paint, wm_modal;
 static i32 wm_drag_grab_x, wm_drag_grab_y;
 static i32 wm_resize_grab_x, wm_resize_grab_y;
 static i32 wm_resize_start_w, wm_resize_start_h;
+static i32 wm_resize_left,wm_resize_top;
+static bool wm_window_rect(i32*,i32*,i32*,i32*);
 
 static bool wm_click_enabled(void) {
-    return !wm_passive_paint && mouse_peek_click();
+    if(wm_modal||wm_passive_paint||!mouse_peek_click())return false;
+    i32 x,y,w,h,mx,my;bool held;
+    if(!wm_window_rect(&x,&y,&w,&h))return false;
+    mouse_get(&mx,&my,&held);
+    return mx>=x&&mx<x+w&&my>=y+44&&my<y+h;
 }
 static void wm_store_top(void) {
     if (wm_slot_count <= 0 || active_app < 0) return;
@@ -102,6 +108,18 @@ static void wm_minimize_top(void) {
     wm_dragging=wm_resizing=false;
 }
 i32 apps_window_count(void) {return wm_slot_count;}
+i32 apps_window_id(i32 j){return j>=0&&j<wm_slot_count?wm_slots[j].app:-1;}
+bool apps_window_hidden(i32 j){return j>=0&&j<wm_slot_count&&wm_slots[j].minimized;}
+void apps_window_focus(i32 j){if(j>=0&&j<wm_slot_count)wm_raise(j);}
+void apps_window_cycle(void){
+    if(wm_slot_count<=0)return;
+    if(active_app<0){wm_raise(wm_slot_count-1);return;}
+    if(wm_slot_count>1)wm_raise(0);
+}
+void apps_window_modal(bool open){
+    wm_modal=open;
+    if(open)wm_dragging=wm_resizing=false;
+}
 bool apps_is_open(i32 app) {
     for(i32 j=0;j<wm_slot_count;j++)if(wm_slots[j].app==app)return true;
     return false;
@@ -5625,7 +5643,7 @@ void apps_input_active(i32 key)
     /* OS-level Alt+Tab rotates the existing real window stack; it does not
      * open a replacement application or destroy any document state. */
     if (key==KEY_TAB && (kbd_mod_state() & (1u<<2)) && wm_slot_count>1) {
-        wm_raise(0);
+        apps_window_cycle();
         return;
     }
     /* Accessible window actions when PS/2 pointer grab is unavailable. */
@@ -5637,6 +5655,13 @@ void apps_input_active(i32 key)
     }
     if ((kbd_mod_state() & (1u<<2)) && key==KEY_F10) {
         wm_max=!wm_max;return;
+    }
+    if ((kbd_mod_state() & (1u<<2)) && (key==KEY_LEFT||key==KEY_RIGHT||key==KEY_UP||key==KEY_DOWN)) {
+        extern void apps_window_snap(i32 side);
+        if(key==KEY_DOWN)wm_minimize_top();
+        else if(key==KEY_UP)wm_max=true;
+        else apps_window_snap(key==KEY_LEFT?-1:1);
+        return;
     }
     if (key == KEY_ESC) { apps_close(); return; }
     if (APPS[active_app].input) APPS[active_app].input(key);
@@ -5659,15 +5684,39 @@ static bool wm_window_rect(i32 *out_x, i32 *out_y, i32 *out_w, i32 *out_h)
     if (ww < 480) ww = 480;
     if (wh < 300) wh = 300;
     if (ww > W - 32) ww = W - 32;
-    if (wh > H - 80) wh = H - 80;
+    if (wh > H - 142) wh = H - 142;
     i32 wx = (W - ww) / 2 + wm_dx;
     i32 wy = (H - wh) / 2 - 10 + wm_dy;
     if (wx < 4)  wx = 4;
     if (wy < 32) wy = 32;
     if (wx + ww > W - 4) wx = W - 4 - ww;
-    if (wy + wh > H - 4) wy = H - 4 - wh;
+    if (wy + wh > H - 106) wy = H - 106 - wh;
     *out_x = wx; *out_y = wy; *out_w = ww; *out_h = wh;
     return true;
+}
+
+/* Convert a visible rectangle back to the native per-window offsets,
+ * preserving the actual top-left when resizing and dragging at edges. */
+static void wm_set_rect(i32 x,i32 y,i32 w,i32 h){
+    i32 W=(i32)FB.width,H=(i32)FB.height;
+    i32 basew=W-280;if(basew>1180)basew=1180;if(basew<600)basew=600;
+    i32 baseh=H-220;if(baseh>760)baseh=760;if(baseh<380)baseh=380;
+    if(w<480)w=480;
+    if(h<300)h=300;
+    if(w>W-32)w=W-32;
+    if(h>H-142)h=H-142;
+    if(x<4)x=4;
+    if(y<32)y=32;
+    if(x+w>W-4)x=W-4-w;
+    if(y+h>H-106)y=H-106-h;
+    wm_max=false;wm_dw=w-basew;wm_dh=h-baseh;
+    wm_dx=x-(W-w)/2;wm_dy=y-(H-h)/2+10;
+}
+void apps_window_snap(i32 side){
+    if(active_app<0)return;
+    i32 W=(i32)FB.width,H=(i32)FB.height,w=(W-36)/2;
+    wm_set_rect(side<0?12:W-12-w,44,w,H-162);
+    wm_dragging=wm_resizing=false;
 }
 
 /* Mouse-driven window manager. Called once per frame from main.c right
@@ -5708,15 +5757,15 @@ bool apps_wm_handle_mouse(i32 mx, i32 my, bool left_held, bool click_edge)
     /* Continue an in-flight gesture first.                              */
     if (wm_dragging) {
         if (!left_held) { wm_dragging = false; return true; }
-        wm_dx += mx - wm_drag_grab_x;
-        wm_dy += my - wm_drag_grab_y;
+        wm_set_rect(wx+mx-wm_drag_grab_x,wy+my-wm_drag_grab_y,ww,wh);
         wm_drag_grab_x = mx; wm_drag_grab_y = my;
         return true;
     }
     if (wm_resizing) {
         if (!left_held) { wm_resizing = false; return true; }
-        wm_dw = wm_resize_start_w + (mx - wm_resize_grab_x);
-        wm_dh = wm_resize_start_h + (my - wm_resize_grab_y);
+        wm_set_rect(wm_resize_left,wm_resize_top,
+                    wm_resize_start_w+mx-wm_resize_grab_x,
+                    wm_resize_start_h+my-wm_resize_grab_y);
         return true;
     }
 
@@ -5760,7 +5809,8 @@ bool apps_wm_handle_mouse(i32 mx, i32 my, bool left_held, bool click_edge)
         my >= wy + wh - 25 && my < wy + wh) {
         wm_resizing=true;
         wm_resize_grab_x=mx;wm_resize_grab_y=my;
-        wm_resize_start_w=wm_dw;wm_resize_start_h=wm_dh;
+        wm_resize_start_w=ww;wm_resize_start_h=wh;
+        wm_resize_left=wx;wm_resize_top=wy;
         return true;
     }
 
@@ -5772,6 +5822,9 @@ bool apps_wm_handle_mouse(i32 mx, i32 my, bool left_held, bool click_edge)
                   mx>=wx+48 && mx<wx+ww-134;
     bool alt_drag=alt_held && mx>=wx && mx<wx+ww &&
                               my>=wy && my<wy+wh;
+    if(in_title&&mouse_consume_double()){
+        wm_max=!wm_max;return true;
+    }
     if ((in_title || alt_drag) && left_held && !wm_max) {
         wm_dragging=true;
         wm_drag_grab_x=mx;wm_drag_grab_y=my;
