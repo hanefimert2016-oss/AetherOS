@@ -3555,6 +3555,11 @@ static bool falco_native_dhcp_started;
 static i32 falco_native_scroll;
 static char falco_native_result[4096];
 static void falco_native_open(void){
+    if(native_net_is_wifi()){
+        falco_native_view=false;
+        falco_open_site("https://falconos.tech/");
+        return;
+    }
     if(!net_present()){
         k_strcpy(falco_status,"Native Falco requires an active network");return;
     }
@@ -3621,6 +3626,10 @@ static void falco_search(void){
     }
     if(!net_present()){
         k_strcpy(falco_status,"No network interface is active");
+        return;
+    }
+    if(native_net_is_wifi()){
+        k_strcpy(falco_status,"Wi-Fi: enter an HTTPS website URL; host-only search unavailable");
         return;
     }
     if(!falco_dhcp_done){falco_dhcp_done=true;(void)net_dhcp();}
@@ -3880,11 +3889,13 @@ static void render_falco(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
  * In preview builds TLS verification is done by native BearSSL in Ring0.
  * HTTPS failure NEVER falls back to plaintext HTTP.
  */
+static bool browser_tls_verified;
 static char browser_address[224]="https://example.com/";
 static i32 browser_address_len=20;
 static bool browser_address_focus=true;
 static void chrome_focus_url(void){
     /* Ctrl+L selects a fresh address entry, independent of current focus. */
+    browser_tls_verified=false;
     browser_address[0]=0;browser_address_len=0;
     browser_address_focus=true;
 }
@@ -3923,8 +3934,8 @@ static void browser_page_from_http(void){
     browser_loaded=true;
     browser_scroll=0;
     k_strcpy(browser_status,browser_miniweb?
-        "Host-verified HTTPS | MiniWeb/3 CSS | Safe JS DOM subset":
-        "Host-verified HTTPS | SemanticText/2 fallback");
+        "Authenticated HTML | MiniWeb/3 CSS | Safe JS subset":
+        "Authenticated HTML | SemanticText/2 fallback");
 }
 /* Direct HTTPS .app.pkg download. CA and redirect policy are checked by
  * the opt-in 18444 host HTTPS companion; the package is transferred through
@@ -3932,6 +3943,10 @@ static void browser_page_from_http(void){
  * Download NEVER runs the package; user must double-click it in Files. */
 static char app_download_http[8192];
 static bool falco_pkg_download(const char *host,const char *path){
+    if(native_net_is_wifi()){
+        k_strcpy(browser_status,"Native .app.pkg download not implemented; no plaintext gateway on Wi-Fi");
+        return false;
+    }
     u32 plen=(u32)k_strlen(path);
     if(plen<8||k_strcmp(path+plen-8,".app.pkg")!=0 ||
        plen>150 || k_strlen(host)>130){
@@ -4005,7 +4020,8 @@ static void browser_load(void){
 #ifdef FALCON_QEMU_BROWSER_TEST
     outb(0xE9,'b'); /* user pressed Enter inside the real GUI */
 #endif
-    browser_loaded=false;browser_miniweb=false;browser_result[0]=0;browser_text[0]=0;
+    browser_loaded=false;browser_tls_verified=false;browser_miniweb=false;browser_result[0]=0;browser_text[0]=0;
+    if(native_net_is_wifi())browser_host_gateway=false;
     /* Explicit offline self-test, not a spoofed HTTPS page. Opens even when
      * there is no network card, and uses the exact same HTML/CSS/JS parser
      * and framebuffer renderer as external, host-verified HTTPS content. */
@@ -4035,12 +4051,18 @@ static void browser_load(void){
         return;
     }
     if(!net_present()){
-        k_strcpy(browser_status,"No network link. For QEMU select rtl8139.");
+        k_strcpy(browser_status,"No network link: reconnect Wi-Fi or Ethernet.");
         return;
     }
-    if(!browser_dhcp_attempted){
+    /* Preserve the valid DHCP lease obtained in the installer. */
+    if(native_net_is_wifi()){
+        if(k_strcmp(net_ip_addr(),"0.0.0.0")==0||
+           k_strcmp(net_gateway(),"0.0.0.0")==0){
+            if(!net_dhcp()){k_strcpy(browser_status,"Wi-Fi linked, DHCP route unavailable");return;}
+        }
+    }else if(!browser_dhcp_attempted){
         browser_dhcp_attempted=true;
-        (void)net_dhcp(); /* QEMU user NAT and libvirt virbr0 both offer DHCP */
+        (void)net_dhcp();
     }
     /* Browser-style HTTPS default when the user enters only a hostname.
      * Never downgrade or reinterpret explicit http:// or other schemes. */
@@ -4082,7 +4104,7 @@ static void browser_load(void){
     if(urllen>=8&&k_strcmp(path+urllen-8,".app.pkg")==0){
         /* Display the real transport security model, even when the user
          * selected native TLS for ordinary HTML page navigation. */
-        browser_host_gateway=true;
+        browser_host_gateway=!native_net_is_wifi();
         /* Explicit FAPP file download, never interpret it as HTML. */
         (void)falco_pkg_download(hostname,path);
         return;
@@ -4115,8 +4137,11 @@ static void browser_load(void){
 #ifdef FALCON_BEARSSL
         verified=native_https_get_preview(hostname,path,browser_result,sizeof browser_result);
         if(!verified){
-            k_strcpy(browser_status,
-                "Native TLS failed: check CA, DNS, network or response size.");
+            k_strcpy(browser_status,native_https_status());
+            u32 err=native_https_tls_error();
+            if(err){char num[16];k_itoa(err,num,10);k_strcat(browser_status," (");k_strcat(browser_status,num);k_strcat(browser_status,")");}
+            const char *tag="FALCON_NATIVE_HTTPS_FAIL\n";
+            while(*tag)outb(0xE9,(u8)*tag++);
             return;
         }
 #else
@@ -4132,6 +4157,12 @@ static void browser_load(void){
     if(browser_loaded && browser_host_gateway)
         k_strcpy(browser_status,
             "HOST-verified HTTPS | local VM link plaintext | read-only");
+    else if(browser_loaded){
+        browser_tls_verified=true;
+        k_strcpy(browser_status,"NATIVE TLS verified | HTML preview | BearSSL");
+        const char *tag="FALCON_NATIVE_HTTPS_OK\n";
+        while(*tag)outb(0xE9,(u8)*tag++);
+    }
 
 }
 /* Native text-web view is shared by Falco and the Browser, not simulated.
@@ -4158,7 +4189,8 @@ static void falco_navigate(const char *address,bool use_host){
     k_strcpy(browser_address,url);
     browser_address_len=k_strlen(browser_address);
     browser_address_focus=true;
-    browser_host_gateway=use_host; /* F7: explicit local host-verified HTTPS. */
+    use_host=use_host&&!native_net_is_wifi();
+    browser_host_gateway=use_host; /* Host bridge is never used on Wi-Fi. */
     browser_load();
     /* Package download is not a website navigation. Reflect the result in
      * Falco's status line and do not turn it into HTML or auto-run it. */
@@ -4229,6 +4261,7 @@ static void chrome_input_key(i32 key){
         return;
     }
     if(key==KEY_F4){
+        browser_tls_verified=false;
         browser_address[0]=0;
         browser_address_len=0;
         browser_address_focus=true;
@@ -4236,8 +4269,9 @@ static void chrome_input_key(i32 key){
         return;
     }
     if(key==KEY_F6){
+        if(native_net_is_wifi()){browser_host_gateway=false;return;}
         browser_host_gateway=!browser_host_gateway;
-        browser_loaded=false;browser_result[0]=0;
+        browser_loaded=false;browser_tls_verified=false;browser_result[0]=0;
         k_strcpy(browser_status,browser_host_gateway?
             "HOST HTTPS enabled (no guest TLS). Start host gateway first.":
             "NATIVE HTTPS mode - BearSSL checks CA and hostname.");
@@ -4250,9 +4284,11 @@ static void chrome_input_key(i32 key){
     if(key==KEY_ENTER){browser_load();browser_address_focus=false;return;}
     if(!browser_address_focus)return;
     if(key==KEY_BACKSPACE){
+        browser_tls_verified=false;
         sh_buf_pop_utf8(browser_address,&browser_address_len);return;
     }
     if(browser_address_len>=220)return;
+    browser_tls_verified=false;
     (void)sh_buf_append_key(browser_address,&browser_address_len,
                             sizeof browser_address,key);
 }
@@ -4327,7 +4363,9 @@ static void render_browser(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
                 else {browser_loaded=false;browser_address_focus=true;}
             }else if(mx<wx+196)browser_load();
             else if(mx>=wx+ww-160){
+                if(native_net_is_wifi()){browser_host_gateway=false;return;}
                 browser_host_gateway=!browser_host_gateway;
+                browser_loaded=false;browser_tls_verified=false;
                 k_strcpy(browser_status,browser_host_gateway?
                     "HOST TLS via companion bridge enabled":
                     "NATIVE TLS (BearSSL) enabled");
@@ -4359,7 +4397,7 @@ static void render_browser(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
     gfx_round_rect(sx,sy,sw,34,11,style.omnibox);
     gfx_round_outline(sx,sy,sw,34,11,
                       browser_address_focus?style.accent:style.hairline);
-    gfx_circle(sx+15,sy+17,5,style.secure);
+    gfx_circle(sx+15,sy+17,5,browser_loaded&&browser_tls_verified?style.secure:style.muted);
     gfx_text(sx+27,sy+11,browser_address,style.text);
     gfx_rect(wx,wy+102,ww,34,style.chrome);
     gfx_text(wx+margin,wy+113,browser_status,

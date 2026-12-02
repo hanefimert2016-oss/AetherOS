@@ -408,6 +408,8 @@ static void modal_loop(pred_fn done, render_fn ren, key_fn ki)
         ren(frame);
         draw_cursor();
         gfx_present();
+        /* Preserve authenticated Wi-Fi during remaining setup and lock screens. */
+        native_net_poll();
         frame++;
 
         while (g_ticks - last < 2) __asm__ volatile ("hlt");

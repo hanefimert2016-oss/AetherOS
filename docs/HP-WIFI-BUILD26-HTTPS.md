@@ -1,0 +1,5 @@
+# Build26 - real HP Wi-Fi to direct HTTPS
+
+Build25 physical report: hotspot lists a connected client, FalconOS obtained DHCP lease 10.190.97.6. This demonstrates real Wi-Fi link and DHCP, not public internet HTTPS. Browser displayed "Host HTTPS failed; inspect gateway diagnostics". Build25 CI compiled ENABLE_BEARSSL=0 and Browser defaulted to the VM host bridge at gateway:18444.
+
+Build26 enables pinned BearSSL and distro Mozilla public roots; expands the boot FAT image; keeps Wi-Fi polled through setup and lock; reuses the valid DHCP route; disables plaintext VM companion paths on Wi-Fi. Build25 RTL8723BE driver is unchanged. Error labels distinguish DNS, TCP, RTC, RNG, TLS, HTTP framing, with TLS error code. Native authenticated HTML is labeled as bounded preview; no green security dot on failed fetch or local demo. No certificate bypass or plaintext HTTPS fallback. Native app.pkg downloads, host-only search and full modern web support remain unimplemented. Actual HP internet HTTPS remains unverified.

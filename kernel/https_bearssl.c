@@ -25,6 +25,10 @@ static br_ssl_client_context CLIENT;
 static br_x509_minimal_context X509;
 static br_sslio_context SSLIO;
 static unsigned char IO_BUFFER[BR_SSL_BUFSIZE_BIDI];
+static const char *last_status="Native TLS not attempted";
+static u32 last_tls_error;
+const char *native_https_status(void){return last_status;}
+u32 native_https_tls_error(void){return last_tls_error;}
 
 static bool cpu_random(unsigned char out[32]){
     u32 eax=1,ebx,ecx,edx;
@@ -155,6 +159,7 @@ static bool secure_response_preview(const char *response,u32 n){
 }
 static bool https_request(const char *host,const char *path,char *result,u32 cap,
                           const u8 *override_addr,u16 dest_port,bool allow_preview){
+    last_tls_error=0;last_status="HTTPS: invalid request or missing CA roots";
     if(result && cap)result[0]=0;
     if(!result||cap<128||cap>4096||!valid_host(host)||!valid_path(path) ||
        falcon_tls_anchor_count==0){
@@ -163,9 +168,16 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
 #endif
         return false;
     }
-    unsigned char entropy[32];
+    if(!native_net_ready()){last_status="HTTPS: network link is down";return false;}
+    unsigned char entropy[32]={0};
     u32 days=0,seconds=0;
-    if(!cpu_random(entropy) || !cert_time(&days,&seconds)){
+    if(!cert_time(&days,&seconds)){
+        last_status="HTTPS: invalid RTC date/time; check BIOS clock";
+        return false;
+    }
+    if(!cpu_random(entropy)){
+        k_explicit_bzero(entropy,sizeof entropy);
+        last_status="HTTPS: secure random source unavailable";
 #ifdef FALCON_QEMU_TLS_PUBLIC_TEST
         outb(0xE9,'t');
 #endif
@@ -177,12 +189,16 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
     u8 addr[4];
     if(override_addr)k_memcpy(addr,override_addr,4);
     else if(!native_net_dns_query(host,addr)){
+        k_explicit_bzero(entropy,sizeof entropy);
+        last_status="HTTPS: DNS lookup failed";
 #ifdef FALCON_QEMU_TLS_PUBLIC_TEST
         outb(0xE9,'d');
 #endif
         return false;
     }
     if(!native_tcp_connect(addr,dest_port)){
+        k_explicit_bzero(entropy,sizeof entropy);
+        last_status="HTTPS: TCP connection failed";
 #ifdef FALCON_QEMU_TLS_PUBLIC_TEST
         outb(0xE9,'c');
 #endif
@@ -192,6 +208,8 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
     outb(0xE9,'C'); /* native TCP connected */
 #endif
     bool result_ok=false;
+    u32 received=0;
+    last_status="HTTPS: TLS handshake or certificate check failed";
     br_ssl_client_init_full(&CLIENT,&X509,falcon_tls_anchors,falcon_tls_anchor_count);
     /* FalconOS has no saved/restored SSE/AVX state or full FPU initialization.
      * BearSSL's init_full() may auto-detect host AES-NI / PCLMUL / SSE2 and
@@ -208,28 +226,22 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
     br_ssl_engine_set_poly1305(&CLIENT.eng,br_poly1305_ctmul_run);
     br_x509_minimal_set_time(&X509,days,seconds);
     br_ssl_engine_inject_entropy(&CLIENT.eng,entropy,sizeof entropy);
-    k_memset(entropy,0,sizeof entropy);
+    k_explicit_bzero(entropy,sizeof entropy);
     br_ssl_engine_set_buffer(&CLIENT.eng,IO_BUFFER,sizeof IO_BUFFER,1);
     if(!br_ssl_client_reset(&CLIENT,host,0))goto end;
 #if defined(FALCON_QEMU_TLS_TEST) || defined(FALCON_QEMU_TLS_PUBLIC_TEST)
     outb(0xE9,'S'); /* TLS context ready */
 #endif
     br_sslio_init(&SSLIO,&CLIENT.eng,tcp_read_cb,NULL,tcp_write_cb,NULL);
-    char request[512];u32 at=0;
+    char request[640];u32 at=0;
     const char *p="GET ";
-    for(u32 i=0;p[i];i++)request[at++]=p[i];
-    for(u32 i=0;path[i];i++){
-        if(at+80>=sizeof request)goto end;
-        request[at++]=path[i];
-    }
-    p=" HTTP/1.0\r\nHost: ";
-    for(u32 i=0;p[i];i++)request[at++]=p[i];
-    for(u32 i=0;host[i];i++){
-        if(at+30>=sizeof request)goto end;
-        request[at++]=host[i];
-    }
-    p="\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
-    for(u32 i=0;p[i];i++)request[at++]=p[i];
+    const char *middle=" HTTP/1.0\r\nHost: ";
+    const char *suffix="\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
+    u32 need=(u32)(k_strlen(p)+k_strlen(path)+k_strlen(middle)+k_strlen(host)+k_strlen(suffix));
+    if(need>=sizeof request){last_status="HTTPS: request too long";goto end;}
+    const char *pieces[]={p,path,middle,host,suffix};
+    for(unsigned j=0;j<sizeof pieces/sizeof pieces[0];j++)
+        for(u32 i=0;pieces[j][i];i++)request[at++]=pieces[j][i];
 #if defined(FALCON_QEMU_TLS_TEST) || defined(FALCON_QEMU_TLS_PUBLIC_TEST)
     outb(0xE9,'W'); /* initiating HTTPS request / TLS handshake */
 #endif
@@ -238,7 +250,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
 #if defined(FALCON_QEMU_TLS_TEST) || defined(FALCON_QEMU_TLS_PUBLIC_TEST)
     outb(0xE9,'X'); /* TLS write+flush succeeded */
 #endif
-    u32 received=0;
+    last_status="HTTPS: authenticated HTTP response missing or unsupported";
     for(u32 i=0;i<24 && received+1<cap;i++){
         int n=br_sslio_read(&SSLIO,result+received,cap-received-1u);
         if(n<1)break;
@@ -253,7 +265,10 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
      * read without requiring Content-Length (common real-world servers). */
     if(!result_ok && allow_preview)
         result_ok=secure_response_preview(result,received);
+    if(result_ok)last_status="HTTPS: native TLS verified";
 end:
+    last_tls_error=(u32)br_ssl_engine_last_error(&CLIENT.eng);
+    if(!result_ok&&last_tls_error)last_status="HTTPS: TLS transport or certificate validation failed";
 #ifdef FALCON_QEMU_TLS_PUBLIC_TEST
     /* Bounded, sanitized test-only HTTP response diagnostics. No secrets
      * should ever be logged in production builds. */
