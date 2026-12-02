@@ -11,6 +11,8 @@ static void translate(const fmw_page_t*p,fmw_box_t*b,i32 id,i32 dx,i32 dy){
     b[id].x+=dx;b[id].y+=dy;b[id].text_y+=dy;
     for(u32 i=(u32)id+1;i<p->count;i++)if(b[i].valid&&p->nodes[i].parent==id)translate(p,b,(i32)i,dx,dy);
 }
+/* One workspace for each recursion depth; layout is synchronous on the UI thread. Avoid exceeding the native 64KiB kernel stack. */
+static i32 child_ids[17][FMW_NODES],child_widths[17][FMW_NODES];
 static i32 children(const fmw_page_t*,fmw_box_t*,i32,const fmw_node_t*,i32,i32,i32,u32);
 static i32 node(const fmw_page_t*p,fmw_box_t*b,i32 id,i32 x,i32 y,i32 w,u32 depth){
     const fmw_node_t*n=&p->nodes[id];if(n->hidden||depth>16)return 0;
@@ -34,7 +36,7 @@ static i32 node(const fmw_page_t*p,fmw_box_t*b,i32 id,i32 x,i32 y,i32 w,u32 dept
 }
 static i32 children(const fmw_page_t*p,fmw_box_t*b,i32 parent,const fmw_node_t*style,i32 x,i32 y,i32 w,u32 depth){
     if(depth>16||w<1)return 0;
-    i32 ids[FMW_NODES],count=0;
+    i32*ids=child_ids[depth],count=0;
     for(u32 i=0;i<p->count;i++)if(p->nodes[i].parent==parent&&!p->nodes[i].hidden)ids[count++]=(i32)i;
     if(!count)return 0;
     i32 gap=min(style->gap,max(0,w/4)),cy=y;
@@ -49,7 +51,7 @@ static i32 children(const fmw_page_t*p,fmw_box_t*b,i32 parent,const fmw_node_t*s
     i32 j=0;
     while(j<count){
         i32 cols=style->display==FMW_GRID?max(1,min(style->grid_cols,w)):count-j;
-        i32 widths[FMW_NODES],first=j,nrow=0,total=0,grow=0;
+        i32*widths=child_widths[depth],first=j,nrow=0,total=0,grow=0;
         if(style->display==FMW_GRID){
             cols=min(cols,max(1,(w+gap)/(gap+1)));
             i32 cell=max(1,(w-gap*(cols-1))/cols);

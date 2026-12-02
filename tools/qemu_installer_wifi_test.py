@@ -204,3 +204,37 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
         capture(monitor,shot)
         with Image.open(shot) as image:image.save("dist/FalconOS-Browser-Installed-App.png")
         print("PASS: real browser HTTPS .app.pkg -> Downloads -> Setup -> catalog SHA-256 install -> FAPP window")
+        # Real live external website, same normal browser navigation as a user.
+        # This is a separate result from the boot and package tests.
+        import re
+        from pathlib import Path
+        result={"status":"FAIL","url":"https://falconos.tech/"}
+        try:
+            send_key(monitor,"f2");time.sleep(.5)
+            for ch in "browser":send_key(monitor,ch);time.sleep(.12)
+            send_enter(monitor);time.sleep(.6)
+            send_key(monitor,"f4");time.sleep(.3)
+            for ch in "falconos.tech":
+                qcode,shift=special.get(ch,(ch,False))
+                keys=[{"type":"qcode","data":"shift"}] if shift else []
+                keys.append({"type":"qcode","data":qcode})
+                command(monitor,"send-key",{"keys":keys,"hold-time":80})
+                time.sleep(.15)
+            offset=len(debug.read_bytes());send_enter(monitor)
+            wait_marker(b"FALCO:CSS rules=",offset,timeout=100)
+            time.sleep(2)
+            raw=debug.read_bytes()[offset:].decode("ascii",errors="replace")
+            match=re.search(r"FALCO:CSS rules=(\d+) resources=(\d+) background=([0-9a-fA-F]+) h1_px=(\d+)",raw)
+            if not match:raise AssertionError("No actual computed style report")
+            rules,resources,bg,title=int(match[1]),int(match[2]),int(match[3],16),int(match[4])
+            result.update(rules=rules,resources=resources,background=f"#{bg:06x}",h1_px=title)
+            if rules<1 or max((bg>>16)&255,(bg>>8)&255,bg&255)>90 or title<32:
+                raise AssertionError("Live site did not compute a dark theme and large headline")
+            result["status"]="PASS"
+        except Exception as error:
+            result["error"]=str(error)
+        finally:
+            capture(monitor,shot)
+            with Image.open(shot) as image:image.save("dist/FalconOS-Falco-Live-Website.png")
+            Path("dist/Falco-Live-Visual-Result.json").write_text(json.dumps(result,indent=2))
+        print("FALCO LIVE VISUAL",json.dumps(result))

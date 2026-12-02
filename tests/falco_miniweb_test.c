@@ -10,6 +10,10 @@ static fmw_node_t*node(fmw_page_t*p,const char*id){
 }
 static i32 resource(void*ctx,const char*ref,bool script,char*out,u32 cap){
     (void)ctx;const char*s=0;
+    if(!script&&!strcmp(ref,"large.css")){
+        const char *tail="body{background-color:#081221;color:#e8f4ff}h1{font-size:clamp(32px,7vw,96px)}";
+        if(cap<14000)return -1;memset(out,' ',12000);strcpy(out+12000,tail);return 12000+(i32)strlen(tail);
+    }
     if(!script&&!strcmp(ref,"theme.css"))s="#x{color:#ff0000} p.notice{color:#123456;background-color:#abcdef} #x{font-size:30px}";
     if(script&&!strcmp(ref,"main.js"))s="let number=4;document.getElementById('x').textContent='External: '+number;";
     if(!s||strlen(s)>=cap)return -1;strcpy(out,s);return (i32)strlen(s);
@@ -85,6 +89,9 @@ int main(void){
     assert(node(&page,"cta")->radius==40&&node(&page,"cta")->bg==0xf5f7fa);
     assert(fmw_bg_color(0x000000,0xffffff,1,3)==0x7f7f7f);
     char wrapped[32];u32 next=0;assert(fmw_text_line("Uçmak için doğdu",0,5,wrapped,sizeof wrapped,&next)&&!strcmp(wrapped,"Uçmak")&&next==7);
-    puts("PASS: MiniWeb/8 CSS variables, responsive length units, gradients, rounded boxes and UTF-8 text wrapping");
+    assert(falco_miniweb_parse_viewport(&page,"<link rel='stylesheet' href='large.css'><body><h1 id='large'>Large stylesheet</h1></body>",resource,0,1000));
+    assert(page.resources_loaded==1&&page.page_bg==0x081221&&node(&page,"large")->font_px==70);
+    assert(fmw_layout(&page,1000,boxes)>0);
+    puts("PASS: MiniWeb/8 CSS variables, responsive length units, gradients, rounded boxes, UTF-8 and stylesheet past the old 8 KiB limit");
     return 0;
 }

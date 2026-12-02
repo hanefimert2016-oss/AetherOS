@@ -4080,6 +4080,20 @@ static void browser_page_from_http(void){
     if(wm_window_rect(&x,&y,&w,&h)&&w>40)viewport=(u32)(w-38);
     browser_miniweb=falco_miniweb_parse_viewport(&browser_dom,p,browser_host_gateway?0:browser_resource,browser_base,viewport);
     if(browser_miniweb)browser_load_images();
+#ifdef FALCON_QEMU_BROWSER_TEST
+    if(!browser_host_gateway&&browser_miniweb){
+        const char*prefix="FALCO:CSS rules=";while(*prefix)outb(0xe9,(u8)*prefix++);
+        char v[16];k_itoa(browser_dom.css_rules,v,10);for(u32 i=0;v[i];i++)outb(0xe9,(u8)v[i]);
+        prefix=" resources=";while(*prefix)outb(0xe9,(u8)*prefix++);
+        k_itoa(browser_dom.resources_loaded,v,10);for(u32 i=0;v[i];i++)outb(0xe9,(u8)v[i]);
+        prefix=" background=";while(*prefix)outb(0xe9,(u8)*prefix++);
+        k_itoa(browser_dom.page_bg,v,16);for(u32 i=0;v[i];i++)outb(0xe9,(u8)v[i]);
+        u32 title_px=0;for(u32 i=0;i<browser_dom.count;i++)if(!k_strcmp(browser_dom.nodes[i].tag,"h1")&&browser_dom.nodes[i].font_px>title_px)title_px=browser_dom.nodes[i].font_px;
+        prefix=" h1_px=";while(*prefix)outb(0xe9,(u8)*prefix++);
+        k_itoa(title_px,v,10);for(u32 i=0;v[i];i++)outb(0xe9,(u8)v[i]);
+        outb(0xe9,'\n');
+    }
+#endif
     i32 n=falco_html_extract(p,browser_text,sizeof browser_text);
     if(n<=0&&!browser_miniweb){
         k_strcpy(browser_status,"No renderable HTML content received");

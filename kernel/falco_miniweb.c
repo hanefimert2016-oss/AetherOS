@@ -27,8 +27,8 @@ static bool contains_class(const char*names,const char*klass){
     u32 n=0;const char *p=names;
     while(*p){while(space(*p))p++;const char *b=p;
         while(*p&&!space(*p))p++;
-        if(p>b){char token[32];slice(token,sizeof token,b,p);if(eq(token,klass))return true;}
-        if(++n>12)break;
+        if(p>b){char token[64];if(p-b>=sizeof token)continue;slice(token,sizeof token,b,p);if(eq(token,klass))return true;}
+        if(++n>32)break;
     }return false;
 }
 static const char*find_ci(const char*p,const char*what){
@@ -307,9 +307,10 @@ static void parse_css(fmw_page_t*page,const char*begin,const char*end,u32 viewpo
             const char*s=selector;
             while(*s&&rule_count<FMW_STYLES){
                 const char*q=s;while(*q&&*q!=',')q++;
-                rule_t*r=&rules[rule_count];slice(r->selector,sizeof r->selector,s,q);
-                slice(r->decl,sizeof r->decl,p,e);
-                if(r->selector[0]&&r->decl[0])rule_count++;
+                rule_t*r=&rules[rule_count];if(q-s<(i32)sizeof r->selector&&e-p<(i32)sizeof r->decl){
+                    slice(r->selector,sizeof r->selector,s,q);slice(r->decl,sizeof r->decl,p,e);
+                    if(r->selector[0]&&r->decl[0])rule_count++;
+                }
                 s=*q?q+1:q;
             }
         }
@@ -324,12 +325,12 @@ static i32 simple_score(const fmw_node_t*n,const char*s){
     if(*s=='*'){s++;any=true;}
     else if(alpha(*s)){
         const char*b=s;while(alpha(*s)||(*s>='0'&&*s<='9')||*s=='-')s++;
-        char part[36];slice(part,sizeof part,b,s);if(!eq(n->tag,part))return -1;score++;any=true;
+        char part[64];if(s-b>=sizeof part)return -1;slice(part,sizeof part,b,s);if(!eq(n->tag,part))return -1;score++;any=true;
     }
     while(*s){
         char kind=*s++;if(kind!='#'&&kind!='.')return -1;
         const char*b=s;while(alpha(*s)||(*s>='0'&&*s<='9')||*s=='-'||*s=='_')s++;
-        if(s==b)return -1;char part[36];slice(part,sizeof part,b,s);
+        if(s==b||s-b>=64)return -1;char part[64];slice(part,sizeof part,b,s);
         if(kind=='#'){if(!eq(n->id,part))return -1;score+=256;}
         else{if(!contains_class(n->klass,part))return -1;score+=16;}
         any=true;
