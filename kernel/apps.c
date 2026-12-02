@@ -28,6 +28,7 @@ extern void falcon_wifi_boot_report(char*,u32);
 #include "falco_miniweb.h"
 #include "falco_http.h"
 #include "rtl8723be_native.h"
+#include "largefs.h"
 #include "version.h"
 #include "calendar_math.h"
 #include "aeroflow.h"
@@ -39,6 +40,7 @@ static void falco_set_query(const char *q);
 static void falco_open_site(const char *address);
 static void falco_open_site_host(const char *address);
 static void chrome_input_key(i32 key);
+static void nc_wipe(void);
 static void chrome_focus_url(void);
 static void render_browser(i32 x,i32 y,i32 w,i32 h,u32 frame);
 static void market_launch(i32 i);
@@ -180,6 +182,7 @@ static void apps_open_window(i32 app) {
     wm_dragging=wm_resizing=false;
 }
 void apps_close(void) {
+    if(active_app==21)nc_wipe();
     if(wm_slot_count>0&&active_app>=0)wm_slot_count--;
     wm_load_top();
     wm_dragging=wm_resizing=false;
@@ -187,6 +190,7 @@ void apps_close(void) {
 i32 apps_active(void) {return active_app;}
 i32 apps_minimized(void) {return minimized_app;}
 void apps_close_all(void) {
+    nc_wipe();
     wm_slot_count=0;wm_dx=wm_dy=wm_dw=wm_dh=0;
     active_app=-1;minimized_app=-1;wm_max=false;
     wm_dragging=wm_resizing=wm_modal=false;
@@ -4014,21 +4018,53 @@ static struct {char path[SHFS_PATH];u32 size;bool used;u8 data[FH_BODY];} web_ra
 static bool web_downloads;static i32 web_dl_cursor,web_dl_scroll;
 static bool browser_download_requested;
 /* Current PFS is text-only: refuse binary and CR rather than corrupt bytes. */
+typedef struct{char path[56];u32 expected,received;bool opened,small;} web_stream_t;
+static bool web_stream_start(u32 length,void*context){
+    web_stream_t*s=context;
+    if(length<=FH_BODY){s->small=true;return false;} /* fall back to small-file pipeline */
+    s->expected=length;s->received=0;s->opened=lfs_begin(s->path,length);return s->opened;
+}
+static bool web_stream_write(const u8*p,u32 n,void*context){
+    web_stream_t*s=context;
+    i32 key;while((key=kbd_poll())!=-1)if(key==KEY_ESC)return false;
+    if(!lfs_append(p,n))return false;s->received+=n;
+    /* Real progress painted at bounded intervals, never a fake percent. */
+    static u32 last;u32 now=pit_ms();
+    if(now-last>=500u||s->received==s->expected){
+        last=now;char msg[110]="Downloading ",num[16];
+        k_itoa(s->received/1024u,num,10);k_strcat(msg,num);k_strcat(msg," / ");
+        k_itoa(s->expected/1024u,num,10);k_strcat(msg,num);k_strcat(msg," KiB | Esc cancel");
+        i32 w=(i32)FB.width,h=(i32)FB.height;
+        if(w>400&&h>160){gfx_round_rect(w/2-210,h/2-42,420,84,12,0x1b314cu);
+            gfx_text_centered(w/2,h/2-21,msg,0xffffffu);
+            gfx_round_rect(w/2-180,h/2+8,360,13,5,0x45617du);
+            i32 filled=(i32)((u64)s->received*360u/s->expected);if(filled)gfx_round_rect(w/2-180,h/2+8,filled,13,5,0x20c1d9u);gfx_present();}
+    }return true;
+}
 static bool browser_download_text(const char *host,const char *path){
     const char *name=path;for(const char*p=path;*p&&*p!='?';p++)if(*p=='/')name=p+1;
     u32 n=0;while(name[n]&&name[n]!='?'&&n<=30)n++;
     if(!n||n>30||(n==1&&name[0]=='.')||(n==2&&name[0]=='.'&&name[1]=='.')){k_strcpy(browser_status,"Use a direct file URL with a short filename");return false;}
     for(u32 i=0;i<n;i++){char c=name[i];if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='-'||c=='_')){k_strcpy(browser_status,"Unsafe or unsupported filename");return false;}}
+    char dest[SHFS_PATH];k_strcpy(dest,"/home/falcon/Downloads/");u32 off=(u32)k_strlen(dest);
+    for(u32 i=0;i<n;i++)dest[off+i]=name[i];dest[off+n]=0;
+    if(shfs_lookup(dest)||jfs_lookup_size(dest,0)||lfs_exists(dest)){k_strcpy(browser_status,"File already exists");return false;}
+    for(u32 i=0;i<4;i++)if(web_ram[i].used&&k_strcmp(web_ram[i].path,dest)==0){k_strcpy(browser_status,"File already exists");return false;}
+    if(lfs_ready()){
+        web_stream_t stream={0};k_strcpy(stream.path,dest);
+        bool ok=native_https_stream(browser_request,web_stream_start,web_stream_write,&stream);
+        if(stream.opened){
+            if(ok&&lfs_finish()){k_strcpy(browser_status,"Large HTTPS file committed to disk | F9 Downloads");return true;}
+            lfs_abort();k_strcpy(browser_status,ok?"Disk commit failed":native_https_status());return false;
+        }
+        if(stream.expected>FH_BODY){k_strcpy(browser_status,"Large file needs sufficient free dedicated FalconFS disk");return false;}
+    }
     if(!native_https_follow(browser_request,app_download_http,sizeof app_download_http,false)){k_strcpy(browser_status,native_https_status());return false;}
     u32 total=native_https_response_size(),at=0;
     while(at+3<total && !(app_download_http[at]=='\r'&&app_download_http[at+1]=='\n'&&app_download_http[at+2]=='\r'&&app_download_http[at+3]=='\n'))at++;
     if(at+3>=total){k_strcpy(browser_status,"Incomplete file response");return false;}
     at+=4;u32 bytes=total-at;
     if(bytes>FH_BODY){k_strcpy(browser_status,"File exceeds 128 KiB");return false;}
-    char dest[SHFS_PATH];k_strcpy(dest,"/home/falcon/Downloads/");u32 off=(u32)k_strlen(dest);
-    for(u32 i=0;i<n;i++)dest[off+i]=name[i];dest[off+n]=0;
-    if(shfs_lookup(dest)||jfs_lookup_size(dest,0)){k_strcpy(browser_status,"File already exists");return false;}
-    for(u32 i=0;i<4;i++)if(web_ram[i].used&&k_strcmp(web_ram[i].path,dest)==0){k_strcpy(browser_status,"File already exists");return false;}
     bool text=bytes<SHFS_FBYTES;
     for(u32 i=0;text&&i<bytes;i++){u8 c=(u8)app_download_http[at+i];if(!c||c==127u||(c<32u&&c!='\n'&&c!='\t'))text=false;}
     if(text){
@@ -4341,6 +4377,7 @@ static i32 web_download_list(i32 wanted,char*name,u32*bytes,const char**where){
     i32 count=0;char path[SHFS_PATH];u32 n;
     for(i32 i=0;i<SHFS_MAX_ENTRIES;i++){shfs_ent_t*f=shfs_slot(i);if(!f||!f->used||f->is_dir||k_strncmp(f->path,"/home/falcon/Downloads/",23)!=0)continue;if(count++==wanted){k_strcpy(name,f->path);*bytes=f->len;*where="Files";return count;}}
     for(u32 i=0;i<128;i++)if(jfs_entry_at(i,path,&n)&&k_strncmp(path,"/home/falcon/Downloads/",23)==0){if(count++==wanted){k_strcpy(name,path);*bytes=n;*where="Disk";return count;}}
+    for(u32 i=0;i<LFS_SLOTS;i++)if(lfs_info(i,path,&n)){if(count++==wanted){k_strcpy(name,path);*bytes=n;*where="LFS";return count;}}
     for(u32 i=0;i<4;i++)if(web_ram[i].used){if(count++==wanted){k_strcpy(name,web_ram[i].path);*bytes=web_ram[i].size;*where="RAM";return count;}}
     return count;
 }
@@ -4485,7 +4522,7 @@ static void render_web_downloads(i32 x,i32 y,i32 w,i32 h){
         gfx_text(x+18,yy+7,label,0x1d3858u);k_itoa(size,num,10);k_strcpy(label,num);k_strcat(label," B ");k_strcat(label,where);if(w>300)gfx_text(x+w-138,yy+7,label,0x426080u);
     }
     if(!count)gfx_text(x+16,y+78,"No downloaded files",0x416184u);
-    gfx_text(x+16,y+h-18,"128 KiB per file; RAM files are lost on reboot.",0x416184u);
+    gfx_text(x+16,y+h-18,"Large files: up to 2 GiB on FalconFS; RAM files are temporary.",0x416184u);
 }
 static void render_browser(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
     (void)frame;

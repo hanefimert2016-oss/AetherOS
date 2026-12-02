@@ -622,6 +622,10 @@ const falcon_user_t *users_at(i32 idx);
 i32  users_count(void);
 
 /* ---- crypto: SHA-256 + PBKDF2 (kernel/auth.c) ---------------------------- */
+typedef struct {u32 h[8];u8 buf[64];u32 buf_len;u64 bit_len;} sha256_ctx;
+void sha256_init(sha256_ctx*);
+void sha256_update(sha256_ctx*,const u8*,u32);
+void sha256_final(sha256_ctx*,u8[32]);
 void sha256_hash(const u8 *data, u32 len, u8 out[32]);
 void hmac_sha256(const u8 *key, u32 klen, const u8 *msg, u32 mlen, u8 out[32]);
 void pbkdf2_sha256(const u8 *pwd, u32 plen,
@@ -641,6 +645,7 @@ bool diskdb_present(void);       /* true if valid saved settings were read  */
 bool diskdb_target_available(i32 disk); /* true for a safe MBR target */
 i32 diskdb_companion_target(void); /* auto-select ONLY stamped VM-only virtual disks */
 bool diskdb_store_io(u32 rel_sector, u8 *buffer, u32 sectors, bool write);
+u32 diskdb_store_capacity(void);
 /* App payload slots, reserved after the settings superblock. */
 void market_disk_restore(void);
 bool market_disk_save(const char *id, const char *pkg, u32 length);
@@ -810,6 +815,9 @@ u32 native_https_tls_error(void);
 /* Exact strict HTTP response bytes, zero for preview-only/failure. */
 u32 native_https_response_size(void);
 bool native_https_follow(const char*,char*,u32,bool);
+typedef bool (*https_stream_begin_fn)(u32,void*);
+typedef bool (*https_stream_data_fn)(const u8*,u32,void*);
+bool native_https_stream(const char*,https_stream_begin_fn,https_stream_data_fn,void*);
 const char *native_https_effective_url(void);
 
 bool native_net_ping(const u8 ip[4]);

@@ -29,6 +29,9 @@ static unsigned char IO_BUFFER[BR_SSL_BUFSIZE_BIDI];
 static const char *last_status="Native TLS not attempted";
 static u32 last_tls_error, last_complete_bytes;
 static char redirect_url[FH_URL],effective_url[FH_URL];
+static https_stream_begin_fn stream_begin;
+static https_stream_data_fn stream_data;
+static void *stream_context;
 const char *native_https_effective_url(void){return effective_url;}
 u32 native_https_response_size(void){return last_complete_bytes;}
 const char *native_https_status(void){return last_status;}
@@ -107,6 +110,30 @@ static bool valid_path(const char *path) {
         if(i>=FH_PATH-1u || path[i]<33 || path[i]>126||path[i]=='\\')return false;
     }
     return true;
+}
+/* Stream an exact-length entity after the same verified TLS handshake.
+ * Redirects are handled only before a sink is opened. No body-sized buffer. */
+static bool read_stream(void){
+    static char head[8192];static u8 data[5120];static fh_info info;
+    u32 n=0;i32 state=FH_MORE;
+    while(n<sizeof head&&state==FH_MORE){
+        int got=br_sslio_read(&SSLIO,head+n,sizeof head-n);if(got<1)break;
+        n+=(u32)got;state=fh_headers(head,n,&info);
+    }
+    if(state==FH_REDIRECT){k_strcpy(redirect_url,info.location);last_status="HTTPS: redirect";return false;}
+    if(state!=FH_DONE||!info.length||info.chunked||n-info.head>info.len){
+        last_status="Large download requires exact Content-Length and identity encoding";return false;
+    }
+    if(!stream_begin(info.len,stream_context)){last_status="Download storage unavailable or file too large";return false;}
+    u32 received=n-info.head;
+    if(received&&!stream_data((const u8*)head+info.head,received,stream_context)){last_status="Download cancelled or storage write failed";return false;}
+    while(received<info.len){
+        u32 want=info.len-received;if(want>sizeof data)want=sizeof data;
+        int got=br_sslio_read(&SSLIO,data,want);
+        if(got<1||!native_net_ready()){last_status="Download interrupted; incomplete file not committed";return false;}
+        if(!stream_data(data,(u32)got,stream_context)){last_status="Download cancelled or storage write failed";return false;}
+        received+=(u32)got;
+    }last_status="HTTPS: streamed complete authenticated entity";return true;
 }
 static bool https_request(const char *host,const char *path,char *result,u32 cap,
                           const u8 *override_addr,u16 dest_port,bool allow_preview){
@@ -201,6 +228,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
 #if defined(FALCON_QEMU_TLS_TEST) || defined(FALCON_QEMU_TLS_PUBLIC_TEST)
     outb(0xE9,'X'); /* TLS write+flush succeeded */
 #endif
+    if(stream_begin&&stream_data){result_ok=read_stream();goto end;}
     last_status="HTTPS: incomplete or unsupported HTTP response";
     static fh_info info;i32 framing=FH_MORE;u32 started=pit_ms();
     for(u32 i=0;i<4096u&&received+1<cap;i++){
@@ -263,6 +291,12 @@ bool native_https_follow(const char *url,char *response,u32 capacity,bool previe
         if(hop==5){last_status="HTTPS: redirect limit reached";return false;}
         if(!fh_resolve(current,redirect_url,next,sizeof next)){last_status="HTTPS: unsafe redirect blocked";return false;}k_strcpy(current,next);
     }return false;
+}
+bool native_https_stream(const char*url,https_stream_begin_fn begin,https_stream_data_fn data,void*context){
+    if(stream_begin||!begin||!data)return false;
+    static char scratch[128];stream_begin=begin;stream_data=data;stream_context=context;
+    bool ok=native_https_follow(url,scratch,sizeof scratch,false);
+    stream_begin=0;stream_data=0;stream_context=0;return ok;
 }
 bool native_https_get_preview(const char *host,const char *path,
                               char *response,u32 capacity){

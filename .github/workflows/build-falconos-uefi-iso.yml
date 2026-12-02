@@ -121,6 +121,8 @@ jobs:
           /tmp/falco-miniweb-test
           cc -std=gnu11 -Ikernel tests/falco_http_test.c kernel/falco_http.c -o /tmp/falco-http-test
           /tmp/falco-http-test
+          cc -std=gnu11 -Ikernel tests/largefs_test.c kernel/largefs.c kernel/auth.c -o /tmp/falcon-largefs-test
+          /tmp/falcon-largefs-test
           cc -std=c11 -Wall -Wextra -Werror tests/falcon_boot_abi_test.c -o /tmp/falcon-boot-abi-test
           /tmp/falcon-boot-abi-test
           cc -std=c11 -Wall -Wextra -Werror tests/falcon_paging64_test.c -o /tmp/falcon-paging64-test

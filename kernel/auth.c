@@ -29,14 +29,7 @@ static const u32 K256[64] = {
 
 static u32 ror32(u32 x, u32 n) { return (x >> n) | (x << (32 - n)); }
 
-typedef struct {
-    u32  h[8];
-    u8   buf[64];
-    u32  buf_len;
-    u64  bit_len;
-} sha256_ctx;
-
-static void sha256_init(sha256_ctx *c)
+void sha256_init(sha256_ctx *c)
 {
     c->h[0] = 0x6a09e667u; c->h[1] = 0xbb67ae85u;
     c->h[2] = 0x3c6ef372u; c->h[3] = 0xa54ff53au;
@@ -73,7 +66,7 @@ static void sha256_compress(sha256_ctx *c, const u8 *block)
     c->h[4]+=e; c->h[5]+=f; c->h[6]+=g;  c->h[7]+=h;
 }
 
-static void sha256_update(sha256_ctx *c, const u8 *data, u32 len)
+void sha256_update(sha256_ctx *c, const u8 *data, u32 len)
 {
     c->bit_len += (u64)len * 8;
     while (len) {
@@ -89,7 +82,7 @@ static void sha256_update(sha256_ctx *c, const u8 *data, u32 len)
     }
 }
 
-static void sha256_final(sha256_ctx *c, u8 out[32])
+void sha256_final(sha256_ctx *c, u8 out[32])
 {
     /* pad: 0x80 then zero, leave 8 bytes for length */
     c->buf[c->buf_len++] = 0x80;

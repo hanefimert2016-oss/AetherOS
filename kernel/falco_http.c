@@ -7,7 +7,7 @@ static bool urlchar(char c){return(u8)c>=33&&(u8)c<=126&&c!='\\';}
 static bool token(char c){return(c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_'||c=='!'||c=='#'||c=='$'||c=='%'||c=='&'||c==39||c=='*'||c=='+'||c=='.'||c=='^'||c==96||c=='|'||c=='~';}
 static i32 line(const char*d,u32 at,u32 n,u32 limit){for(u32 k=at;k+1<n&&k<limit;k++)if(d[k]=='\r'&&d[k+1]=='\n')return (i32)k;return -1;}
 static i32 hex(char c){c=low(c);return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:-1;}
-static bool num(const char*b,const char*e,u32*out){u32 v=0;if(b==e)return false;for(;b<e;b++){if(*b<'0'||*b>'9'||v>FH_BODY/10u)return false;v=v*10u+(u32)(*b-'0');if(v>FH_BODY)return false;}*out=v;return true;}
+static bool num(const char*b,const char*e,u32*out){u32 v=0;if(b==e)return false;for(;b<e;b++){if(*b<'0'||*b>'9'||v>FH_STREAM_MAX/10u)return false;v=v*10u+(u32)(*b-'0');if(v>FH_STREAM_MAX)return false;}*out=v;return true;}
 static i32 chunk(const char*d,u32 n,u32 at,u32*bytes,char*out){
     u32 total=0;
     for(u32 budget=0;budget<32768u;budget++){
@@ -35,7 +35,7 @@ static i32 chunk(const char*d,u32 n,u32 at,u32*bytes,char*out){
         total+=v;at+=v+2u;
     }return FH_BAD;
 }
-i32 fh_parse(const char*d,u32 n,fh_info*i){
+i32 fh_headers(const char*d,u32 n,fh_info*i){
     if(!d||!i||n>FH_RAW)return FH_BAD;
     k_memset(i,0,sizeof *i);i->identity=true;if(n<13)return FH_MORE;
     if((!eqn(d,"HTTP/1.0 ",9)&&!eqn(d,"HTTP/1.1 ",9))||d[12]!=' ')return FH_BAD;
@@ -65,7 +65,12 @@ i32 fh_parse(const char*d,u32 n,fh_info*i){
     if(!i->head||(i->chunked&&i->length))return FH_BAD;
     if(i->code==301||i->code==302||i->code==303||i->code==307||i->code==308)return loc?FH_REDIRECT:FH_BAD;
     if(i->code!=200||!i->identity)return FH_BAD;
+    return FH_DONE;
+}
+i32 fh_parse(const char*d,u32 n,fh_info*i){
+    i32 code=fh_headers(d,n,i);if(code!=FH_DONE)return code;
     if(i->chunked)return chunk(d,n,i->head,&i->len,0);
+    if(i->length&&i->len>FH_BODY)return FH_BAD;
     if(!i->length)return FH_MORE;
     if(n-i->head>i->len)return FH_BAD;
     return n-i->head==i->len?FH_DONE:FH_MORE;

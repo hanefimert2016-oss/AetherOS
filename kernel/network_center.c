@@ -27,7 +27,7 @@ static bool scan(bool retry){
 }
 static void backoff(void){
     pending=false;
-    if(!verified||attempt>=5){state=NC_IDLE;automatic=false;status="Wi-Fi disconnected. F5 to scan again.";return;}
+    if(!verified||attempt>=5){network_center_forget();state=NC_IDLE;automatic=false;status="Wi-Fi disconnected. F5 to scan again.";return;}
     next_ms=pit_ms()+(3000u<<attempt);attempt++;state=NC_WAIT;automatic=true;status="Wi-Fi lost. Automatic reconnect scheduled.";
 }
 bool network_center_scan(void){

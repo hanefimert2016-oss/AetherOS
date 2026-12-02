@@ -64,6 +64,7 @@ u32 native_https_tls_error(void){return 0;}
 u32 native_https_response_size(void){return 0;}
 bool native_https_follow(const char*u,char*r,u32 c,bool p){(void)u;(void)p;if(r&&c)r[0]=0;return false;}
 const char *native_https_effective_url(void){return "";}
+bool native_https_stream(const char*u,https_stream_begin_fn b,https_stream_data_fn d,void*c){(void)u;(void)b;(void)d;(void)c;return false;}
 bool native_https_get(const char *hostname,const char *path,
                       char *response,u32 capacity){
     (void)hostname;(void)path;

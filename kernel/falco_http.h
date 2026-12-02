@@ -2,11 +2,13 @@
 #define FALCO_HTTP_H
 #include "falcon.h"
 #define FH_BODY (128u*1024u)
+#define FH_STREAM_MAX 0x80000000u
 #define FH_RAW (160u*1024u)
 #define FH_URL 2048u
 #define FH_PATH 1840u
 enum {FH_BAD=-1,FH_MORE=0,FH_DONE=1,FH_REDIRECT=2};
 typedef struct{u32 code,head,len;bool chunked,length,identity;char location[FH_URL];} fh_info;
+i32 fh_headers(const char*,u32,fh_info*);
 i32 fh_parse(const char*,u32,fh_info*);
 bool fh_finish(char*,u32*,u32,const fh_info*);
 bool fh_split(const char*,char*,char*);

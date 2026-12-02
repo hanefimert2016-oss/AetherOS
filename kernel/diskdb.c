@@ -199,3 +199,13 @@ bool diskdb_store_io(u32 offset, u8 *buffer, u32 sectors, bool write)
     if (write) return ata_write_lba28(SET.install_disk, lba, buffer, sectors);
     return ata_read_lba28(SET.install_disk, lba, buffer, sectors);
 }
+
+/* Capacity of the already selected, revalidated dedicated partition. No writes. */
+u32 diskdb_store_capacity(void){
+    u32 start;if(SET.install_disk<0||!target_partition(SET.install_disk,&start))return 0;
+    u8 mbr[512];if(!ata_read_lba28(SET.install_disk,0,mbr,1))return 0;
+    for(u32 i=0;i<MBR_COUNT;i++){
+        const u8*p=mbr+MBR_PART_OFF+i*MBR_PART_SIZE;
+        if(p[4]==FALCONFS_PARTITION_TYPE&&read_le32(p+8)==start)return read_le32(p+12);
+    }return 0;
+}

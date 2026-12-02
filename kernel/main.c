@@ -19,6 +19,7 @@
  *      Esc  close active app or Launchpad
  * ============================================================================= */
 #include "falcon.h"
+#include "largefs.h"
 #include "shfs.h"  /* RAM filesystem and persistent FalconFS mount/sync API */
 #include "version.h"
 #include "rtl8723be_boot_record.h"
@@ -598,6 +599,7 @@ void long_start(u64 magic, u64 info_ptr)
     pfs_mount();              /* replay checksum-verified durable user files */
     (void)xfs_mount();         /* separate 32-KiB large-object COW volume */
     (void)jfs_mount();         /* independent bounded append-only JFS2 journal */
+    (void)lfs_mount();         /* streamed large files in separate safe extent range */
     market_init();            /* restore downloaded apps after PFS replay */
     os_update_init();         /* independent COM2 OS update manager */
     apps_pkg_sync_receipts_from_state();
@@ -634,6 +636,7 @@ void long_start(u64 magic, u64 info_ptr)
         /* Sign out / Sleep from the power menu set lockscreen back to
          * locked — re-enter the lockscreen modal until unlocked again.   */
         if (!lockscreen_is_unlocked()) {
+            network_center_forget();
             apps_close_all();
             if (launchpad_is_open()) launchpad_close();
             power_menu_close();
