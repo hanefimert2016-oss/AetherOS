@@ -552,7 +552,7 @@ static bool direct_https_download(i32 i){
 void market_refresh(void) {
 #ifdef FALCON_NATIVE_MARKET
     catalog_fresh=direct_https_refresh();
-    status_text=catalog_fresh?"Native HTTPS catalog verified":"Native HTTPS catalog unavailable/invalid (cached apps intact)";
+    status_text=catalog_fresh?"Native HTTPS catalog verified":!net_connected()?"No DHCP route: connect Wi-Fi/Ethernet first":"Native HTTPS catalog unavailable/invalid (cached apps intact)";
     {const char*m=catalog_fresh?"\nMARKET:CATALOG-PASS\n":"\nMARKET:CATALOG-FAIL\n";while(*m)outb(0xe9,(u8)*m++);}
     return;
 #endif

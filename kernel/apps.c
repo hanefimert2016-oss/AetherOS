@@ -512,6 +512,11 @@ static const char *FILES_ROOTS[5] = {
 static const char *FILES_LABELS[5] = {
     "All files", "Home", "Desktop", "Downloads", "Apps"
 };
+void apps_open_desktop_file(const char *path){
+    if(!path||k_strncmp(path,SHFS_DESKTOP "/",sizeof(SHFS_DESKTOP "/")-1)!=0||k_strlen(path)>=SHFS_PATH||!shfs_lookup(path))return;
+    files_scope=2;files_scroll=0;files_search_mode=false;files_filter_len=0;files_filter[0]=0;setup_path[0]=0;
+    k_strcpy(files_selected,path);apps_open(1);files_prepare_pkg(path);
+}
 static bool files_matches(const char *path) {
     const char *root=FILES_ROOTS[files_scope];
     i32 root_len=k_strlen(root);
@@ -541,7 +546,7 @@ static void files_input_key(i32 key) {
             if(file&&SET.active_user>=0&&SET.active_user==SET.default_user&&!market_catalog_fresh()&&net_connected())market_refresh();
             i32 idx=file?market_install_local(file->data,file->len):-1;
             files_action_status=market_status();setup_path[0]=0;
-            if(idx>=0)apps_open(builtin_app_count()+idx);
+            if(idx>=0){i32 app=builtin_app_count()+idx;if(!desktop_pin_is_pinned(app))(void)desktop_pin_toggle(app);apps_open(app);}
         }else if(key==KEY_F9){char path[SHFS_PATH];k_strcpy(path,setup_path);setup_path[0]=0;files_launch_pkg(path);}
         return;
     }
@@ -4319,7 +4324,7 @@ static void browser_load(void){
             "HOST-verified HTTPS | local VM link plaintext | read-only");
     else if(browser_loaded){
         browser_tls_verified=true;
-        k_strcpy(browser_status,"NATIVE TLS verified | MiniWeb/6 CSS + JS subset");
+        k_strcpy(browser_status,browser_miniweb?"NATIVE TLS verified | MiniWeb/6 CSS + JS subset":"NATIVE TLS verified | SemanticText/2 fallback (unsupported HTML)");
         const char *tag="FALCON_NATIVE_HTTPS_OK\n";
         while(*tag)outb(0xE9,(u8)*tag++);
     }
@@ -4355,7 +4360,7 @@ static void falco_navigate(const char *address,bool use_host){
     /* Package download is not a website navigation. Reflect the result in
      * Falco's status line and do not turn it into HTML or auto-run it. */
     if(download_is_fapp_url(browser_address)){
-        falco_web_view=false;
+        falco_web_view=true; /* Keep the actual Downloads/setup UI visible. */
         if(k_strlen(browser_status)<(i32)sizeof falco_status)
             k_strcpy(falco_status,browser_status);
         return;
@@ -5440,7 +5445,7 @@ static bool code_export(void)
     }
     k_memcpy(file->data,pkg,bytes+1);
     file->len=bytes;
-    code_status = "Created valid FAPP/1 code.app.pkg in guest Desktop";
+    code_status = pfs_mounted()&&pfs_flush_all()?"Exported code.app.pkg to Desktop and disk":"Exported code.app.pkg to Desktop (RAM only)";
 #ifdef FALCON_QEMU_UI_GALLERY
     outb(0xE9,'E'); /* package actually built and written */
 #endif
@@ -5462,7 +5467,7 @@ static void code_input_key(i32 key)
                 shfs_ent_t *file=shfs_lookup("/home/falcon/Desktop/code.app.pkg");
                 if(file&&!file->is_dir&&market_publish_package(file->data,file->len))
                     code_status="Upload submitted to host bridge. See Discover status.";
-                else code_status="Package upload rejected or bridge is busy.";
+                else code_status=market_publish_status();
             }
         }
         return;
@@ -6159,7 +6164,7 @@ void apps_input_active(i32 key)
         else apps_window_snap(key==KEY_LEFT?-1:1);
         return;
     }
-    if (key == KEY_ESC) { if(active_app==21&&nc_edit){nc_wipe();return;}if(active_app==14&&web_downloads){web_downloads=false;return;}if(active_app==21)nc_wipe();apps_close(); return; }
+    if (key == KEY_ESC) { if(active_app==21&&nc_edit){nc_wipe();return;}if((active_app==14||active_app==13)&&web_downloads){web_downloads=false;return;}if(active_app==21)nc_wipe();apps_close(); return; }
     if(active_app>=builtin_app_count()||active_app==FAPP_RUNNER_APP_ID){fapp_select_context(active_app);fapp_gui_input(key);return;}
     if (APPS[active_app].input) APPS[active_app].input(key);
 }

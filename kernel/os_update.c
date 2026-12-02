@@ -129,7 +129,7 @@ static void native_update_check(void){
     u32 len=ok?native_https_response_size():0,at=0;
     while(at+3<len&&!(feed[at]=='\r'&&feed[at+1]=='\n'&&feed[at+2]=='\r'&&feed[at+3]=='\n'))at++;
     if(!ok||at+3>=len||!fos_parse(feed+at+4,len-at-4,channel,&candidate)){
-        status("OS feed unavailable/invalid",app_updates?"Reviewed app updates available":"No valid OS manifest; no disk writes");return;
+        status(!ok?"OS feed HTTPS unavailable":"OS feed missing or invalid",app_updates?"Reviewed app updates available":"No verified manifest for this channel; no disk writes");return;
     }
     copy(next_version,sizeof next_version,candidate.version);
     os_candidate=market_version_compare(candidate.version,FALCON_RELEASE_SEMVER)>0;

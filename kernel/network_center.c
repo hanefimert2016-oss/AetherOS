@@ -35,7 +35,9 @@ static bool scan(bool retry){
 static void backoff(void){
     pending=false;detach();
     if(!verified||!falcon_rtl_native_admitted()){
-        network_center_forget();state=NC_IDLE;status="Wi-Fi disconnected. F5 to scan again.";return;
+        const char*why=falcon_rtl_native_status();
+        bool unsafe=why&&(!k_strcmp(why,"DMA retry limit; reboot required")||!k_strcmp(why,"DMA stop not verified; reboot required"));
+        network_center_forget();state=NC_IDLE;status=unsafe?why:"Wi-Fi disconnected. F5 to scan again.";return;
     }
     const char*why=falcon_rtl_native_status();
     if(why&&(k_strcmp(why,"DMA retry limit; reboot required")==0||k_strcmp(why,"DMA stop not verified; reboot required")==0)){

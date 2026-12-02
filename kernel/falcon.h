@@ -475,6 +475,7 @@ bool menu_bar_help_hit(i32 mx, i32 my);                /* exposed for main */
 
 /* ---- desktop widgets + shortcuts (v5) ------------------------------------ */
 void widgets_render(u32 frame);
+void apps_open_desktop_file(const char *path);
 void desktop_pins_render(u32 frame);
 bool desktop_pins_input_click(i32 mx, i32 my);     /* returns true if launched */
 bool desktop_pin_toggle(i32 app_id);                /* returns new pinned state */

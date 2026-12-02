@@ -14,6 +14,14 @@ static i32 popup, target=-1, choice, px,py,pw,ph;
 static bool menu_reported;
 static char rename[48];static i32 rename_len;
 static char config[SHFS_PATH];
+static char selected_file[SHFS_PATH];
+static u32 file_click_ms;
+static bool desktop_child(const shfs_ent_t*f){
+    const char*prefix=SHFS_DESKTOP "/";u32 n=sizeof(SHFS_DESKTOP "/")-1;
+    if(!f||!f->used||k_strncmp(f->path,prefix,n)||!f->path[n])return false;
+    for(const char*p=f->path+n;*p;p++)if(*p=='/')return false;
+    return true;
+}
 static bool printable(const char *s,u32 cap){for(u32 i=0;i<cap;i++){u8 c=s[i];if(!c)return i>0;if(c<32||c==127)return false;}return false;}
 static void save(void){
     shfs_ent_t *f=shfs_open_w_abs(config,false);if(!f)return;
@@ -26,7 +34,7 @@ static void save(void){
 }
 static void load(void){
     if(owner==SET.active_user)return;
-    owner=SET.active_user;selected=last_click=-1;popup=0;k_memset(pins,0,sizeof pins);
+    owner=SET.active_user;selected=last_click=-1;selected_file[0]=0;popup=0;k_memset(pins,0,sizeof pins);
     char num[16];k_itoa(owner>=0?(u32)owner:0,num,10);
     k_strcpy(config,"/home/falcon/.shortcuts-");k_strcat(config,num);
     shfs_ent_t*f=shfs_lookup(config);
@@ -84,6 +92,14 @@ static void geometry(i32 slot,i32*x,i32*y){
 static i32 id_for(pin_t*p){char key[36];for(i32 id=0;id<apps_count();id++)
     if(apps_shortcut_key(id,key)&&k_strcmp(key,p->key)==0)return id;
     return -1;}
+static i32 pinned_count(void){i32 n=0;for(i32 i=0;i<LIMIT;i++)if((pins[i].flags&1)&&id_for(&pins[i])>=0)n++;return n;}
+static const char* file_hit(i32 mx,i32 my){
+    i32 slot=pinned_count();for(i32 i=0;i<SHFS_MAX_ENTRIES;i++){
+        shfs_ent_t*f=shfs_slot(i);if(!desktop_child(f))continue;
+        i32 x,y;geometry(slot++,&x,&y);if(x+108>(i32)FB.width)break;
+        if(mx>=x&&mx<x+108&&my>=y&&my<y+84)return f->path;
+    }return 0;
+}
 void desktop_pins_render(u32 frame){
     (void)frame;load();i32 slot=0;
     for(i32 i=0;i<LIMIT;i++)if(pins[i].flags&1){
@@ -97,6 +113,17 @@ void desktop_pins_render(u32 frame){
         while(n>0&&gfx_text_width(label)>104){do{n--;}while(n>0&&((u8)label[n]&0xC0u)==0x80u);label[n]=0;}
         gfx_round_rect_a(x,y+62,108,20,5,0x182C48u,180);
         gfx_text_centered(x+54,y+64,label,0xFFFFFFu);
+    }
+    slot=pinned_count();
+    for(i32 i=0;i<SHFS_MAX_ENTRIES;i++){
+        shfs_ent_t*f=shfs_slot(i);if(!desktop_child(f))continue;
+        i32 x,y;geometry(slot++,&x,&y);if(x+108>(i32)FB.width)break;
+        if(k_strcmp(selected_file,f->path)==0){gfx_round_rect_a(x,y,108,85,8,0x477CBEu,130);gfx_round_outline(x,y,108,85,8,0x76B8FFu);}
+        gfx_round_rect_a(x+20,y+3,64,56,11,PAL_PANEL,220);
+        apps_draw_icon(1,x+52,y+31);
+        char label[SHFS_PATH];k_strcpy(label,f->path+sizeof(SHFS_DESKTOP "/")-1);
+        i32 n=k_strlen(label);while(n>0&&gfx_text_width(label)>104){do{n--;}while(n>0&&((u8)label[n]&0xc0u)==0x80u);label[n]=0;}
+        gfx_round_rect_a(x,y+62,108,20,5,0x182C48u,180);gfx_text_centered(x+54,y+64,label,0xFFFFFFu);
     }
 }
 i32 desktop_pins_hit(i32 mx,i32 my){
@@ -112,7 +139,14 @@ i32 desktop_pins_hit(i32 mx,i32 my){
 /* The selected shortcut is independent of application/window focus. */
 bool desktop_pins_input_click(i32 mx,i32 my){
     i32 id=desktop_pins_hit(mx,my);u32 now=pit_ms();
-    if(id<0){selected=last_click=-1;return false;}
+    if(id<0){
+        selected=last_click=-1;const char*path=file_hit(mx,my);
+        if(!path){selected_file[0]=0;return false;}
+        bool open=k_strcmp(selected_file,path)==0&&now-file_click_ms<=450u;
+        k_strcpy(selected_file,path);file_click_ms=now;(void)mouse_consume_double();
+        if(open){apps_open_desktop_file(selected_file);selected_file[0]=0;}return true;
+    }
+    selected_file[0]=0;
     bool open=id==selected&&id==last_click&&now-click_ms<=450u;
     selected=id;last_click=open?-1:id;click_ms=now;
     (void)mouse_consume_double();
@@ -121,7 +155,7 @@ bool desktop_pins_input_click(i32 mx,i32 my){
 }
 bool desktop_menu_active(void){return popup!=0;}
 void desktop_menu_close(void){menu_reported=false;popup=0;target=-1;choice=0;rename_len=0;rename[0]=0;last_click=-1;}
-void desktop_pins_reset(void){desktop_menu_close();selected=-1;}
+void desktop_pins_reset(void){desktop_menu_close();selected=-1;selected_file[0]=0;}
 static i32 rows(void){return target<0?4:(apps_is_open(target)?5:4);}
 static void place(i32 x,i32 y,i32 w,i32 h){
     pw=w;ph=h;if(pw>(i32)FB.width-12)pw=(i32)FB.width-12;
@@ -182,7 +216,8 @@ bool desktop_menu_input(i32 key){
     return true;
 }
 bool desktop_pins_key(i32 key){
-    load();if(selected<0||!desktop_pin_is_pinned(selected))return false;
+    load();if(selected_file[0]&&key==KEY_ENTER){apps_open_desktop_file(selected_file);selected_file[0]=0;return true;}
+    if(selected<0||!desktop_pin_is_pinned(selected))return false;
     if(key==KEY_ENTER){apps_open(selected);return true;}
     if(key==KEY_F4){begin_rename(selected);return true;}
     if(key==KEY_DEL){(void)desktop_pin_toggle(selected);selected=last_click=-1;return true;}

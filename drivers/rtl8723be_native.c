@@ -447,6 +447,8 @@ void falcon_rtl_native_stop(void){
  }
  C.live=false;C.failed=true;
  if(!off||!idle||!pending_clear){
+  const char*tag="\nWIFI:DMA-STOP-FAIL off/idle/pending=";while(*tag)outb(0xe9,(u8)*tag++);
+  outb(0xe9,off?'1':'0');outb(0xe9,idle?'1':'0');outb(0xe9,pending_clear?'1':'0');outb(0xe9,'\n');
   C.unsafe_stop=true;C.status="DMA stop not verified; reboot required";
   return; /* retain MMIO ownership and all permanently reserved memory */
  }

@@ -5,7 +5,10 @@
 
 /* Release artifacts are built from the same reviewed source, with an
  * explicit immutable OS revision marker that the updater checks on reboot. */
-#if defined(FALCON_BUILD43)
+#if defined(FALCON_BUILD45)
+#define FALCON_RELEASE_LABEL         "FalconOS Build45 Beta"
+#define FALCON_RELEASE_SEMVER        "2.0.45-beta"
+#elif defined(FALCON_BUILD43)
 #define FALCON_RELEASE_LABEL         "FalconOS Build43 Beta"
 #define FALCON_RELEASE_SEMVER        "2.0.43-beta"
 #elif defined(FALCON_BUILD42)
