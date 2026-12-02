@@ -7,11 +7,18 @@
 #define FMW_STYLES 128
 #define FMW_HTML_LIMIT 65535u
 #define FMW_ANIMS 16
+#define FMW_JS_VARS 32
+#define FMW_JS_FUNCS 16
+#define FMW_JS_CODE 1024
+enum {FJS_INT,FJS_STRING,FJS_NODE,FJS_BOOL,FJS_NULL};
+typedef struct {i32 n;u8 type;char s[224];} fmw_js_value_t;
+typedef struct {char name[32];fmw_js_value_t value;u8 constant;} fmw_js_var_t;
+typedef struct {char name[32],body[FMW_JS_CODE];u16 length;} fmw_js_func_t;
 enum {FMW_BLOCK,FMW_FLEX,FMW_GRID};
 enum {FMW_START,FMW_CENTER,FMW_END,FMW_BETWEEN};
 typedef struct {
     char id[32],klass[32],tag[12],text[224],onclick[192],href[224];
-    char animation[32];
+    char animation[32],listener[32];
     u32 color,bg,duration;
     u16 font_px,width,height,basis,gap,padding;
     i16 parent;
@@ -29,12 +36,18 @@ typedef struct {
     fmw_animation_t anims[FMW_ANIMS];
     u32 count,css_rules,js_mutations,buttons,anim_count;
     u32 page_bg,page_fg;
+    fmw_js_var_t vars[FMW_JS_VARS];
+    fmw_js_func_t funcs[FMW_JS_FUNCS];
+    u32 var_count,func_count,js_errors;
     char title[96];
 } fmw_page_t;
 typedef struct {i32 x,y,w,h,text_y,text_rows,text_cols;u8 valid;} fmw_box_t;
 typedef struct {u32 fg,bg;i32 dx,dy;u8 opacity;} fmw_visual_t;
 bool falco_miniweb_parse(fmw_page_t*,const char*);
 bool falco_miniweb_action(fmw_page_t*,u32);
+u32 fmw_js_run(fmw_page_t*,const char*,u32);
+bool fmw_js_click(fmw_page_t*,u32);
+bool fmw_dom_set(fmw_page_t*,u32,const char*,const char*);
 i32 fmw_layout(const fmw_page_t*,i32,fmw_box_t*);
 fmw_visual_t fmw_visual(const fmw_page_t*,u32,u32);
 #endif

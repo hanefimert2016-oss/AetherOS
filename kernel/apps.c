@@ -4437,13 +4437,13 @@ static i32 browser_miniweb_layout(i32 x,i32 y,i32 w,i32 h,bool paint){
         }
     }
     if(wm_click_enabled()&&mx>=x&&mx<x+w&&my>=y&&my<y+h)for(i32 i=(i32)browser_dom.count-1;i>=0;i--){
-        fmw_node_t*n=&browser_dom.nodes[i];fmw_box_t*b=&browser_boxes[i];if(!b->valid||(!n->href[0]&&!n->button&&!n->onclick[0]))continue;
+        fmw_node_t*n=&browser_dom.nodes[i];fmw_box_t*b=&browser_boxes[i];if(!b->valid||(!n->href[0]&&!n->button&&!n->onclick[0]&&!n->listener[0]))continue;
         fmw_visual_t v=fmw_visual(&browser_dom,(u32)i,elapsed);
         for(i32 parent=n->parent;parent>=0;parent=browser_dom.nodes[parent].parent){fmw_visual_t pv=fmw_visual(&browser_dom,(u32)parent,elapsed);v.dx+=pv.dx;v.dy+=pv.dy;v.opacity=(u8)((u32)v.opacity*pv.opacity/255u);}
         i32 bx=x+b->x+v.dx,by=top+b->y+v.dy;
         if(!v.opacity||mx<bx||mx>=bx+b->w||my<by||my>=by+b->h)continue;
         (void)mouse_consume_click();
-        if(n->onclick[0]&&falco_miniweb_action(&browser_dom,(u32)i)){
+        if((n->onclick[0]||n->listener[0])&&falco_miniweb_action(&browser_dom,(u32)i)){
 #ifdef FALCON_QEMU_UI_GALLERY
             outb(0xE9,'j');outb(0xE9,'Y');
 #endif

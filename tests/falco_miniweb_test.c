@@ -50,6 +50,14 @@ int main(void){
     assert(boxes[a].y==boxes[b].y&&boxes[d].y>boxes[a].y&&boxes[d].x==boxes[a].x);
     a=(i32)(node(&page,"animated")-page.nodes);fmw_visual_t v=fmw_visual(&page,(u32)a,1000);
     assert(v.dx==10&&v.bg==0x7f7f7fu);assert(fmw_visual(&page,(u32)a,2000).dx==0);
-    puts("PASS: MiniWeb/4 CSS, hierarchical Flex/Grid, animated color/translate, safe DOM");
+    assert(falco_miniweb_parse(&page,"<p id='count'>0</p><button id='add' onclick='increment()'>Add</button><button id='event'>Add event</button><script>let count=0;function increment(){count+=2;if(count>=2){document.getElementById('count').textContent='Count: '+count;}}document.querySelector('#event').addEventListener('click',increment);</script>"));
+    assert(!page.js_errors&&page.func_count==1);
+    assert(falco_miniweb_action(&page,1));assert(strcmp(node(&page,"count")->text,"Count: 2")==0);
+    assert(falco_miniweb_action(&page,2));assert(strcmp(node(&page,"count")->text,"Count: 4")==0);
+    assert(falco_miniweb_parse(&page,"<p id='x'>Safe</p><script>let i=0;while(i<3){i++;}let el=document.getElementById('x');el.textContent='Loops: '+i;el.style.backgroundColor='#abcdef';</script>"));
+    assert(!page.js_errors&&strcmp(node(&page,"x")->text,"Loops: 3")==0&&node(&page,"x")->bg==0xabcdefu);
+    assert(falco_miniweb_parse(&page,"<p id='x'>Safe</p><script>/* document.getElementById('x').textContent='bad'; */ if(false){document.getElementById('x').textContent='bad';} while(true){} </script>"));
+    assert(page.js_errors==1&&strcmp(node(&page,"x")->text,"Safe")==0);
+    puts("PASS: MiniWeb/4 Flex/Grid, CSS animation, real bounded script expressions/functions/events and loop budget");
     return 0;
 }

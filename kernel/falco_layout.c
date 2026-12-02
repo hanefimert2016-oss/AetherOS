@@ -42,12 +42,12 @@ static i32 children(const fmw_page_t*p,fmw_box_t*b,i32 parent,const fmw_node_t*s
     }
     i32 j=0;
     while(j<count){
-        i32 cols=style->display==FMW_GRID?max(1,min(style->grid_cols, min(count-j,w))):count-j;
+        i32 cols=style->display==FMW_GRID?max(1,min(style->grid_cols,w)):count-j;
         i32 widths[FMW_NODES],first=j,nrow=0,total=0,grow=0;
         if(style->display==FMW_GRID){
             cols=min(cols,max(1,(w+gap)/(gap+1)));
             i32 cell=max(1,(w-gap*(cols-1))/cols);
-            while(nrow<cols){widths[nrow++]=cell;j++;}total=nrow*cell+(nrow-1)*gap;
+            while(nrow<cols&&j<count){widths[nrow++]=cell;j++;}total=nrow*cell+(nrow-1)*gap;
         }else{
             for(;j<count;j++){
                 const fmw_node_t*n=&p->nodes[ids[j]];
@@ -92,7 +92,7 @@ fmw_visual_t fmw_visual(const fmw_page_t*p,u32 index,u32 elapsed){
     if(!n->duration||!n->animation[0])return v;
     for(u32 i=0;i<p->anim_count;i++){
         const fmw_animation_t*a=&p->anims[i];if(!equal(a->name,n->animation))continue;
-        u32 t=n->repeat?(elapsed%n->duration)*1000u/n->duration:min((i32)elapsed,(i32)n->duration)*1000u/n->duration;
+        u32 t=n->repeat?(elapsed%n->duration)*1000u/n->duration:(elapsed<n->duration?elapsed:n->duration)*1000u/n->duration;
         if((a->from_mask|a->to_mask)&1)v.fg=blend(a->from_mask&1?a->from.color:n->color,a->to_mask&1?a->to.color:n->color,t);
         if((a->from_mask|a->to_mask)&2)v.bg=blend(a->from_mask&2?a->from.bg:n->bg,a->to_mask&2?a->to.bg:n->bg,t);
         if((a->from_mask|a->to_mask)&4)v.dx=mix(a->from_mask&4?a->from.dx:n->dx,a->to_mask&4?a->to.dx:n->dx,t);

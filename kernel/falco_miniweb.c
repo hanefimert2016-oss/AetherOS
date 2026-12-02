@@ -250,44 +250,20 @@ static void push_text(fmw_node_t*n,const char*p,const char*end){
     }
     n->text[used]=0;
 }
-/* JS subset: exactly document.getElementById('id').textContent='literal'
- * or document.getElementById('id').style.color='color'.
- * No functions, expressions, timers, fetch, dynamic code or script src. */
-static u32 mutate(fmw_page_t*page,const char*js,u32 length){
-    if(!js||length>768)return 0;
-    const char*prefix="document.getElementById(";
-    const char*p=js,*end=js+length;
-    u32 changed=0;
-    while(p<end&&changed<16){
-        const char*b=p;
-        while(b<end&&!starts(b,prefix))b++;
-        if(b>=end)break;
-        p=b+k_strlen(prefix);
-        if(p>=end||(*p!=39&&*p!='"')){p++;continue;}
-        char quote=*p++;b=p;
-        while(p<end&&*p!=quote&&p-b<32)p++;
-        char id[32];slice(id,sizeof id,b,p);
-        if(p>=end||*p!=quote){p++;continue;}
-        p++;if(p>=end||*p++!=')')continue;
-        bool text=false,fg=false;
-        if(end-p>=12&&starts(p,".textContent")){p+=12;text=true;}
-        else if(end-p>=12&&starts(p,".style.color")){p+=12;fg=true;}
-        else continue;
-        while(p<end&&space(*p))p++;
-        if(p>=end||*p++!='=')continue;
-        while(p<end&&space(*p))p++;
-        if(p>=end||(*p!=39&&*p!='"'))continue;
-        quote=*p++;b=p;
-        while(p<end&&*p!=quote&&p-b<224)p++;
-        if(p>=end||*p!=quote){p++;continue;}
-        char value[224];slice(value,sizeof value,b,p);p++;
-        for(u32 i=0;i<page->count;i++)if(eq(page->nodes[i].id,id)){
-            if(text)strcopy(page->nodes[i].text,sizeof page->nodes[i].text,value);
-            if(fg)page->nodes[i].color=color(value,page->nodes[i].color);
-            changed++;break;
-        }
-    }
-    return changed;
+/* Explicit capability boundary: scripts can only mutate these fields. */
+bool fmw_dom_set(fmw_page_t*p,u32 i,const char*property,const char*value){
+    if(!p||i>=p->count||!property||!value)return false;
+    fmw_node_t*n=&p->nodes[i];
+    if(eq(property,"textContent")||eq(property,"innerText"))strcopy(n->text,sizeof n->text,value);
+    else if(eq(property,"style.color"))n->color=color(value,n->color);
+    else if(eq(property,"style.backgroundColor"))n->bg=color(value,n->bg);
+    else if(eq(property,"style.display")){n->hidden=eq(value,"none");n->display=eq(value,"flex")?FMW_FLEX:eq(value,"grid")?FMW_GRID:FMW_BLOCK;}
+    else if(eq(property,"style.fontSize")){u32 v=number(value,72);if(v<10)return false;n->font_px=(u16)v;}
+    else if(eq(property,"style.width")){n->width=(u16)number(value,2560);u32 len=(u32)k_strlen(value);n->width_pct=len&&value[len-1]=='%';if(n->width_pct&&n->width>100)n->width=100;}
+    else if(eq(property,"style.height"))n->height=(u16)number(value,2000);
+    else if(eq(property,"hidden"))n->hidden=eq(value,"true")||eq(value,"1");
+    else return false;
+    return true;
 }
 bool falco_miniweb_parse(fmw_page_t*page,const char*html){
     if(!page||!html)return false;
@@ -305,7 +281,7 @@ bool falco_miniweb_parse(fmw_page_t*page,const char*html){
         parse_css(page,open,end);
         i=(u32)(end-p)+7u;
     }
-    char embedded_js[768]={0};u32 jslen=0;i32 cur=-1;u32 depth=0;
+    const char*scripts[16];u32 sizes[16],script_count=0;i32 cur=-1;u32 depth=0;
     for(u32 i=0;p[i]&&i<FMW_HTML_LIMIT-1u;){
         if(p[i]!='<'){
             const char*b=p+i;while(p[i]&&p[i]!='<'&&i<FMW_HTML_LIMIT-1u)i++;
@@ -334,10 +310,12 @@ bool falco_miniweb_parse(fmw_page_t*page,const char*html){
                 for(u32 k=0;node_tag[k]&&n+2<sizeof close;k++)close[n++]=node_tag[k];
                 close[n++]='>';close[n]=0;
                 const char*end=find_ci(p+i,close);if(!end)break;
-                if(eq(node_tag,"script")&&jslen==0){
-                    u32 count=(u32)(end-(p+i));if(count>=sizeof embedded_js)count=0;
-                    for(u32 k=0;k<count;k++)embedded_js[k]=p[i+k];
-                    jslen=count;
+                if(eq(node_tag,"script")&&script_count<16){
+                    char src[224],type[40];attr(tag,gt,"src",src,sizeof src);attr(tag,gt,"type",type,sizeof type);
+                    u32 count=(u32)(end-(p+i));
+                    if(!src[0]&&(!type[0]||eq(type,"text/javascript")||eq(type,"application/javascript"))&&count<=8192u){
+                        scripts[script_count]=p+i;sizes[script_count++]=count;
+                    }
                 }
                 if(eq(node_tag,"title"))slice(page->title,sizeof page->title,p+i,end);
                 i=(u32)(end-p)+(u32)k_strlen(close);
@@ -377,10 +355,9 @@ bool falco_miniweb_parse(fmw_page_t*page,const char*html){
         if(n->button)page->buttons++;
         if(gt>tag&&gt[-1]=='/'){cur=parent;depth--;}
     }
-    if(jslen)page->js_mutations=mutate(page,embedded_js,jslen);
+    for(u32 j=0;j<script_count;j++)page->js_mutations+=fmw_js_run(page,scripts[j],sizes[j]);
     return page->count>0;
 }
 bool falco_miniweb_action(fmw_page_t*page,u32 index){
-    if(!page||index>=page->count||!page->nodes[index].onclick[0])return false;
-    return mutate(page,page->nodes[index].onclick,(u32)k_strlen(page->nodes[index].onclick))!=0;
+    return fmw_js_click(page,index);
 }
