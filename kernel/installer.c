@@ -137,7 +137,7 @@ static void wifi_choose(void){
 }
 static void wifi_connect(void){
     if(wifi_pass_len<8||wifi_pass_len>63){wifi_notice="WPA2 password must be 8-63 bytes";return;}
-    int ok=falcon_rtl_native_connect((falcon_size)wifi_selected,(const falcon_u8*)wifi_pass,(falcon_size)wifi_pass_len);
+    int ok=network_center_connect((u32)wifi_selected,(const u8*)wifi_pass,(u32)wifi_pass_len);
     wifi_wipe();
     struct falcon_wifi_station*s=falcon_rtl_native_station();
     wifi_notice=ok?"Authenticating...":s&&s->radio.ready(s->radio.ctx)?falcon_station_error_text(s):falcon_rtl_native_status();

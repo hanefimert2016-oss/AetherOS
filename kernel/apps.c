@@ -27,6 +27,7 @@ extern void falcon_wifi_boot_report(char*,u32);
 #include "falco_html_text.h"
 #include "falco_miniweb.h"
 #include "falco_http.h"
+#include "rtl8723be_native.h"
 #include "version.h"
 #include "calendar_math.h"
 #include "aeroflow.h"
@@ -5590,6 +5591,62 @@ typedef struct {
     void          (*draw_icon)(i32 cx, i32 cy);
 } app_def_t;
 
+/* First-class desktop Wi-Fi/network control. Explicit scan may drop current
+ * link because the single-channel RTL8723BE cannot roam while associated. */
+static i32 nc_selected,nc_scroll,nc_pass_len;
+static bool nc_edit;
+static char nc_pass[64];
+static void nc_wipe(void){k_explicit_bzero(nc_pass,sizeof nc_pass);nc_pass_len=0;nc_edit=false;}
+static void nc_input(i32 key){
+    if(key==KEY_ESC){nc_wipe();return;}
+    if(key==KEY_F5){nc_wipe();nc_selected=nc_scroll=0;(void)network_center_scan();return;}
+    if(key==KEY_F6){nc_wipe();network_center_disconnect();return;}
+    if(key==KEY_F7){nc_wipe();(void)network_center_wired();return;}
+    struct falcon_wifi_station*s=falcon_rtl_native_station();
+    if(nc_edit){
+        if(key==KEY_BACKSPACE&&nc_pass_len){nc_pass[--nc_pass_len]=0;return;}
+        if(key==KEY_ENTER){(void)network_center_connect((u32)nc_selected,(const u8*)nc_pass,(u32)nc_pass_len);nc_wipe();return;}
+        if(key>=32&&key<127&&nc_pass_len<63){nc_pass[nc_pass_len++]=(char)key;nc_pass[nc_pass_len]=0;}return;
+    }
+    if(!s||s->state!=FWS_SCAN_DONE||!s->count)return;
+    if(key==KEY_UP&&nc_selected>0)nc_selected--;
+    if(key==KEY_DOWN&&nc_selected+1<(i32)s->count)nc_selected++;
+    if(key==KEY_ENTER){nc_wipe();nc_edit=true;}
+}
+static void render_network_center(i32 x,i32 y,i32 w,i32 h,u32 frame){
+    (void)frame;gfx_rect(x+2,y,w-4,h-3,aero_dark()?0x172435u:0xEDF4FCu);
+    gfx_text_lg(x+20,y+16,T("Network Center","Ag Merkezi"),aero_text());
+    gfx_text(x+20,y+52,network_center_status(),aero_dim());
+    gfx_text(x+20,y+74,net_present()?net_ip_addr():"0.0.0.0",aero_accent());
+    const char*actions[]={T("Scan / F5","Tara / F5"),T("Disconnect / F6","Kes / F6"),T("Ethernet / F7","Ethernet / F7")};
+    i32 bw=(w-56)/3,mx,my;bool held;mouse_get(&mx,&my,&held);
+    for(i32 i=0;i<3;i++){i32 bx=x+16+i*(bw+8),by=y+100;aero_card(bx,by,bw,36,9,false);gfx_text_centered(bx+bw/2,by+10,actions[i],aero_text());
+        if(wm_click_enabled()&&mx>=bx&&mx<bx+bw&&my>=by&&my<by+36){(void)mouse_consume_click();nc_input(KEY_F5+i);return;}}
+    struct falcon_wifi_station*s=falcon_rtl_native_station();
+    if(nc_edit){
+        char stars[33];i32 n=nc_pass_len<32?nc_pass_len:32;for(i32 i=0;i<n;i++)stars[i]='*';stars[n]=0;
+        gfx_text(x+20,y+160,T("Enter WPA2 password (8-63 characters)","WPA2 parolasi (8-63 karakter)"),aero_text());
+        aero_card(x+20,y+190,w-40,44,9,true);gfx_text(x+34,y+204,stars,aero_text());
+        gfx_text(x+20,y+250,T("Enter: Connect | Esc: Cancel","Enter: Baglan | Esc: Iptal"),aero_dim());return;
+    }
+    i32 rows=(h-190)/32;if(rows<1)rows=1;
+    if(s&&s->state==FWS_SCAN_DONE){
+        if(nc_selected>=(i32)s->count)nc_selected=0;
+        if(nc_selected<nc_scroll)nc_scroll=nc_selected;
+        if(nc_selected>=nc_scroll+rows)nc_scroll=nc_selected-rows+1;
+        for(i32 i=0;i<rows&&i+nc_scroll<(i32)s->count;i++){
+            i32 at=i+nc_scroll,yy=y+152+i*32;char name[33];
+            const struct falcon_wifi_ap*a=&s->aps[at].ap;u32 n=a->ssid_len;if(n>32)n=32;
+            for(u32 j=0;j<n;j++){u8 c=a->ssid[j];name[j]=(c>=32&&c<127)?(char)c:'?';}name[n]=0;
+            aero_card(x+16,yy,w-32,29,7,at==nc_selected);gfx_text(x+26,yy+6,name,aero_text());
+            gfx_text(x+w-126,yy+6,a->rsn&&a->psk&&a->ccmp?"WPA2":"Unsupported",aero_dim());
+            if(wm_click_enabled()&&mx>=x+16&&mx<x+w-16&&my>=yy&&my<yy+29){(void)mouse_consume_click();nc_selected=at;nc_input(KEY_ENTER);return;}
+        }
+    }else if(s&&s->state==FWS_SCAN){char n[16],msg[64]="Scanning channel ";k_itoa(s->channel,n,10);k_strcat(msg,n);gfx_text(x+20,y+158,msg,aero_text());}
+    else if(s&&s->state==FWS_UP)gfx_text(x+20,y+158,T("WPA2 association active","WPA2 baglantisi etkin"),aero_text());
+    gfx_text(x+20,y+h-24,T("Scan disconnects current Wi-Fi. Passwords are not saved to disk.","Tarama mevcut Wi-Fi'yi keser. Parola diske kaydedilmez."),aero_dim());
+}
+
 static app_def_t APPS[] = {
     { "Home",       "quick links",         0x3070FF, render_home,     NULL,             icon_home     },
     { "Files",      "live guest RAM files", 0xF59F1A, render_files,    files_input_key,  icon_files    },
@@ -5613,6 +5670,7 @@ static app_def_t APPS[] = {
     { "Codedium",   "native app editor",   0x367DF8, render_codedium, code_input_key,   icon_term     },
     { "FAPP Runner","user-launched .app.pkg",0x208D66,render_fapp_runner,fapp_gui_input,icon_fapp_runner },
     { "Capture Studio","first-party screen recorder",0x346DDA,capture_studio_render,capture_studio_input,capture_studio_icon },
+    { "Network Center","Wi-Fi and Ethernet",0x087EC2,render_network_center,nc_input,icon_settings },
 };
 
 static i32 builtin_app_count(void) { return (i32)(sizeof APPS / sizeof *APPS); }
@@ -5622,9 +5680,9 @@ static i32 builtin_app_count(void) { return (i32)(sizeof APPS / sizeof *APPS); }
  * connected AI) are deliberately absent rather than mislabeled as working.
  * USB UVC camera is not yet implemented and is never faked.
  */
-static const i32 LAUNCH_FAVORITES[] = {1,14,2,4,13,18,7,3,5,20};
-static const i32 LAUNCH_SYSTEM[] = {3,9,4,17,18,20,5};
-static const i32 LAUNCH_ALL[] = {1,14,13,20,6,7,3,5,2,8,9,4,17,18,10};
+static const i32 LAUNCH_FAVORITES[] = {1,14,21,2,4,13,18,7,3,5,20};
+static const i32 LAUNCH_SYSTEM[] = {21,3,9,4,17,18,20,5};
+static const i32 LAUNCH_ALL[] = {1,14,21,13,20,6,7,3,5,2,8,9,4,17,18,10};
 i32 apps_launcher_count(i32 group) {
     if(group==0) return (i32)(sizeof LAUNCH_FAVORITES/sizeof *LAUNCH_FAVORITES);
     if(group==1) return (i32)(sizeof LAUNCH_SYSTEM/sizeof *LAUNCH_SYSTEM);
@@ -5695,6 +5753,7 @@ const char *apps_display_name(i32 i)
         case 16: return "Jarvis";
         case 17: return "Hakkında";
         case 20: return "Capture Studio";
+        case 21: return "Ag Merkezi";
         default: return APPS[i].name;
     }
 }
@@ -5862,7 +5921,7 @@ void apps_input_active(i32 key)
         else apps_window_snap(key==KEY_LEFT?-1:1);
         return;
     }
-    if (key == KEY_ESC) { apps_close(); return; }
+    if (key == KEY_ESC) { if(active_app==21&&nc_edit){nc_wipe();return;}if(active_app==21)nc_wipe();apps_close(); return; }
     if(active_app>=builtin_app_count()||active_app==FAPP_RUNNER_APP_ID){fapp_select_context(active_app);fapp_gui_input(key);return;}
     if (APPS[active_app].input) APPS[active_app].input(key);
 }

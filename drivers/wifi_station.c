@@ -74,11 +74,10 @@ static void learn(struct falcon_wifi_station*s,const U*f,N n,falcon_i16 rssi){
  struct falcon_station_ap*entry=&s->aps[pos];entry->ap=a;entry->rsn_len=0;
  if(rsn&&rn<=sizeof entry->rsn){copy(entry->rsn,rsn,rn);entry->rsn_len=(falcon_u16)rn;}
 }
-int falcon_station_connect(struct falcon_wifi_station*s,N index,const U*pass,N len){
- if(!available(s)||s->polling||s->state!=FWS_SCAN_DONE||index>=s->count||!pass)return 0;
- const struct falcon_station_ap*a=&s->aps[index];U pmk[32],nonce[32],frame[256];int ok=0;
+int falcon_station_connect_pmk(struct falcon_wifi_station*s,N index,const U pmk[32]){
+ if(!available(s)||s->polling||s->state!=FWS_SCAN_DONE||index>=s->count||!pmk)return 0;
+ const struct falcon_station_ap*a=&s->aps[index];U nonce[32],frame[256];int ok=0;
  if(!a->ap.privacy||!a->ap.rsn||!a->ap.psk||!a->ap.ccmp||!a->rsn_len){s->error=FWS_E_SECURITY;return 0;}
- if(!falcon_wpa2_pmk(pass,len,a->ap.ssid,a->ap.ssid_len,pmk)){s->error=FWS_E_SECURITY;goto done;}
  if(!s->radio.rng(s->radio.ctx,nonce,32)){s->error=FWS_E_RANDOM;goto done;}
  N n=falcon_wifi_link_begin(&s->link,pmk,a->ap.bssid,s->radio.mac,nonce,a->ap.ssid,a->ap.ssid_len,a->rsn,a->rsn_len,frame,sizeof frame);
  if(!n){s->error=FWS_E_SECURITY;goto done;}
@@ -88,8 +87,15 @@ int falcon_station_connect(struct falcon_wifi_station*s,N index,const U*pass,N l
  if(!s->radio.tx(s->radio.ctx,frame,n)){fail(s,FWS_E_TX);goto done;}
  s->auth_attempts=1;s->deadline=s->radio.ms(s->radio.ctx)+FALCON_AUTH_RETRY_MS;s->error=FWS_E_NONE;ok=1;
 done:
- falcon_wifi_secret_clear(pmk,sizeof pmk);falcon_wifi_secret_clear(nonce,sizeof nonce);
+ falcon_wifi_secret_clear(nonce,sizeof nonce);
  falcon_wifi_secret_clear(frame,sizeof frame);if(!ok)falcon_wifi_link_end(&s->link);return ok;
+}
+int falcon_station_connect(struct falcon_wifi_station*s,N index,const U*pass,N len){
+ if(!available(s)||s->polling||s->state!=FWS_SCAN_DONE||index>=s->count||!pass)return 0;
+ U pmk[32];const struct falcon_station_ap*a=&s->aps[index];
+ int ok=falcon_wpa2_pmk(pass,len,a->ap.ssid,a->ap.ssid_len,pmk);
+ if(ok)ok=falcon_station_connect_pmk(s,index,pmk);else s->error=FWS_E_SECURITY;
+ falcon_wifi_secret_clear(pmk,sizeof pmk);return ok;
 }
 static void receive(struct falcon_wifi_station*s,const U*f,N n,falcon_i16 rssi,falcon_wifi_ethernet_rx consume,void*ctx){
  if(s->state==FWS_SCAN){learn(s,f,n,rssi);return;}

@@ -540,10 +540,16 @@ int falcon_rtl_native_scan(void){
  if(!falcon_rtl_native_start())return 0;
  return scan_once();
 }
-int falcon_rtl_native_connect(falcon_size index,const falcon_u8 *pass,falcon_size len){
+static int prepare_connect(falcon_size index){
  if(!live(&C)||C.station.state!=FWS_SCAN_DONE||index>=C.station.count)return 0;
  C.scanning=false;C.status="Authenticating";
  const falcon_u8 *ap=C.station.aps[index].ap.bssid;
  for(unsigned j=0;j<6;j++)if(!w8(&C,0x618+j,ap[j]))return 0;
- return falcon_station_connect(&C.station,index,pass,len);
+ return 1;
+}
+int falcon_rtl_native_connect(falcon_size index,const falcon_u8 *pass,falcon_size len){
+ return prepare_connect(index)&&falcon_station_connect(&C.station,index,pass,len);
+}
+int falcon_rtl_native_connect_pmk(falcon_size index,const falcon_u8 pmk[32]){
+ return prepare_connect(index)&&falcon_station_connect_pmk(&C.station,index,pmk);
 }

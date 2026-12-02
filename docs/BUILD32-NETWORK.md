@@ -1,0 +1,3 @@
+# Desktop network recovery
+
+Network Center (app 21): F5 scan, select visible WPA2 SSID, Enter password, F6 disconnect, F7 wired RTL8139 DHCP. Explicit scanning releases the old association and route. No password stored; one authenticated PMK remains in volatile session RAM for up to five automatic reconnect attempts, using a fresh nonce and a fresh scan. Installer uses the same controller. Changing interfaces invalidates old TCP sockets/ARP/DNS state. This release does not add WPA3, hidden SSIDs, other Wi-Fi chipsets or a new physical Ethernet controller driver. RTL8139 media link and DHCP are checked explicitly; physical HP validation required. DMA safety gates and finite cold restart banks remain intact.

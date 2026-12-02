@@ -48,6 +48,7 @@ int falcon_station_init(struct falcon_wifi_station *,const struct falcon_wifi_ra
 int falcon_station_scan(struct falcon_wifi_station *);
 const char *falcon_station_error_text(const struct falcon_wifi_station *);
 int falcon_station_connect(struct falcon_wifi_station *,falcon_size,const falcon_u8 *,falcon_size);
+int falcon_station_connect_pmk(struct falcon_wifi_station *,falcon_size,const falcon_u8 [32]);
 void falcon_station_poll(struct falcon_wifi_station *,falcon_wifi_ethernet_rx,void *);
 int falcon_station_send(struct falcon_wifi_station *,const falcon_u8 *,falcon_size);
 void falcon_station_disconnect(struct falcon_wifi_station *);

@@ -39,6 +39,7 @@ typedef struct {
 static tcp_conn_t CONNECTIONS[TCP_SOCKETS];
 static tcp_conn_t *ACTIVE=&CONNECTIONS[0];
 #define C (*ACTIVE)
+void native_tcp_reset_all(void){k_memset(CONNECTIONS,0,sizeof CONNECTIONS);}
 static u16 get16(const u8 *p){return (u16)(((u16)p[0]<<8)|p[1]);}
 static u32 get32(const u8 *p){return ((u32)p[0]<<24)|((u32)p[1]<<16)|((u32)p[2]<<8)|p[3];}
 static void put16(u8 *p,u16 n){p[0]=(u8)(n>>8);p[1]=(u8)n;}
@@ -223,7 +224,7 @@ i32 native_tcp_write(const u8 *data,u32 length){
 i32 native_tcp_read(u8 *out,u32 cap,u32 timeout_ticks){
     if(!out||!cap||C.phase==TCP_CLOSED||C.phase==TCP_ERROR)return -1;
     u32 started=g_ticks;
-    while(!C.used && !C.peer_fin && g_ticks-started<timeout_ticks)
+    while(!C.used && !C.peer_fin && C.phase!=TCP_CLOSED && C.phase!=TCP_ERROR && native_net_ready() && g_ticks-started<timeout_ticks)
         native_net_poll();
     if(!C.used)return C.peer_fin?0:-1;
     u32 bytes=C.used<cap?C.used:cap;

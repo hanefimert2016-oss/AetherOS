@@ -771,6 +771,18 @@ bool native_net_bind_wifi(struct falcon_wifi_station *);
 void native_net_unbind_wifi(struct falcon_wifi_station *);
 bool native_net_ready(void);
 bool native_net_is_wifi(void);
+bool native_net_wifi_bound(const struct falcon_wifi_station*);
+void native_tcp_reset_all(void);
+/* Desktop network center; PMK retained only in volatile session memory. */
+void network_center_tick(void);
+void network_center_forget(void);
+bool network_center_scan(void);
+bool network_center_connect(u32,const u8*,u32);
+bool network_center_wired(void);
+void network_center_disconnect(void);
+const char *network_center_status(void);
+bool network_center_busy(void);
+bool rtl8139_link_up(void);
 const u8 *native_net_mac(void);
 void native_net_poll(void);
 /* Guest-native TCP IPv4 client, single connection, QEMU-first. */

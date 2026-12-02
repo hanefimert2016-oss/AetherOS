@@ -10,6 +10,7 @@ extern const u8 *rtl8139_mac(void);
 extern bool rtl8139_send(const u8 *,u32);
 extern void rtl8139_poll(void (*)(const u8 *,u32));
 extern void native_tcp_receive(const u8 *ip,u32 total);
+extern void native_tcp_reset_all(void);
 extern void native_dhcp_receive(const u8 *payload,u32 length);
 
 static u8 guest_ip[4]={10,0,2,15};
@@ -38,6 +39,7 @@ const u8 *native_net_mac(void){return wifi ? wifi->radio.mac : rtl8139_mac();}
 static void wifi_clear_route(void){
     k_memset(guest_ip,0,4);k_memset(guest_mask,0,4);k_memset(gateway_ip,0,4);
     k_memset(dns_ip,0,4);peer_known=false;dns_waiting=false;dns_received=false;echo_seen=false;
+    native_tcp_reset_all();
 }
 /* Explicit attachment of an authenticated, caller-owned station only.
  * Do not silently switch a live Ethernet interface or existing sockets.
@@ -45,9 +47,10 @@ static void wifi_clear_route(void){
 bool native_net_bind_wifi(struct falcon_wifi_station *s){
     if(!s||!s->initialized||s->state!=FWS_UP||!s->radio.ready(s->radio.ctx))return false;
     if(wifi==s)return true;
-    if(wifi||rtl8139_ready())return false;
+    if(wifi)return false; /* explicitly selected Wi-Fi supersedes wired routing */
     wifi=s;wifi_was_up=true;wifi_clear_route();net_backend_changed();return true;
 }
+bool native_net_wifi_bound(const struct falcon_wifi_station*s){return s&&wifi==s;}
 void native_net_unbind_wifi(struct falcon_wifi_station *s){
     if(wifi!=s||!s)return;
     wifi_clear_route();wifi=0;wifi_was_up=false;

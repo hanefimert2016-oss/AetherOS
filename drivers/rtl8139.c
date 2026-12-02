@@ -74,6 +74,8 @@ bool rtl8139_init(void){
     return false;
 }
 bool rtl8139_ready(void){return ready;}
+/* Media Status Register bit 2 is active-low link. No fake link indication. */
+bool rtl8139_link_up(void){return ready&&!(inb(io_base+0x58)&4u);}
 const u8 *rtl8139_mac(void){return mac;}
 bool rtl8139_send(const u8 *payload,u32 length){
     if(!ready||!payload||length<14||length>1514)return false;

@@ -61,7 +61,9 @@ int main(void){
  m.now+=FALCON_SCAN_DWELL_MS;falcon_station_poll(&s,0,0);
  m.now+=FALCON_SCAN_DWELL_MS;falcon_station_poll(&s,0,0);
  assert(s.state==FWS_SCAN_DONE&&s.count==1);
- assert(falcon_station_connect(&s,0,(const falcon_u8*)"password",8));
+ falcon_u8 cached[32];memset(cached,0x51,sizeof cached);
+ assert(falcon_station_connect_pmk(&s,0,cached));
+ assert(!memcmp(s.link.wpa.pmk,cached,32));
  for(unsigned k=1;k<=FALCON_AUTH_ATTEMPTS;k++){m.now+=FALCON_AUTH_RETRY_MS;falcon_station_poll(&s,0,0);}
  assert(s.state==FWS_ERROR&&s.error==FWS_E_TIMEOUT&&s.failed_link==FALCON_LINK_AUTH);
  assert(falcon_station_scan(&s));

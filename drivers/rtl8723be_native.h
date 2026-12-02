@@ -16,4 +16,5 @@ struct falcon_rtl_rx_stats {
 int falcon_rtl_native_rx_stats(struct falcon_rtl_rx_stats*);
 void falcon_rtl_native_stop(void);
 int falcon_rtl_native_connect(falcon_size,const falcon_u8 *,falcon_size);
+int falcon_rtl_native_connect_pmk(falcon_size,const falcon_u8 [32]);
 #endif

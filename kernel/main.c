@@ -755,7 +755,8 @@ void long_start(u64 magic, u64 info_ptr)
         }
 #endif
         g_tick++;
-        native_net_poll(); /* native RTL8139 ARP/IPv4 receiver, bounded polling */
+        native_net_poll(); /* poll current authenticated interface */
+        network_center_tick(); /* recover lost station only outside blocking protocol callbacks */
         fvm_tick();        /* cooperative, bounded application scheduling */
         /* One bounded copy-on-write SHFS record at most every 0.1 seconds. */
         if ((g_tick % 5u) == 0u) pfs_sync_step();
