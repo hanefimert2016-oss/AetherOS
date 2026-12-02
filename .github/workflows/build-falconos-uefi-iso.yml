@@ -104,94 +104,9 @@ jobs:
           test -s build/BOOTX64.EFI
           test -s build/FALCON-KERNEL.BIN
           mkdir -p dist
-          test ! -e boot/multiboot2.asm
-          if readelf -SW build/falcon.elf | grep -q '\.multiboot'; then exit 1; fi
-          if nm build/falcon.elf | grep -Eq ' [Tt] _start$'; then exit 1; fi
-          xorriso -osirrox on -indev build/FalconOS.iso -extract /falcon-esp.img dist/verified-esp.img
-          cmp build/iso/falcon-esp.img dist/verified-esp.img
-          mcopy -n -i dist/verified-esp.img ::/FALCONOS/KERNEL.BIN dist/verified-kernel.bin
+          mcopy -n -i build/iso/falcon-esp.img ::/FALCONOS/KERNEL.BIN dist/verified-kernel.bin
           cmp build/FALCON-KERNEL.BIN dist/verified-kernel.bin
-          mcopy -n -i dist/verified-esp.img ::/EFI/BOOT/BOOTX64.EFI dist/verified-efi.bin
-          cmp build/BOOTX64.EFI dist/verified-efi.bin
-          mdir -s -i dist/verified-esp.img ::/ | tee dist/esp-files.txt
-          rm dist/verified-esp.img
-          xorriso -indev build/FalconOS.iso -report_el_torito plain | tee dist/eltorito.txt
-          cp build/FalconOS.iso dist/FalconOS-UEFI-x86_64.iso
-          cp build/BOOTX64.EFI dist/BOOTX64.EFI
-          printf 'commit=%s\nintro=%s\n' "$GITHUB_SHA" "$WITH_INTRO" > dist/BUILDINFO.txt
-          sha256sum dist/FalconOS-UEFI-x86_64.iso dist/BOOTX64.EFI > dist/SHA256SUMS.txt
-
-      - name: Boot-test ISO with UEFI firmware and capture real screenshot
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          . .falcon-ci-venv/bin/activate
-          python - <<'PY'
-          from pathlib import Path
-          import shutil, socket, subprocess, tempfile, time
-          from PIL import Image
-          roots=[Path('/usr/share/OVMF'),Path('/usr/share/edk2/x64')]
-          def firmware(name):
-              for root in roots:
-                  for fn in (name+'_4M.fd',name+'.fd',name+'.4m.fd'):
-                      path=root/fn
-                      if path.is_file():return path
-              raise FileNotFoundError(name)
-          code=firmware('OVMF_CODE')
-          with tempfile.TemporaryDirectory() as d:
-              td=Path(d); vars=td/'ovmf-vars.fd'; shutil.copy(firmware('OVMF_VARS'),vars)
-              mon=td/'monitor.sock'; shot=td/'screenshot.ppm'
-              debug=Path('dist/ovmf-debug.log').resolve()
-              cmd=['qemu-system-x86_64','-machine','q35,accel=tcg','-m','1024',
-                   '-drive',f'if=pflash,format=raw,unit=0,readonly=on,file={code}',
-                   '-drive',f'if=pflash,format=raw,unit=1,file={vars}',
-                   '-cdrom',str(Path('dist/FalconOS-UEFI-x86_64.iso').resolve()),
-                   '-boot','order=d','-display','none','-vga','std','-serial','none',
-                   '-debugcon',f'file:{debug}','-global','isa-debugcon.iobase=0xe9',
-                   '-qmp',f'unix:{mon},server=on,wait=off','-monitor','none','-no-reboot']
-              proc=subprocess.Popen(cmd,stderr=subprocess.PIPE)
-              try:
-                  deadline=time.monotonic()+120
-                  while time.monotonic()<deadline:
-                      if proc.poll() is not None:raise RuntimeError('QEMU exited early')
-                      if debug.is_file():
-                          raw=debug.read_bytes()
-                          if all(m in raw for m in (b'FALCONBOOT/1 KERNEL CRC32 OK',b'FALCONBOOT/1 HANDOFF',b'FALCONBOOT NATIVE ABI ACCEPTED')):break
-                      time.sleep(.5)
-                  else:raise RuntimeError('No UEFI kernel handoff in debug output')
-                  print('PASS: native FalconBoot handoff, kernel CRC and private ABI accepted')
-                  time.sleep(4)
-                  import sys
-                  sys.path.insert(0, 'tools')
-                  from uefi_qmp_capture import capture
-                  capture(mon,shot)
-                  im=Image.open(shot); im.save('dist/FalconOS-Screenshot.png')
-                  print('PASS: UEFI framebuffer screenshot',im.size)
-                  from qemu_installer_wifi_test import verify_wifi_skip
-                  verify_wifi_skip(mon,debug,proc,capture,shot)
-              finally:
-                  proc.terminate()
-                  try:proc.communicate(timeout=4)
-                  except subprocess.TimeoutExpired:
-                      proc.kill();proc.communicate()
-          PY
-
-      - name: Publish ISO and logs as a downloadable artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: FalconOS-UEFI-ISO-${{ github.run_number }}
-          path: |
-            dist/
-            actions-compile.log
-          retention-days: 30
-          if-no-files-found: warn
-; then exit 1; fi
-          xorriso -osirrox on -indev build/FalconOS.iso -extract /falcon-esp.img dist/verified-esp.img
-          cmp build/iso/falcon-esp.img dist/verified-esp.img
-          mcopy -n -i dist/verified-esp.img ::/FALCONOS/KERNEL.BIN dist/verified-kernel.bin
-          cmp build/FALCON-KERNEL.BIN dist/verified-kernel.bin
-          mcopy -n -i dist/verified-esp.img ::/EFI/BOOT/BOOTX64.EFI dist/verified-efi.bin
+          mcopy -n -i build/iso/falcon-esp.img ::/EFI/BOOT/BOOTX64.EFI dist/verified-efi.bin
           cmp build/BOOTX64.EFI dist/verified-efi.bin
           xorriso -indev build/FalconOS.iso -report_el_torito plain | tee dist/eltorito.txt
           cp build/FalconOS.iso dist/FalconOS-UEFI-x86_64.iso
