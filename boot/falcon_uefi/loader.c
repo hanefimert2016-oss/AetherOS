@@ -1,11 +1,12 @@
 /* FalconBoot/1: FalconOS-owned UEFI x86_64 bootloader.
  * No GRUB/Limine/shim. Boots the fixed-address ELF-derived kernel image,
- * constructs Multiboot2-compatible GOP/RAM descriptors, exits firmware,
+ * constructs FalconBoot private GOP/RAM descriptors, exits firmware,
  * installs private identity page tables and jumps into native long_start.
  * Experimental QEMU OVMF only. Do not install on physical disks.
  */
 #include "uefi.h"
 #include "wifi_probe.h"
+#include "../falcon_boot_abi.h"
 static struct falcon_wifi_boot_record wifi_boot_record;
 #ifndef FALCON_KERNEL_BYTES
 #error "Pass FALCON_KERNEL_BYTES"
@@ -13,9 +14,12 @@ static struct falcon_wifi_boot_record wifi_boot_record;
 #ifndef FALCON_KERNEL_ENTRY
 #error "Pass FALCON_KERNEL_ENTRY"
 #endif
+#ifndef FALCON_KERNEL_CRC32
+#error "Pass FALCON_KERNEL_CRC32"
+#endif
 #define KBASE 0x02000000ULL
 #define KSIZE (64ULL*1024*1024)
-#define BOOTINFO_LEN 32768ULL
+#define BOOTINFO_LEN FALCON_BOOT_MAX_BYTES
 #define MAPBUF_LEN 65536ULL
 typedef STATUS (*HANDLE_PROTOCOL)(HANDLE,const GUID*,void**);
 typedef STATUS (*LOCATE_PROTOCOL)(const GUID*,void*,void**);
@@ -49,9 +53,10 @@ static uint8_t*make_tag(uint32_t type,uint32_t len){
 }
 static uint64_t pages(uint64_t base,uint64_t size,int anywhere){
     ALLOCATE_PAGES f=EFI_FN(bs,2,ALLOCATE_PAGES);
-    uint64_t at=base;
-    if(f(anywhere?0u:2u,2u,(size+4095u)/4096u,&at)!=0)return 0;
-    return at>=0x100000000ULL?0:at;
+    uint64_t at=anywhere?0xffffffffULL:base;
+    uint64_t count=(size+4095u)/4096u;
+    if(!count||f(anywhere?1u:2u,2u,count,&at)!=0)return 0;
+    return at>=0x100000000ULL||count*4096u>0x100000000ULL-at?0:at;
 }
 static const uint8_t FONT[][6]={
 {65,0x7e,0x11,0x11,0x11,0x7e},{66,0x7f,0x49,0x49,0x49,0x36},
@@ -119,16 +124,26 @@ static int select_video(void){
     }
     if(chosen==0xffffffffu || ((SET_MODE)gop->set)(gop,chosen))return 0;
     GOPMODE*m=gop->mode;
-    if(!m->info||m->info->pixel_format!=1||m->base>=0x100000000ULL)return 0;
+    if(!m->info||m->info->pixel_format!=1||!m->base||m->base>=0x100000000ULL||
+       m->info->width<1024||m->info->width>2560||m->info->height<768||m->info->height>1440||
+       m->info->scanline<m->info->width||m->info->scanline>0x3fffffffu)return 0;
     framebuffer=m->base;width=m->info->width;height=m->info->height;
     pitch=m->info->scanline*4u;
-    if(framebuffer+(uint64_t)pitch*height>0x100000000ULL)return 0;
+    if((uint64_t)pitch*height>0x100000000ULL-framebuffer||(uint64_t)pitch*height>m->size)return 0;
     return 1;
+}
+/* Accidental corruption detection, not cryptographic authentication. */
+static uint32_t crc32(const uint8_t*p,uint64_t n){
+ uint32_t c=0xffffffffu;
+ while(n--){c^=*p++;for(unsigned i=0;i<8;i++)c=(c>>1)^(0xedb88320u&(0u-(c&1u)));}
+ return ~c;
 }
 static int load_image(HANDLE image){
     HANDLE_PROTOCOL hp=EFI_FN(bs,16,HANDLE_PROTOCOL);
     LOADED *li=0;FS*fs=0;FILEP*root=0,*file=0;
     if(hp(image,&ID_LOADED,(void**)&li)||!li)return 0;
+    uint64_t image_base=(uint64_t)(uintptr_t)li->image_base;
+    if(!image_base||image_base>=0x100000000ULL||!li->image_size||li->image_size>0x100000000ULL-image_base)return 0;
     if(hp(li->device,&ID_FS,(void**)&fs)||!fs)return 0;
     if(((OPEN_VOLUME)fs->open_volume)(fs,&root)||!root)return 0;
     static const CHAR16 path[]=L"\\FALCONOS\\KERNEL.BIN";
@@ -136,11 +151,14 @@ static int load_image(HANDLE image){
         ((CLOSE_FILE)root->close)(root);return 0;
     }
     int ok=0;
-    if(FALCON_KERNEL_BYTES<=KSIZE && pages(KBASE,KSIZE,0)==KBASE){
+    if(FALCON_KERNEL_BYTES>0&&FALCON_KERNEL_BYTES<=KSIZE&&
+       FALCON_KERNEL_ENTRY>=KBASE&&FALCON_KERNEL_ENTRY-KBASE<FALCON_KERNEL_BYTES&&pages(KBASE,KSIZE,0)==KBASE){
         clear((void*)(uintptr_t)KBASE,KSIZE);
         uint64_t n=FALCON_KERNEL_BYTES;
         ok=(((READ_FILE)file->read)(file,&n,(void*)(uintptr_t)KBASE)==0 &&
             n==FALCON_KERNEL_BYTES);
+        if(ok){uint8_t extra;uint64_t tail=1;ok=(((READ_FILE)file->read)(file,&tail,&extra)==0&&tail==0&&
+            crc32((const uint8_t*)(uintptr_t)KBASE,n)==FALCON_KERNEL_CRC32);}
     }
     ((CLOSE_FILE)file->close)(file);
     ((CLOSE_FILE)root->close)(root);
@@ -165,44 +183,50 @@ static uint32_t memory_kind(uint32_t e){
     if(e==10)return 4;
     return 2;
 }
-static void prepare_info(uint8_t*mem,uint64_t size,uint64_t stride){
+static int prepare_info(uint8_t*mem,uint64_t size,uint64_t stride){
+    if(stride<sizeof(MEMDESC)||size%stride||!size||size>MAPBUF_LEN)return 0;
     bootinfo=(uint8_t*)(uintptr_t)info_addr;clear(bootinfo,BOOTINFO_LEN);
     mbpos=8;
-    uint8_t*fb=make_tag(8,38);
-    if(fb){
-        w64(fb+8,framebuffer);w32(fb+16,pitch);w32(fb+20,width);w32(fb+24,height);
-        fb[28]=32;fb[29]=1;
-        fb[32]=16;fb[33]=8;fb[34]=8;fb[35]=8;fb[36]=0;fb[37]=8;
-    }
+    uint8_t*fb=make_tag(FALCON_BOOT_TAG_FB,sizeof(struct falcon_boot_fb));
+    if(!fb)return 0;
+    w64(fb+8,framebuffer);w32(fb+16,pitch);w32(fb+20,width);w32(fb+24,height);
+    fb[28]=32;fb[29]=1;
+    fb[32]=16;fb[33]=8;fb[34]=8;fb[35]=8;fb[36]=0;fb[37]=8;
     uint32_t n=(uint32_t)(size/stride);
-    if(n>120)n=120;
-    uint8_t*mm=make_tag(6,16+n*24u);
-    if(mm){
-        w32(mm+8,24);w32(mm+12,0);
-        uint32_t count=0;
-        for(uint32_t i=0;i<n;i++){
-            MEMDESC*e=(MEMDESC*)(mem+(uint64_t)i*stride);
-            if(e->pages==0)continue;
-            uint8_t*d=mm+16+count*24u;
-            w64(d,e->physical);w64(d+8,e->pages*4096u);
-            w32(d+16,memory_kind(e->type));w32(d+20,0);count++;
-        }
-        w32(mm+4,16+count*24u);
-        mbpos=pad8((uint32_t)(mm-bootinfo)+16+count*24u);
+    if(n>(BOOTINFO_LEN-8-40-16-8-sizeof wifi_boot_record-16)/24)return 0;
+    uint8_t*mm=make_tag(FALCON_BOOT_TAG_MEMORY,16+n*24u);
+    if(!mm)return 0;
+    w32(mm+8,24);w32(mm+12,0);
+    uint32_t count=0;
+    for(uint32_t i=0;i<n;i++){
+        MEMDESC*e=(MEMDESC*)(mem+(uint64_t)i*stride);
+        if(e->pages==0)continue;
+        if(e->pages>UINT64_MAX/4096u||e->physical>UINT64_MAX-e->pages*4096u)return 0;
+        uint8_t*d=mm+16+count*24u;
+        w64(d,e->physical);w64(d+8,e->pages*4096u);
+        w32(d+16,memory_kind(e->type));w32(d+20,0);count++;
     }
+    w32(mm+4,16+count*24u);
+    mbpos=pad8((uint32_t)(mm-bootinfo)+16+count*24u);
     falcon_uefi_wifi_direct(st,mem,size,stride,pgtable,&wifi_boot_record);
     uint8_t*wr=make_tag(FALCON_WIFI_BOOT_TAG,8+sizeof wifi_boot_record);
-    if(wr)cp(wr+8,&wifi_boot_record,sizeof wifi_boot_record);
-    make_tag(0,8);w32(bootinfo,mbpos);w32(bootinfo+4,0);
+    if(!wr)return 0;
+    cp(wr+8,&wifi_boot_record,sizeof wifi_boot_record);
+    if(!make_tag(FALCON_BOOT_TAG_END,8))return 0;
+    w32(bootinfo,mbpos);w32(bootinfo+4,FALCON_BOOT_ABI_VERSION);
+    return falcon_boot_validate(bootinfo,BOOTINFO_LEN);
 }
 STATUS EfiMain(HANDLE image,ST*system){
     st=system;bs=system->boot;
     trace("FALCONBOOT/1 START\n");
+    uint64_t cr4;__asm__ volatile("mov %%cr4,%0":"=r"(cr4));
+    if(cr4&(1ull<<12)){trace("FALCONBOOT/1 FAIL LA57\n");return 1;}
     if(!select_video()){trace("FALCONBOOT/1 FAIL GOP\n");return 1;}
     trace("FALCONBOOT/1 GOP\n");
     paint_loader();
     if(!load_image(image)){trace("FALCONBOOT/1 FAIL KERNEL ADDRESS/READ\n");return 2;}
     trace("FALCONBOOT/1 KERNEL\n");
+    trace("FALCONBOOT/1 KERNEL CRC32 OK\n");
     info_addr=pages(0,BOOTINFO_LEN,1);
     map_addr=pages(0,MAPBUF_LEN,1);
     stack=pages(0,65536u,1);
@@ -220,7 +244,9 @@ STATUS EfiMain(HANDLE image,ST*system){
         uint64_t n=MAPBUF_LEN,key=0,stride=0;uint32_t version=0;
         if(get(&n,(MEMDESC*)(uintptr_t)map_addr,&key,&stride,&version) ||
            !stride||n>MAPBUF_LEN){trace("FALCONBOOT/1 FAIL MEMMAP\n");return 4;}
-        prepare_info((uint8_t*)(uintptr_t)map_addr,n,stride);
+        if(!prepare_info((uint8_t*)(uintptr_t)map_addr,n,stride)){
+            trace("FALCONBOOT/1 FAIL PRIVATE ABI\n");return 4;
+        }
         if(exit_boot(image,key)==0){
             trace("FALCONBOOT/1 HANDOFF\n");
             falcon_jump_to_kernel((uint64_t)FALCON_KERNEL_ENTRY,

@@ -1,12 +1,11 @@
 /* =============================================================================
  *  FalconOS — kernel entry & dispatcher  (FalconOS 1, x86_64 long mode)
  * -----------------------------------------------------------------------------
- *  Boot stub (boot/multiboot2.asm) flips the CPU into long mode and tail-calls
- *  `long_start` with the multiboot magic in EDI and the info-pointer in ESI
- *  (System-V AMD64).  We forward to `kernel_main`.
+ *  FalconBoot UEFI passes the private ABI magic in RDI and boot-info pointer
+ *  in RSI (System-V AMD64) to the native long_start entry.
  *
  *  Boot sequence:
- *      1. parse Multiboot2 (framebuffer + memory map)
+ *      1. parse FalconBoot private framebuffer and firmware memory map
  *      2. install GDT/PIC/IDT/PIT, init mouse + native driver startup
  *      3. enable interrupts (sti)
  *      4. play boot splash (~700 ms, light/dark-aware fade)
@@ -23,28 +22,8 @@
 #include "shfs.h"  /* RAM filesystem and persistent FalconFS mount/sync API */
 #include "version.h"
 #include "rtl8723be_boot_record.h"
+#include "../boot/falcon_boot_abi.h"
 extern void falcon_wifi_boot_record_take(const void*,u32);
-
-#define MB2_MAGIC_BOOT      0x36D76289u
-#define MB2_TAG_END         0
-#define MB2_TAG_FRAMEBUFFER 8
-
-typedef struct __attribute__((packed)) {
-    u32 type;
-    u32 size;
-} mb2_tag_t;
-
-typedef struct __attribute__((packed)) {
-    u32 type;
-    u32 size;
-    u64 addr;
-    u32 pitch;
-    u32 width;
-    u32 height;
-    u8  bpp;
-    u8  fb_type;
-    u16 reserved;
-} mb2_fb_t;
 
 volatile u32      g_tick = 0;
 /* One desktop only: Developer shell mode has been retired. */
@@ -53,28 +32,25 @@ volatile bool g_panic = false;
 char          g_panic_msg[80];
 
 /* --------------------------------------------------------------------------- */
-static void parse_multiboot(u64 magic, u64 info_ptr)
+static bool parse_falcon_boot(u64 magic, u64 info_ptr)
 {
-    if ((u32)magic != MB2_MAGIC_BOOT || !info_ptr) return;
-
-    u8 *p = (u8 *)(uintptr_t)info_ptr;
-    u32 total = *(u32 *)p;
-    u8 *end = p + total;
-    p += 8;
-
-    while (p < end) {
-        mb2_tag_t *t = (mb2_tag_t *)p;
-        if ((u32)(end-p)<8u || t->size < 8u || t->size > (u32)(end-p)) break;
-        if (t->type == MB2_TAG_END) break;
-        if (t->type == FALCON_WIFI_BOOT_TAG) falcon_wifi_boot_record_take(p+8,t->size-8);
-        if (t->type == MB2_TAG_FRAMEBUFFER && t->size >= sizeof(mb2_fb_t)) {
-            mb2_fb_t *f = (mb2_fb_t *)t;
-            gfx_init((void *)(uintptr_t)f->addr, f->width, f->height, f->pitch, f->bpp);
+    if(magic!=FALCON_BOOT_MAGIC||!info_ptr||
+       info_ptr>0x100000000ULL-FALCON_BOOT_MAX_BYTES)return false;
+    const u8 *base=(const u8 *)(uintptr_t)info_ptr;
+    if(!falcon_boot_validate(base,FALCON_BOOT_MAX_BYTES))return false;
+    const struct falcon_boot_header *h=(const void*)base;
+    for(u32 off=8;off<h->total;){
+        const struct falcon_boot_tag *t=(const void*)(base+off);
+        if(t->type==FALCON_BOOT_TAG_END)break;
+        if(t->type==FALCON_WIFI_BOOT_TAG)falcon_wifi_boot_record_take(base+off+8,t->size-8);
+        if(t->type==FALCON_BOOT_TAG_FB){
+            const struct falcon_boot_fb *f=(const void*)t;
+            gfx_init((void *)(uintptr_t)f->addr,f->width,f->height,f->pitch,f->bpp);
         }
-        p += (t->size + 7) & ~7u;
+        off+=(t->size+7u)&~7u;
     }
-
     mmap_parse((uptr)info_ptr);
+    return FB.pixels!=0;
 }
 
 /* --------------------------------------------------------------------------- */
@@ -440,14 +416,19 @@ static void modal_loop(pred_fn done, render_fn ren, key_fn ki)
 }
 
 /* --------------------------------------------------------------------------- */
-/* Long-mode entry point — called from boot/multiboot2.asm with arguments
- * already in RDI / RSI per System-V.  We promote to u64 for clarity.        */
+/* Sole native kernel entry: FalconBoot passes RDI / RSI per System-V. */
 void long_start(u64 magic, u64 info_ptr)
 {
 #ifdef FALCON_QEMU_TLS_TEST
     outb(0xE9,'0'); /* physical kernel entry */
 #endif
-    parse_multiboot(magic, info_ptr);
+    if(!parse_falcon_boot(magic,info_ptr)){
+        const char *s="FALCONBOOT NATIVE ABI REJECTED\n";
+        for(;*s;s++)outb(0xe9,(u8)*s);
+        for(;;)__asm__ volatile("cli; hlt");
+    }
+    const char *abi="FALCONBOOT NATIVE ABI ACCEPTED\n";
+    for(;*abi;abi++)outb(0xe9,(u8)*abi);
 #ifdef FALCON_QEMU_TLS_TEST
     outb(0xE9,'1'); /* framebuffer parsed */
 #endif
@@ -768,6 +749,4 @@ void long_start(u64 magic, u64 info_ptr)
     }
 }
 
-/* Compatibility shim: old 32-bit entry expected `kernel_main(magic, info)`
- * with u32 args.  Some tooling may still reference it; forward to long_start. */
-void kernel_main(u64 magic, u64 info_ptr) { long_start(magic, info_ptr); }
+/* FalconBoot is the sole supported kernel entry. */

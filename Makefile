@@ -4,22 +4,20 @@
 #  Targets:
 #    all            build the kernel ELF (default)
 #    start / everything  build ISO + QEMU with safe 4G raw demo disk (tek komut)
-#    iso            wrap kernel.elf into a bootable GRUB ISO
+#    iso            build the native FalconBoot UEFI ISO
 #    run            same as run-disk (persistent raw test disk)
 #    run-disk-ephemeral  QEMU -snapshot (guest writes discarded on exit)
-#    run-fb         boot kernel.elf directly via QEMU's -kernel (faster iter)
+#    run-fb         boot FalconBoot UEFI ISO in QEMU
 #    run-headless   ISO + disk, no display
 #    font           regenerate kernel/font_data.c from DejaVu (requires Pillow)
 #    clean          remove all build artefacts
 #
 #  Architecture:
 #    make iso ARCH=x86_64 (default)   →  64-bit long-mode kernel
-#    make iso ARCH=i386               →  32-bit legacy build (v4-compatible)
 #
 #  Resolution:
 #    The kernel always builds with a 2560 × 1440 back buffer so a single
-#    ISO can boot at HD / FHD / 2K — pick the size from the GRUB menu, or
-#    change it any time at runtime from Settings → Resolution.
+#    FalconBoot selects a supported GOP resolution; adjust it in Settings.
 # =============================================================================
 
 ARCH        ?= x86_64
@@ -34,16 +32,8 @@ CFLAGS_ARCH := -m64 -mno-red-zone -mcmodel=kernel \
                -mno-mmx -mno-sse -mno-sse2 -mno-3dnow
 LDFLAGS_ARCH:= -m elf_x86_64
 NASMFMT     := elf64
-else ifeq ($(ARCH),i386)
-CC          := gcc
-LD          := ld
-NASM        := nasm
-QEMU        := qemu-system-i386
-CFLAGS_ARCH := -m32
-LDFLAGS_ARCH:= -m elf_i386
-NASMFMT     := elf32
 else
-$(error ARCH must be one of: x86_64, i386 (got '$(ARCH)'))
+$(error FalconBoot supports only ARCH=x86_64 (got '$(ARCH)'))
 endif
 
 # ---- back-buffer geometry  (fixed at the maximum we ship) -------------------
@@ -100,7 +90,7 @@ NASMFLAGS   := -f $(NASMFMT) -DFB_W=$(FB_W) -DFB_H=$(FB_H) $(RING3_DEFS)
 
 C_SRCS      := $(filter-out kernel/contour_font_data.c,$(wildcard kernel/*.c)) kernel/contour_font_data.c $(wildcard drivers/*.c)
 C_OBJS      := $(C_SRCS:%.c=$(BUILD)/%.o)
-ASM_OBJS    := $(BUILD)/boot/multiboot2.o $(BUILD)/boot/isr.o
+ASM_OBJS    := $(BUILD)/boot/isr.o
 
 KERNEL      := $(BUILD)/falcon.elf
 ISO         := $(BUILD)/FalconOS.iso
@@ -210,6 +200,7 @@ endif
 # Original Realtek v36 firmware embedded without modification.
 $(BUILD)/rtl8723be_firmware.inc: firmware/rtl8723befw_36.bin tools/embed_rtl8723be_fw.py | $(BUILD)
 	python3 tools/embed_rtl8723be_fw.py $< $@
+$(BUILD)/kernel/main.o $(BUILD)/kernel/mmap.o: boot/falcon_boot_abi.h
 $(BUILD)/drivers/rtl8723be_native.o: drivers/rtl8723be_bsd_tables.inc
 $(BUILD)/drivers/rtl8723be_firmware.o: $(BUILD)/rtl8723be_firmware.inc
 $(BUILD)/drivers/rtl8723be_firmware.o: CFLAGS += -I$(BUILD)
@@ -229,10 +220,11 @@ $(KERNEL_BIN): $(KERNEL)
 	objcopy -O binary $(KERNEL) $@
 	@test $$(wc -c < $@) -lt 67108864 || { echo "Kernel exceeds FalconBoot reserved 64MiB"; exit 1; }
 
-$(UEFI_EFI): $(KERNEL_BIN) boot/falcon_uefi/loader.c boot/falcon_uefi/uefi.h boot/falcon_uefi/handoff.S boot/falcon_uefi/wifi_probe.c boot/falcon_uefi/wifi_probe.h drivers/rtl8723be_boot_record.h
+$(UEFI_EFI): $(KERNEL_BIN) boot/falcon_uefi/loader.c boot/falcon_uefi/uefi.h boot/falcon_uefi/handoff.S boot/falcon_uefi/wifi_probe.c boot/falcon_uefi/wifi_probe.h drivers/rtl8723be_boot_record.h boot/falcon_boot_abi.h
 	$(UEFI_CLANG) -target x86_64-pc-windows-msvc -ffreestanding -fshort-wchar -fno-stack-protector -fno-builtin -mno-red-zone -Wall -Wextra \
 	  -DFALCON_KERNEL_BYTES=$$(wc -c < $(KERNEL_BIN)) \
-	  -DFALCON_KERNEL_ENTRY=0x$$(nm -n $(KERNEL) | awk '$$3=="long_start"{print $$1;exit}')ULL \
+	  -DFALCON_KERNEL_ENTRY=0x$(nm -n $(KERNEL) | awk '$3=="long_start"{print $1;exit}')ULL \
+	  -DFALCON_KERNEL_CRC32=$(python3 -c 'import sys,zlib;print("0x%08x" % zlib.crc32(open(sys.argv[1],"rb").read()))' $(KERNEL_BIN))u \
 	  -c boot/falcon_uefi/loader.c -o $(BUILD)/falcon-loader.obj
 	$(UEFI_CLANG) -target x86_64-pc-windows-msvc -ffreestanding -fshort-wchar -fno-stack-protector -fno-builtin -mno-red-zone -Wall -Wextra -c boot/falcon_uefi/wifi_probe.c -o $(BUILD)/falcon-wifi-probe.obj
 	$(UEFI_CLANG) -target x86_64-pc-windows-msvc -c boot/falcon_uefi/handoff.S -o $(BUILD)/falcon-handoff.obj

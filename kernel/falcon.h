@@ -328,7 +328,7 @@ u32   k_parse_hex(const char *s);
  * Returns byte count written to out (1..3), or 0 if key is not printable. */
 i32   key_to_utf8(i32 key, char out[4]);
 
-/* ---- multiboot2 memory map ------------------------------------------------ */
+/* ---- FalconBoot native memory map ---------------------------------------- */
 typedef struct { u64 base; u64 length; u32 type; } mmap_entry_t;
 #define MMAP_MAX 24
 extern mmap_entry_t MMAP[MMAP_MAX];
