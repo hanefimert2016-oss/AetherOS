@@ -50,6 +50,8 @@ void network_center_disconnect(void){
 }
 bool network_center_wired(void){
     network_center_disconnect();
+    extern void net_backend_changed(void);
+    net_backend_changed(); /* retry previously absent devices on explicit F7 */
     if(!net_init()){status="No supported Ethernet device";return false;}
     u32 started=pit_ms();while(!native_net_wired_link()&&pit_ms()-started<1500u)pit_sleep(10);
     if(!native_net_wired_link()){status="No active supported Ethernet link";return false;}

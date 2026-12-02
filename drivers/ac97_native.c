@@ -8,7 +8,9 @@ const char*audio_pcm_status(void){return status;}
 bool audio_pcm_test(void){
  u32 a;u16 nam,nabm;
  if(unsafe){status="AC97 DMA shutdown failed; reboot required";return false;}
- if(!qp_find(0x24158086u,0x040100u,&a)||!qp_iobar(a,0x10,256,&nam)||!qp_iobar(a,0x14,64,&nabm)){
+ if(!qp_find(0x24158086u,0x040100u,&a)){status="No admitted QEMU AC97; physical HDA not supported";return false;}
+ qp_log("\nAC97:BDF ");qp_hex(a);qp_log(" NAM ");qp_hex(qp_cfg(a,0x10));qp_log(" NABM ");qp_hex(qp_cfg(a,0x14));qp_log("\n");
+ if(!qp_iobar(a,0x10,256,&nam)||!qp_iobar(a,0x14,64,&nabm)){
   status="No admitted QEMU AC97; physical HDA not supported";return false;}
  if(!qp_dma32(bdl,sizeof bdl,128)||!qp_dma32(wave,sizeof wave,128)){status="AC97 DMA range rejected";return false;}
  u16 old=(u16)qp_cfg(a,4);qp_cmd(a,(old|1u)&~4u);outb(nabm+0x1b,0);outb(nabm+0x1b,2);
@@ -26,6 +28,7 @@ bool audio_pcm_test(void){
  qp_out(nabm+0x10,(u32)(uintptr_t)bdl);outb(nabm+0x15,1);outw(nabm+0x16,0x1c);
  qp_barrier();qp_cmd(a,old|5u|0x400u);outb(nabm+0x1b,1);t=pit_ms();bool done=false;
  while(pit_ms()-t<2500u){u16 sr=inw(nabm+0x16);if((sr&7u)==7u&&inb(nabm+0x14)==1u&&inw(nabm+0x18)==0){done=true;break;}if(sr&16u)break;pit_sleep(10);}
+ qp_log("AC97:SR ");qp_hex(inw(nabm+0x16));qp_log(" CIV ");qp_hex(inb(nabm+0x14));qp_log(" PICB ");qp_hex(inw(nabm+0x18));qp_log("\n");
  outb(nabm+0x1b,0);if((inb(nabm+0x1b)&1u)||!(inw(nabm+0x16)&1u)){unsafe=true;done=false;}
  outw(nam+2,vol);outw(nam+0x18,pcm);qp_cmd(a,old&~4u);
  status=done?"AC97: PCM DMA consumed both buffers":"AC97: PCM playback did not complete";return done;

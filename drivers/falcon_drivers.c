@@ -5,7 +5,7 @@ void falcon_drivers_init(void)
 {
     ata_init();
     hid_keymap_init();
-    (void)net_init();
+    /* Network devices need completed PCI discovery and timer interrupts. */
     usb_init();
 }
 

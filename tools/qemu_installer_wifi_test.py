@@ -55,6 +55,7 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
     capture(monitor,shot)
     with Image.open(shot) as image:
         image.save("dist/FalconOS-Installer-WiFi.png")
+    failures=[]
     if devices:
         for key,marker in (("f7",b"WIRED:DHCP-PING-PASS"),("f8",b"AUDIO:PCM-DMA-PASS")):
             send_key(monitor,key)
@@ -62,10 +63,13 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
             while time.monotonic()<until:
                 if proc.poll() is not None:raise RuntimeError("QEMU exited in "+key)
                 if marker in debug.read_bytes():break
-                if (b"WIRED:FAIL" if key=="f7" else b"AUDIO:FAIL") in debug.read_bytes():raise RuntimeError(key+" device test reported failure")
+                if (b"WIRED:FAIL" if key=="f7" else b"AUDIO:FAIL") in debug.read_bytes():
+                    failures.append(key+" device test reported failure");break
                 time.sleep(.2)
-            else:raise RuntimeError("missing "+str(marker))
-            print("PASS",marker.decode())
+            else:failures.append("missing "+str(marker))
+            if marker in debug.read_bytes():print("PASS",marker.decode())
+            else:print("FAIL",key,debug.read_bytes()[-2000:].decode(errors="replace"))
+            time.sleep(.5)
         capture(monitor,shot)
         with Image.open(shot) as image:image.save("dist/FalconOS-Device-Test.png")
     send_enter(monitor)
@@ -74,3 +78,4 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
     with Image.open(shot) as image:
         image.save("dist/FalconOS-Installer-After-WiFi-Skip.png")
     print("PASS: actual installer reaches Wi-Fi and skips to disk selection (no RF test)")
+    if failures:raise RuntimeError("; ".join(failures))

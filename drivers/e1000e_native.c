@@ -21,9 +21,11 @@ static bool mac_load(void){
 }
 bool e1000e_init(void){
  if(ready)return true;if(poisoned)return false;
- u32 a;if(!qp_find(0x10d38086u,0x020000u,&a)||!qp_iobar(a,0x18,32,&port))return false;
+ u32 a;if(!qp_find(0x10d38086u,0x020000u,&a))return false;
+ qp_log("\nE1000E:BDF ");qp_hex(a);qp_log(" BAR2 ");qp_hex(qp_cfg(a,0x18));qp_log("\n");
+ if(!qp_iobar(a,0x18,32,&port)){qp_log("E1000E:IO BAR rejected\n");return false;}
  if(!qp_dma32((const void*)rx,sizeof rx,128)||!qp_dma32((const void*)tx,sizeof tx,128)||
- !qp_dma32(rb,sizeof rb,128)||!qp_dma32(tb,sizeof tb,128))return false;
+ !qp_dma32(rb,sizeof rb,128)||!qp_dma32(tb,sizeof tb,128)){qp_log("E1000E:DMA range refused\n");return false;}
  u16 old=(u16)qp_cfg(a,4);qp_cmd(a,(old|1u)&~4u);
  put(0xd8,0xffffffffu);put(0x100,0);put(0x400,0);put(0,reg(0)|(1u<<26));pit_sleep(20);
  u32 t=pit_ms();while((reg(0)&(1u<<26))&&pit_ms()-t<200u)pit_sleep(10);
@@ -38,7 +40,7 @@ bool e1000e_init(void){
  put(0x3800,(u32)(uintptr_t)tx);put(0x3804,0);put(0x3808,sizeof tx);put(0x3810,0);put(0x3818,0);put(0x3828,reg(0x3828)|(1u<<25));
  put(0x5000,0);put(0x5008,0);qp_barrier();qp_cmd(a,old|5u|0x400u);
  put(0x410,0x0060200au);put(0x400,2u|8u|(0x10u<<4)|(0x40u<<12));put(0x100,2u|(1u<<15)|(1u<<26));put(0x2818,N-1u);
- ready=true;return true;
+ ready=true;qp_log("E1000E:READY STATUS ");qp_hex(reg(8));qp_log("\n");return true;
 }
 bool e1000e_ready(void){return ready;}
 bool e1000e_link_up(void){return ready&&(reg(8)&2u)!=0;}

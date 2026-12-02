@@ -761,9 +761,12 @@ void installer_input(i32 key)
         if(!wifi_dhcp&&key==KEY_F7){
             bool ok=network_center_wired();wifi_notice=network_center_status();
             u8 gw[4];bool reply=ok&&native_net_parse_ipv4(net_gateway(),gw)&&native_net_ping(gw);
+            const char*d=wifi_notice;for(;*d;d++)outb(0xe9,(u8)*d);outb(0xe9,10);
+            u32 tx,rx,te,re;net_stats(&tx,&rx,0,0,&te,&re);char num[16];const u32 vals[]={tx,rx,te,re};
+            for(u32 i=0;i<4;i++){k_itoa(vals[i],num,10);for(const char*q=num;*q;q++)outb(0xe9,(u8)*q);outb(0xe9,32);}outb(0xe9,10);
             const char*m=reply?"\nWIRED:DHCP-PING-PASS\n":"\nWIRED:FAIL\n";for(;*m;m++)outb(0xe9,(u8)*m);return;
         }
-        if(key==KEY_F8){bool ok=audio_pcm_test();wifi_notice=audio_pcm_status();const char*m=ok?"\nAUDIO:PCM-DMA-PASS\n":"\nAUDIO:FAIL\n";for(;*m;m++)outb(0xe9,(u8)*m);return;}
+        if(key==KEY_F8){bool ok=audio_pcm_test();wifi_notice=audio_pcm_status();for(const char*q=wifi_notice;*q;q++)outb(0xe9,(u8)*q);outb(0xe9,10);const char*m=ok?"\nAUDIO:PCM-DMA-PASS\n":"\nAUDIO:FAIL\n";for(;*m;m++)outb(0xe9,(u8)*m);return;}
         if(wifi_dhcp){if(key==KEY_ENTER)installer_wifi_skip();return;}
         struct falcon_wifi_station *s=falcon_rtl_native_station();
         if(key==KEY_F5&&falcon_rtl_native_admitted()&&(!s||(s->state!=FWS_SCAN&&s->state!=FWS_CONNECT))){wifi_scan_start();return;}
