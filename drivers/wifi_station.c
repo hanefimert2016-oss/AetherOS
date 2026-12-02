@@ -24,7 +24,7 @@ const char *falcon_station_error_text(const struct falcon_wifi_station*s){
   case FWS_E_RANDOM:return "Secure random unavailable";
   case FWS_E_SECURITY:return "Unsupported WPA2 security";
   case FWS_E_TIMEOUT:
-   if(s->failed_from==FWS_UP)return "Beacon timeout after connection";
+   if(s->failed_from==FWS_UP)return "No AP beacon or authenticated data within timeout";
    if(s->failed_link==FALCON_LINK_AUTH)return "Authentication response timeout";
    if(s->failed_link==FALCON_LINK_ASSOC)return "Association response timeout";
    return "WPA2 handshake timeout";
@@ -115,7 +115,8 @@ static void receive(struct falcon_wifi_station*s,const U*f,N n,falcon_i16 rssi,f
   got=falcon_wifi_link_eapol(&s->link,f,n,response,sizeof response);
  }else if(s->state==FWS_UP){
   got=falcon_wifi_link_rx(&s->link,f,n,response,sizeof response);
-  if(got&&consume)consume(ctx,response,got);
+  /* CCMP-verified data from the bound AP also proves link activity. */
+  if(got){s->last_beacon=s->radio.ms(s->radio.ctx);if(consume)consume(ctx,response,got);}
   falcon_wifi_secret_clear(response,sizeof response);return;
  }
  if(got){

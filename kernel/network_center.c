@@ -55,6 +55,9 @@ bool network_center_scan(void){
         return true;
     }
     if(state==NC_CONNECT){status="WPA2 authentication in progress; F6 cancels";return false;}
+    if(state==NC_ONLINE&&native_net_ready()){
+        status="Wi-Fi link active. F6 disconnects before a new scan.";return false;
+    }
     network_center_forget();
     if(!scan(false)){state=NC_IDLE;return false;}return true;
 }
@@ -104,6 +107,15 @@ void network_center_tick(void){
     if(!native_net_wifi_bound(s))falcon_station_poll(s,0,0);
     if(s->state==FWS_ERROR){
         const char*why=s->radio.ready(s->radio.ctx)?falcon_station_error_text(s):falcon_rtl_native_status();
+        /* A response timeout alone is not a DMA fault. Retain only genuine
+         * results on a healthy unbound station. Require fresh WPA2 credentials. */
+        if(!verified&&state==NC_CONNECT&&s->error==FWS_E_TIMEOUT&&
+           (s->failed_link==FALCON_LINK_AUTH||s->failed_link==FALCON_LINK_ASSOC)&&
+           s->count&&!s->polling&&s->radio.ready(s->radio.ctx)&&
+           !native_net_wifi_bound(s)){
+            network_center_forget();s->state=FWS_SCAN_DONE;
+            state=NC_RESULTS;status=why;return;
+        }
         if(!verified){network_center_disconnect();status=why;}else backoff();
         return;
     }

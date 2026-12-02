@@ -4047,10 +4047,11 @@ static i32 browser_pixel_scroll=-1;
 static u8 browser_pixel_mask;
 #endif
 static bool browser_busy,browser_cancelled,browser_timed_out,browser_resource_limited;
-static u32 browser_work_start,browser_resource_start,browser_last_paint;
+static u32 browser_work_start,browser_resource_start,browser_last_paint,browser_last_net_poll;
 static const char*browser_phase;
 static bool browser_resource_active;
 static bool browser_work_poll(void);
+static bool browser_parse_work_poll(void);
 /* Native same-origin external resources. No redirects, cookies, auth,
  * cross-origin requests or arbitrary JS networking. Complete HTTPS only.
  * The parser caps total loads at eight; resource size is bounded to 8 KiB. */
@@ -4074,14 +4075,14 @@ static void browser_load_images(void){
     static char response[FH_RAW],url[FH_URL],path[FH_PATH],base_path[FH_PATH],host[201],origin[201];
     if(!fh_split(browser_base,origin,base_path))return;
     u32 attempts=0;
-    for(u32 i=0;i<browser_dom.count&&attempts<4&&browser_work_poll();i++){
+    for(u32 i=0;i<browser_dom.count&&attempts<4&&browser_parse_work_poll();i++){
         fmw_node_t*n=&browser_dom.nodes[i];
         if(!n->image_src[0]||n->hidden||!fh_resolve(browser_base,n->image_src,url,sizeof url)||!fh_split(url,host,path)||k_strcmp(host,origin))continue;
         attempts++;
         browser_phase="Loading image";browser_resource_active=true;browser_resource_start=pit_ms();
         bool ok=native_https_browser_get(host,path,response,sizeof response);
         browser_resource_active=false;browser_phase="Decoding image";
-        if(!ok||!browser_work_poll())continue;
+        if(!ok||!browser_parse_work_poll())continue;
         u32 len=native_https_response_size();fh_info info;
         if(fh_headers(response,len,&info)!=FH_DONE||info.head>len||!falco_image_signature((const u8*)response+info.head,len-info.head))continue;
         n->image_slot=(i16)falco_image_load((const u8*)response+info.head,len-info.head,&n->image_width,&n->image_height);
@@ -4449,6 +4450,16 @@ static bool browser_work_poll(void){
     }
     return true;
 }
+/* Service RX during parser/image work, not recursively in protocol hooks. */
+static bool browser_parse_work_poll(void){
+    if(!browser_work_poll())return false;
+    u32 now=pit_ms();
+    if(now-browser_last_net_poll>=20u){
+        browser_last_net_poll=now;
+        if(native_net_is_wifi())native_net_poll();
+    }
+    return true;
+}
 static void browser_load(void){
     if(browser_busy)return;
     /* Explicit large-file or reviewed FAPP installation must not inherit
@@ -4458,8 +4469,8 @@ static void browser_load(void){
     for(u32 i=0;i+8<=n;i++)if(k_strncmp(u+i,".app.pkg",8)==0&&(i+8==n||u[i+8]=='?'||u[i+8]=='#')){pkg=true;break;}
     if(browser_download_requested||pkg){browser_load_inner();return;}
     browser_busy=true;browser_cancelled=browser_timed_out=browser_resource_limited=browser_resource_active=false;
-    browser_work_start=pit_ms();browser_last_paint=browser_work_start-250u;browser_phase="Preparing page / network";
-    native_tcp_set_wait_hook(browser_work_poll);native_net_set_wait_hook(browser_work_poll);native_dhcp_set_wait_hook(browser_work_poll);fmw_set_work_hook(browser_work_poll);
+    browser_work_start=pit_ms();browser_last_paint=browser_work_start-250u;browser_last_net_poll=browser_work_start-20u;browser_phase="Preparing page / network";
+    native_tcp_set_wait_hook(browser_work_poll);native_net_set_wait_hook(browser_work_poll);native_dhcp_set_wait_hook(browser_work_poll);fmw_set_work_hook(browser_parse_work_poll);
     if(browser_work_poll())browser_load_inner();
     native_tcp_set_wait_hook(0);native_net_set_wait_hook(0);native_dhcp_set_wait_hook(0);fmw_set_work_hook(0);
     browser_busy=false;browser_resource_active=false;
@@ -4748,7 +4759,7 @@ static i32 browser_miniweb_layout(i32 x,i32 y,i32 w,i32 h,bool paint){
         for(i32 row=0;row<b->text_rows&&fmw_text_line_px(n->text,at,b->text_cols,n->font_px,line,sizeof line,&at);row++){
             i32 ty=origin_y+b->text_y+v.dy+row*step;if(ty>=y+h||ty+step<y)continue;
             i32 tw=gfx_web_text_width(line,n->font_px),tx=bx+n->pad[3];
-            if(n->align==1)tx=bx+(b->w-tw)/2;else if(n->align==2)tx=bx+b->w-n->pad[1]-tw;
+            if(n->align==1)tx+=(b->text_cols-tw)/2;else if(n->align==2)tx+=b->text_cols-tw;
             u32 backdrop=bg;
             for(i32 p=(i32)i;p>=0;p=browser_dom.nodes[p].parent){if(browser_dom.nodes[p].bg!=0xffffffffu){backdrop=browser_dom.nodes[p].bg;break;}}
             if(v.fg==0xffffffffu&&!n->stroke)continue; /* transparent text */
@@ -6062,7 +6073,7 @@ static void render_network_center(i32 x,i32 y,i32 w,i32 h,u32 frame){
         }
     }else if(s&&s->state==FWS_SCAN){char n[16],msg[64]="Scanning channel ";k_itoa(s->channel,n,10);k_strcat(msg,n);gfx_text(x+20,y+158,msg,aero_text());}
     else if(network_center_has_lease())gfx_text(x+20,y+158,native_net_is_wifi()?T("WPA2 and DHCP connected","WPA2 ve DHCP bagli"):T("Ethernet and DHCP connected","Ethernet ve DHCP bagli"),aero_text());
-    gfx_text(x+20,y+h-24,T("Scan disconnects current Wi-Fi. Passwords are not saved to disk.","Tarama mevcut Wi-Fi'yi keser. Parola diske kaydedilmez."),aero_dim());
+    gfx_text(x+20,y+h-24,T("F6 disconnects before a new scan. Passwords stay in RAM.","Yeni tarama icin F6 ile baglantiyi kesin. Parola diske yazilmaz."),aero_dim());
 }
 
 /* WinPack application: real source enumeration and PE validation. Output

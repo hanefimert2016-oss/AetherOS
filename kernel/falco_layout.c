@@ -300,7 +300,7 @@ i32 fmw_text_line(const char*s,u32 at,i32 cols,char*out,u32 cap,u32*next){
     while(s[at]&&s[at]!='\n'&&chars<cols){
         u32 bytes=1;u8 c=(u8)s[at];if(c>=0xc2&&c<=0xdf)bytes=2;else if(c>=0xe0&&c<=0xef)bytes=3;else if(c>=0xf0&&c<=0xf4)bytes=4;
         for(u32 k=1;k<bytes;k++)if(!s[at+k]||((u8)s[at+k]&0xc0)!=0x80){bytes=1;break;}
-        if(n+bytes>=cap)break;if(s[at]==' ')last_space=at+1;
+        if(n+bytes>=cap){if(!n){out[0]='?';out[1]=0;*next=at+bytes;return 1;}break;}if(s[at]==' ')last_space=at+1;
         at+=bytes;n+=bytes;chars++;
     }
     if(s[at]&&s[at]!='\n'&&s[at]!=' '&&last_space>start)at=last_space;
@@ -316,17 +316,25 @@ u32 fmw_bg_color(u32 top,u32 bottom,u32 row,u32 height){
 
 i32 fmw_text_line_px(const char*s,u32 at,i32 width,i32 font,char*out,u32 cap,u32*next){
     if(!s||!out||cap<2||!next||width<1||!s[at])return 0;
-    u32 start=at,last_space=0,used=0;i32 advance=0;
-    while(s[at]&&s[at]!='\n'){
+    u32 start=at,last_space=0,used=0,count=0;u16 ends[224];
+    while(s[at]&&s[at]!='\n'&&count<224u){
         u32 bytes=1;u8 c=(u8)s[at];if(c>=0xc2&&c<=0xdf)bytes=2;else if(c>=0xe0&&c<=0xef)bytes=3;else if(c>=0xf0&&c<=0xf4)bytes=4;
         for(u32 k=1;k<bytes;k++)if(!s[at+k]||((u8)s[at+k]&0xc0u)!=0x80u){bytes=1;break;}
-        if(used+bytes>=cap)break;
-        char glyph[5];for(u32 k=0;k<bytes;k++)glyph[k]=s[at+k];glyph[bytes]=0;
-        i32 w=fmw_measure_text(glyph,font);
-        if(used&&advance+w>width)break;
-        if(s[at]==' ')last_space=at+1;
-        advance+=w;at+=bytes;used+=bytes;
+        if(used+bytes>=cap){if(!used){out[0]='?';out[1]=0;*next=at+bytes;return 1;}break;}
+        for(u32 k=0;k<bytes;k++)out[used+k]=s[at+k];
+        at+=bytes;used+=bytes;ends[count++]=(u16)used;
     }
+    out[used]=0;
+    if(count>1&&fmw_measure_text(out,font)>width){
+        u32 lo=1,hi=count;
+        while(lo<hi){
+            u32 mid=lo+(hi-lo+1)/2,cut=ends[mid-1];char saved=out[cut];
+            out[cut]=0;bool fits=fmw_measure_text(out,font)<=width;out[cut]=saved;
+            if(fits)lo=mid;else hi=mid-1;
+        }
+        used=ends[lo-1];at=start+used;
+    }
+    for(u32 j=start;j<at;j++)if(s[j]==' ')last_space=j+1;
     if(s[at]&&s[at]!='\n'&&s[at]!=' '&&last_space>start)at=last_space;
     if(at==start&&s[at]!='\n')at++;
     used=at-start;while(used&&s[start+used-1]==' ')used--;

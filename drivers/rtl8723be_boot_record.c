@@ -1,5 +1,6 @@
 #include "falcon.h"
 #include "rtl8723be_boot_record.h"
+#include "rtl8723be_native.h"
 static struct falcon_wifi_boot_record record;
 static bool valid;
 const struct falcon_wifi_boot_record *falcon_wifi_boot_evidence(void){return valid?&record:0;}
@@ -79,4 +80,15 @@ void falcon_wifi_boot_report(char*out,u32 cap){
  add(out,cap,(record.flags&FWIFI_DIRECT)?"Native DMA/uncached BAR admission passed.\n":"Native DMA admission refused.\n");
  add(out,cap,falcon_wifi_admission_status());add(out,cap,"\n");
  add(out,cap,"Boot probe itself did not enable bus mastering.\n");
+ add(out,cap,"Runtime radio: ");add(out,cap,falcon_rtl_native_status());add(out,cap,"\n");
+ const char*stop=falcon_rtl_native_stop_detail();
+ if(stop&&*stop){add(out,cap,stop);add(out,cap,"\n");}
+ struct falcon_rtl_rx_stats st;
+ if(falcon_rtl_native_rx_stats(&st)){
+  field(out,cap,"TX submitted: ",st.tx_submitted);field(out,cap,"TX DMA completed: ",st.tx_completed);
+  field(out,cap,"AUTH RX: ",st.auth_rx);field(out,cap,"RX good: ",st.good);
+  field(out,cap,"RX dropped: ",st.dropped);field(out,cap,"RX RDU: ",st.rx_rdu);
+ }
+ struct falcon_wifi_station*sta=falcon_rtl_native_station();
+ if(sta){add(out,cap,"Station: ");add(out,cap,falcon_station_error_text(sta));add(out,cap,"\n");}
 }

@@ -978,16 +978,20 @@ void gfx_dim(u8 amount)
 /* Scale the existing antialiased local font atlas to CSS pixel sizes.
  * Every output pixel is clipped to the caller's actual browser viewport. */
 i32 gfx_web_text_width(const char*text,i32 size){
-    if(!text||size<1)return 0;i32 total=0;
+    if(!text||size<1)return 0;u64 units=0;
     const u8*adv=size<=24?FC_ADV_18:size<=48?FC_ADV_36:FC_ADV_70;
     i32 actual=size<=24?18:size<=48?36:70;
-    while(*text){u32 cp=utf8_next(&text);i32 i=glyph_index(cp);if(i<0)i='?'-0x20;total+=(adv[i]*size+actual/2)/actual;}return total;
+    while(*text){u32 cp=utf8_next(&text);i32 i=glyph_index(cp);if(i<0)i='?'-0x20;
+        units+=(u64)adv[i]*(u32)size;
+        if(units>(u64)0x7fffffffu*actual)return 0x7fffffff;
+    }
+    return (i32)((units+actual/2)/actual);
 }
 void gfx_web_text(i32 x,i32 y,const char*text,i32 size,u32 color,bool stroke,i32 l,i32 t,i32 r,i32 b){
     if(!text||size<8||size>144)return;
     i32 actual=size<=24?18:size<=48?36:70,w=actual==70?99:actual==36?53:29,h=actual==70?105:actual==36?55:30;
     const u8*adv=actual==70?FC_ADV_70:actual==36?FC_ADV_36:FC_ADV_18;
-    i32 dw=w*size/actual,dh=h*size/actual;
+    i32 dw=w*size/actual,dh=h*size/actual,origin=x;u64 units=0;
     while(*text&&x<r){u32 cp=utf8_next(&text);i32 i=glyph_index(cp);if(i<0)i='?'-0x20;
         const u8*alpha=actual==70?FC_FONT_70[i]:actual==36?FC_FONT_36[i]:FC_FONT_18[i];
         for(i32 yy=0;yy<dh;yy++){i32 py=y+yy;if(py<t||py>=b)continue;i32 sy=yy*actual/size;
@@ -998,6 +1002,7 @@ void gfx_web_text(i32 x,i32 y,const char*text,i32 size,u32 color,bool stroke,i32
                 gfx_pixel_a(px,py,color,cov);
             }
         }
-        x+=(adv[i]*size+actual/2)/actual;
+        units+=(u64)adv[i]*(u32)size;
+        x=origin+(i32)((units+actual/2)/actual);
     }
 }

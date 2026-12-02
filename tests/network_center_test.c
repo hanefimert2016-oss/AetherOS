@@ -52,6 +52,7 @@ int main(void){
     finish_scan();assert(network_center_can_select());
     assert(!network_center_connect(0,(const u8*)"short",5));
     assert(network_center_connect(0,(const u8*)"password",8));online();
+    assert(!network_center_scan()&&scans==1&&network_center_has_lease());
     station.state=FWS_ERROR;network_center_tick();assert(!bound&&!leased&&network_center_busy());
     now+=2999;network_center_tick();assert(scans==1);now++;network_center_tick();assert(scans==2);
     ap(0,"Other",-10);ap(1,"Home",-75);ap(2,"Home",-40);finish_scan();
@@ -71,5 +72,12 @@ int main(void){
     assert(network_center_scan());ap(0,"First",-50);finish_scan();assert(network_center_can_select());
     assert(network_center_scan()&&scans==before+2&&station.count==0);ap(0,"Second",-40);finish_scan();
     assert(network_center_can_select()&&station.count==1);
+    assert(network_center_connect(0,(const u8*)"password",8));
+    u32 retry_scans=scans;
+    station.state=FWS_ERROR;station.error=FWS_E_TIMEOUT;station.failed_link=FALCON_LINK_AUTH;
+    network_center_tick();
+    assert(network_center_can_select()&&station.state==FWS_SCAN_DONE&&station.count==1&&scans==retry_scans&&!bound);
+    assert(network_center_connect(0,(const u8*)"password",8));
+    online();
     puts("PASS Network Center: manual join, lost route, same SSID strongest AP, missing AP retry, cancel, bad auth, wired replug/DHCP");return 0;
 }
