@@ -835,6 +835,9 @@ u32 native_https_tls_error(void);
 /* Exact strict HTTP response bytes, zero for preview-only/failure. */
 u32 native_https_response_size(void);
 bool native_https_follow(const char*,char*,u32,bool);
+/* HTTP/1.1 browser-only mode; permits clean TLS close-delimited entities. */
+bool native_https_browser_follow(const char*,char*,u32);
+bool native_https_browser_get(const char*,const char*,char*,u32);
 typedef bool (*https_stream_begin_fn)(u32,void*);
 typedef bool (*https_stream_data_fn)(const u8*,u32,void*);
 bool native_https_stream(const char*,https_stream_begin_fn,https_stream_data_fn,void*);

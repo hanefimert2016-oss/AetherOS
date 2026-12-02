@@ -4052,7 +4052,7 @@ static i32 browser_resource(void*ctx,const char*ref,bool script,char*out,u32 cap
     if(browser_host_gateway||!fh_resolve(base,ref,url,sizeof url)||!fh_split(url,host,path)||!fh_split(base,origin,origin_path)||k_strcmp(host,origin)!=0)return -1;
     browser_phase=script?"Loading JavaScript":"Loading CSS";
     browser_resource_active=true;browser_resource_start=pit_ms();
-    bool ok=native_https_get(host,path,response,sizeof response);
+    bool ok=native_https_browser_get(host,path,response,sizeof response);
     browser_resource_active=false;browser_phase="Parsing HTML and CSS";
     if(!ok)return -1;
     u32 len=native_https_response_size(),at=0;
@@ -4070,7 +4070,7 @@ static void browser_load_images(void){
         if(!n->image_src[0]||n->hidden||!fh_resolve(browser_base,n->image_src,url,sizeof url)||!fh_split(url,host,path)||k_strcmp(host,origin))continue;
         attempts++;
         browser_phase="Loading image";browser_resource_active=true;browser_resource_start=pit_ms();
-        bool ok=native_https_get(host,path,response,sizeof response);
+        bool ok=native_https_browser_get(host,path,response,sizeof response);
         browser_resource_active=false;browser_phase="Decoding image";
         if(!ok||!browser_work_poll())continue;
         u32 len=native_https_response_size();fh_info info;
@@ -4354,7 +4354,7 @@ static void browser_load_inner(void){
         }
     }else{
 #ifdef FALCON_BEARSSL
-        verified=native_https_follow(browser_request,browser_result,sizeof browser_result,false);
+        verified=native_https_browser_follow(browser_request,browser_result,sizeof browser_result);
         if(verified){k_strcpy(browser_base,native_https_effective_url());if(k_strlen(browser_base)<sizeof browser_address){k_strcpy(browser_address,browser_base);browser_address_len=k_strlen(browser_address);}}
         browser_request[0]=0;
         if(!verified){

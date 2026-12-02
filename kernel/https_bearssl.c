@@ -136,7 +136,7 @@ static bool read_stream(void){
     }last_status="HTTPS: streamed complete authenticated entity";return true;
 }
 static bool https_request(const char *host,const char *path,char *result,u32 cap,
-                          const u8 *override_addr,u16 dest_port,bool allow_preview){
+                          const u8 *override_addr,u16 dest_port,bool allow_preview,bool browser_mode){
     last_tls_error=0;last_complete_bytes=0;redirect_url[0]=0;last_status="HTTPS: invalid request or missing CA roots";
     if(result && cap)result[0]=0;
     if(!result||cap<128||cap>FH_RAW||!valid_host(host)||!valid_path(path) ||
@@ -213,8 +213,8 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
     br_sslio_init(&SSLIO,&CLIENT.eng,tcp_read_cb,NULL,tcp_write_cb,NULL);
     char request[2304];u32 at=0;
     const char *p="GET ";
-    const char *middle=" HTTP/1.0\r\nHost: ";
-    const char *suffix="\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
+    const char *middle=browser_mode?" HTTP/1.1\r\nHost: ":" HTTP/1.0\r\nHost: ";
+    const char *suffix=browser_mode?"\r\nUser-Agent: FalconOS-Falco/8\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n":"\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
     u32 need=(u32)(k_strlen(p)+k_strlen(path)+k_strlen(middle)+k_strlen(host)+k_strlen(suffix));
     if(need>=sizeof request){last_status="HTTPS: request too long";goto end;}
     const char *pieces[]={p,path,middle,host,suffix};
@@ -230,16 +230,46 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
 #endif
     if(stream_begin&&stream_data){result_ok=read_stream();goto end;}
     last_status="HTTPS: incomplete or unsupported HTTP response";
-    static fh_info info;i32 framing=FH_MORE;u32 started=pit_ms();
+    static fh_info info;k_memset(&info,0,sizeof info);i32 framing=FH_MORE;u32 started=pit_ms();bool clean_close=false;
     for(u32 i=0;i<4096u&&received+1<cap;i++){
         if(pit_ms()-started>60000u){last_status="HTTPS: response time limit";break;}
         int n=br_sslio_read(&SSLIO,result+received,cap-received-1u);
-        if(n<1)break;received+=(u32)n;result[received]=0;
+        if(n<1){clean_close=br_ssl_engine_current_state(&CLIENT.eng)==BR_SSL_CLOSED&&br_ssl_engine_last_error(&CLIENT.eng)==0;break;}
+        received+=(u32)n;result[received]=0;
         framing=fh_parse(result,received,&info);
         if(framing==FH_REDIRECT){k_strcpy(redirect_url,info.location);last_status="HTTPS: redirect";break;}
         if(framing==FH_BAD){last_status="HTTPS: invalid HTTP framing or body limit";break;}
         if(framing==FH_DONE){result_ok=fh_finish(result,&received,cap,&info);if(result_ok)last_complete_bytes=received;break;}
     }
+    /* HTTP/1.x permits close-delimited bodies. Accept them ONLY for
+     * ordinary browser resources and ONLY after the TLS peer authenticated
+     * the end of its stream with close_notify. TCP FIN, timeout, truncation,
+     * invalid framing and incomplete explicit lengths are still rejected. */
+    if(!result_ok&&browser_mode&&framing==FH_MORE&&clean_close&&
+       fh_finish_tls_close(result,&received,cap,true)){
+        result_ok=true;last_complete_bytes=received;
+    }
+    if(!result_ok&&framing==FH_MORE){
+        if(received+1>=cap)last_status="HTTPS: response exceeds buffer limit";
+        else if(pit_ms()-started<=60000u){
+            if(!info.head)last_status="HTTPS: incomplete HTTP headers";
+            else if(info.length)last_status="HTTPS: incomplete Content-Length body";
+            else if(info.chunked)last_status="HTTPS: incomplete chunked body";
+            else last_status="HTTPS: unframed body without authenticated completion";
+        }
+    }
+#ifdef FALCON_QEMU_BROWSER_TEST
+    if(browser_mode){
+        char number[16];const char*tag="\nHTTP:bytes=";while(*tag)outb(0xe9,(u8)*tag++);
+        k_itoa(received,number,10);for(u32 j=0;number[j];j++)outb(0xe9,(u8)number[j]);
+        tag=" header=";while(*tag)outb(0xe9,(u8)*tag++);
+        k_itoa(info.head,number,10);for(u32 j=0;number[j];j++)outb(0xe9,(u8)number[j]);
+        tag=" expected=";while(*tag)outb(0xe9,(u8)*tag++);
+        k_itoa(info.len,number,10);for(u32 j=0;number[j];j++)outb(0xe9,(u8)number[j]);
+        tag=" length/chunked/close/ok=";while(*tag)outb(0xe9,(u8)*tag++);
+        outb(0xe9,info.length?'1':'0');outb(0xe9,info.chunked?'1':'0');outb(0xe9,clean_close?'1':'0');outb(0xe9,result_ok?'1':'0');outb(0xe9,'\n');
+    }
+#endif
     /* Preview-only: never use incomplete content as a downloadable file. */
     if(!result_ok&&allow_preview&&framing==FH_MORE&&received>0){
         framing=fh_parse(result,received,&info);
@@ -276,21 +306,30 @@ end:
     return result_ok;
 }
 bool native_https_get(const char *host,const char *path,char *response,u32 capacity){
-    effective_url[0]=0;return https_request(host,path,response,capacity,NULL,443,false);
+    effective_url[0]=0;return https_request(host,path,response,capacity,NULL,443,false,false);
 }
 /* Explicit browser path only: pinned app and OS update GETs never follow redirects. */
-bool native_https_follow(const char *url,char *response,u32 capacity,bool preview){
+static bool https_follow_mode(const char *url,char *response,u32 capacity,bool preview,bool browser_mode){
     static char current[FH_URL],next[FH_URL],host[201],path[FH_PATH];
     effective_url[0]=0;
     if(!url||k_strlen(url)>=FH_URL||!fh_split(url,host,path)){last_status="HTTPS: invalid URL";return false;}
     k_strcpy(current,url);
     for(u32 hop=0;hop<=5;hop++){
         if(!fh_split(current,host,path)){last_status="HTTPS: invalid redirect";return false;}
-        if(https_request(host,path,response,capacity,NULL,443,preview)){k_strcpy(effective_url,current);return true;}
+        if(https_request(host,path,response,capacity,NULL,443,preview,browser_mode)){k_strcpy(effective_url,current);return true;}
         if(!redirect_url[0])return false;
         if(hop==5){last_status="HTTPS: redirect limit reached";return false;}
         if(!fh_resolve(current,redirect_url,next,sizeof next)){last_status="HTTPS: unsafe redirect blocked";return false;}k_strcpy(current,next);
     }return false;
+}
+bool native_https_follow(const char*url,char*response,u32 capacity,bool preview){
+    return https_follow_mode(url,response,capacity,preview,false);
+}
+bool native_https_browser_follow(const char*url,char*response,u32 capacity){
+    return https_follow_mode(url,response,capacity,false,true);
+}
+bool native_https_browser_get(const char*host,const char*path,char*response,u32 capacity){
+    effective_url[0]=0;return https_request(host,path,response,capacity,NULL,443,false,true);
 }
 bool native_https_stream(const char*url,https_stream_begin_fn begin,https_stream_data_fn data,void*context){
     if(stream_begin||!begin||!data)return false;
@@ -301,7 +340,7 @@ bool native_https_stream(const char*url,https_stream_begin_fn begin,https_stream
 bool native_https_get_preview(const char *host,const char *path,
                               char *response,u32 capacity){
     /* Authentication is real, entity completeness is NOT guaranteed. */
-    return https_request(host,path,response,capacity,NULL,443,true);
+    return https_request(host,path,response,capacity,NULL,443,true,false);
 }
 #if defined(FALCON_QEMU_TLS_TEST) || defined(FALCON_QEMU_TLS_PUBLIC_TEST)
 bool native_https_ci_smoke(void){
@@ -310,7 +349,7 @@ bool native_https_ci_smoke(void){
     const u8 qemu_host[4]={10,0,2,2};
     char response[256];
     bool ok=https_request("falcon.test","/falcon-test",response,sizeof response,
-                          qemu_host,18443,false);
+                          qemu_host,18443,false,false);
     return ok;
 }
 #endif

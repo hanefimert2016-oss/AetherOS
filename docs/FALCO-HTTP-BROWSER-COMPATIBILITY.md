@@ -1,0 +1,6 @@
+# Build55: native HTTP browser compatibility
+Build54's VM passed genuine UEFI handoff, desktop, Discover, SHA-256 checked package install, real HTTPS .app.pkg download, and host-side navigation-cancellation tests. Its live falconos.tech page failed before CSS parsing. The exact upstream HTTP framing was not captured; the old HTTP/1.0 request and rejection of all close-delimited bodies are plausible compatibility issues, not proven sole causes.
+
+Ordinary browser navigation and same-origin CSS/JS/image GETs use HTTP/1.1 with identity encoding and a bounded buffer. A close-delimited body is accepted only when BearSSL reports CLOSED with no engine error after a read ends, and the validated headers contain neither length nor chunking. A TCP FIN or timeout is not authenticated closure. Normalize successful responses to exact lengths and retain the 128 KiB body cap. Strict package/update and streaming paths retain their previous behavior. No certificate or hostname check is relaxed.
+
+Host tests cover authenticated EOF, missing EOF, incomplete length, incomplete chunking, compression rejection and oversized entities. QEMU browser-only diagnostics log byte counts and framing flags, never response contents or credentials. The existing real-site visual test remains mandatory and is not bypassed. Physical Wi-Fi and the user's device still require separate validation.

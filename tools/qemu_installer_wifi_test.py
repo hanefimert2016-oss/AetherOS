@@ -225,7 +225,17 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
                 command(monitor,"send-key",{"keys":keys,"hold-time":80})
                 time.sleep(.15)
             offset=len(debug.read_bytes());send_enter(monitor)
-            wait_marker(b"FALCO:CSS rules=",offset,timeout=100)
+            # A definite native HTTPS failure is a failing result immediately,
+            # not a 100-second wait for a CSS marker that can never arrive.
+            deadline=time.monotonic()+100
+            while time.monotonic()<deadline:
+                raw=debug.read_bytes()[offset:]
+                if b"FALCO:CSS rules=" in raw:break
+                if any(tag in raw for tag in (b"FALCON_NATIVE_HTTPS_FAIL",b"FALCO:TIMEOUT",b"FALCO:CANCELLED")):
+                    raise AssertionError("Actual native browser navigation failed: "+raw[-2000:].decode("ascii",errors="replace"))
+                if proc.poll() is not None:raise RuntimeError("QEMU exited during native browser navigation")
+                time.sleep(.25)
+            else:raise TimeoutError("No native browser result: "+debug.read_bytes()[offset:][-2000:].decode("ascii",errors="replace"))
             time.sleep(2)
             raw=debug.read_bytes()[offset:].decode("ascii",errors="replace")
             match=re.search(r"FALCO:CSS rules=(\d+) resources=(\d+) background=([0-9a-fA-F]+) h1_px=(\d+)",raw)

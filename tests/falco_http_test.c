@@ -19,5 +19,18 @@ int main(void){
     assert(fh_resolve("https://example.com/a/b?old=1","?new=2",url,sizeof url)&&strcmp(url,"https://example.com/a/b?new=2")==0);
     assert(!fh_resolve("https://example.com/","http://bad.example/",url,sizeof url));assert(!fh_resolve("https://example.com/","javascript:alert(1)",url,sizeof url));assert(!fh_split("https://user@example.com/",host,path));
     assert(fh_split("https://example.com/file?q=1#anchor",host,path)&&strcmp(path,"/file?q=1")==0);
-    puts("PASS: HTTP exact framing, chunk decoding, binary bytes, secure redirects and relative URLs");return 0;
+    strcpy(data,"HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n<p>hello</p>");n=(u32)strlen(data);
+    assert(fh_parse(data,n,&i)==FH_MORE);
+    assert(!fh_finish_tls_close(data,&n,sizeof data,false));
+    assert(fh_finish_tls_close(data,&n,sizeof data,true));
+    assert(fh_parse(data,n,&i)==FH_DONE&&i.length&&i.len==12&&!memcmp(data+i.head,"<p>hello</p>",12));
+    strcpy(data,"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nabc");n=(u32)strlen(data);
+    assert(!fh_finish_tls_close(data,&n,sizeof data,true));
+    strcpy(data,"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n");n=(u32)strlen(data);
+    assert(!fh_finish_tls_close(data,&n,sizeof data,true));
+    strcpy(data,"HTTP/1.0 200 OK\r\nContent-Encoding: gzip\r\n\r\nabc");n=(u32)strlen(data);
+    assert(!fh_finish_tls_close(data,&n,sizeof data,true));
+    strcpy(data,"HTTP/1.1 200 OK\r\n\r\n");n=(u32)strlen(data);memset(data+n,'x',FH_BODY+1);n+=FH_BODY+1;
+    assert(!fh_finish_tls_close(data,&n,sizeof data,true));
+    puts("PASS: HTTP exact framing, chunk decoding, binary bytes, secure redirects, authenticated browser EOF and truncation rejection");return 0;
 }

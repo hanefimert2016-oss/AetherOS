@@ -11,6 +11,9 @@ typedef struct{u32 code,head,len;bool chunked,length,identity;char location[FH_U
 i32 fh_headers(const char*,u32,fh_info*);
 i32 fh_parse(const char*,u32,fh_info*);
 bool fh_finish(char*,u32*,u32,const fh_info*);
+/* Browser-only close framing requires an authenticated TLS close_notify.
+ * Never use this path for package or update bodies. */
+bool fh_finish_tls_close(char*,u32*,u32,bool);
 bool fh_split(const char*,char*,char*);
 bool fh_resolve(const char*,const char*,char*,u32);
 #endif
