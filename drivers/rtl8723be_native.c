@@ -16,7 +16,8 @@ struct regval {u32 reg,val;};
 #include "rtl8723be_bsd_tables.inc"
 #define NELEM(a) (sizeof(a)/sizeof((a)[0]))
 #define OWN 0x80000000u
-#define ARENA_BYTES (320u*1024u)
+#define ARENA_BYTES (448u*1024u)
+_Static_assert(7u*FALCON_RTL_DMA_COUNT*(sizeof(struct falcon_rtl_tx_desc)+FALCON_RTL_DMA_BUFSIZE)+FALCON_RTL_RX_COUNT*(sizeof(struct falcon_rtl_rx_desc)+FALCON_RTL_DMA_BUFSIZE)+16u*256u<=ARENA_BYTES,"DMA bank too small");
 #define DMA_BANKS 3u
 /* Never recycle previously published DMA buffers during a boot. */
 static u8 dma_arena[DMA_BANKS][ARENA_BYTES] __attribute__((aligned(4096)));
@@ -35,6 +36,7 @@ struct card {
  u8 mac[6],rom[512],channel,antenna;
  bool configured,live,owns,failed,bound,scanning,dma_exposed,unsafe_stop;
  unsigned bank,tx_blocked_q,tx_blocked_slot;
+ unsigned tx_submitted,tx_completed,rx_rdu,auth_rx;
  const char *status;
 };
 static struct card C;
@@ -312,16 +314,30 @@ static int fault(struct card*c,const char*why){
 static int tx(void*p,const falcon_u8*f,sz n){
  struct card*c=p;
  if(c->scanning)return 0; /* passive scan must not transmit */
- if(!falcon_rtl_packets_tx(&c->packets,f,n)){
-  c->status="TX ring / doorbell failed";
-  if(c->packets.failed)fault(c,c->status);
-  return 0;
+ if(!live(c)||!f||n<24)return 0;
+ unsigned q=(f[0]&12u)==0?2u:5u,slot=c->packets.tx[q];
+ if(!falcon_rtl_packets_tx(&c->packets,f,n))return fault(c,"TX ring / doorbell failed");
+ c->tx_submitted++;
+ const volatile struct falcon_rtl_tx_desc*d=c->pool.regions[q].cpu;
+ /* DMA ownership return does not prove an over-the-air ACK. */
+ for(unsigned k=0;k<500;k++){
+  if(!(d[slot].w[0]&OWN)){__atomic_thread_fence(__ATOMIC_ACQUIRE);c->tx_completed++;return 1;}
+  delay(c,1000);
  }
- return 1;
+ c->tx_blocked_q=q;c->tx_blocked_slot=slot;
+ return fault(c,"TX DMA completion timeout; F5 to recover");
 }
 static int rx(void*p,falcon_u8*f,sz cap,sz*n,falcon_i16*rssi){
  struct card*c=p;int r=falcon_rtl_packets_rx(&c->packets,f,cap,n,rssi);
- if(r<0)fault(c,"RX ring / descriptor rearm failed");
+ if(r<0){fault(c,"RX ring / descriptor rearm failed");return -1;}
+ /* Acknowledge only RX descriptor-unavailable W1C after descriptor handling. */
+ u32 hisr;
+ if(!r32(c,0xb4,&hisr)){fault(c,"RX interrupt status unreadable");return -1;}
+ if(hisr&2u){
+  c->rx_rdu++;
+  if(!w32(c,0xb4,2u)){fault(c,"RX descriptor-unavailable clear failed");return -1;}
+ }
+ if(r>0&&*n>=30&&f[0]==0xb0)c->auth_rx++;
  return r;
 }
 /* Let already queued traffic finish before pausing TX. One bounded
@@ -363,7 +379,7 @@ static int tune(void*p,unsigned ch){
     !rf_read(c,0,0x18,&old)||!rf_write(c,0,0x18,(old&~0xfffu)|0xc00u|ch))return fault(c,"RF channel register write failed");
  delay(c,2000);u32 check;if(!rf_read(c,0,0x18,&check)||(check&0xfffu)!=(0xc00u|ch))return fault(c,"RF channel readback mismatch");
  c->channel=(u8)ch;u8 discard[2048];sz got;falcon_i16 rssi;
- for(unsigned j=0;j<FALCON_RTL_DMA_COUNT;j++){
+ for(unsigned j=0;j<FALCON_RTL_RX_COUNT;j++){
   int r=rx(c,discard,sizeof discard,&got,&rssi);if(r<0)return 0;if(!r)break;
  }
  if(!w8(c,0x522,c->scanning?0xff:0))return fault(c,"TX pause state failed");
@@ -388,9 +404,10 @@ int falcon_rtl_native_rx_stats(struct falcon_rtl_rx_stats*out){
  out->reports=C.packets.rx_reports;out->last_desc=C.packets.rx_last_desc;
  out->slot=C.packets.rx;out->antenna=C.antenna;out->reset=C.dma_reset;
  const volatile struct falcon_rtl_rx_desc*d=C.pool.regions[7].cpu;
- for(unsigned j=0;j<FALCON_RTL_DMA_COUNT;j++)if(d[j].w[0]&OWN)out->owned++;
+ for(unsigned j=0;j<FALCON_RTL_RX_COUNT;j++)if(d[j].w[0]&OWN)out->owned++;
  out->current_desc=d[out->slot].w[0];
  out->tx_q=C.tx_blocked_q;out->tx_slot=C.tx_blocked_slot;out->bank=C.bank;
+ out->tx_submitted=C.tx_submitted;out->tx_completed=C.tx_completed;out->rx_rdu=C.rx_rdu;out->auth_rx=C.auth_rx;
  if(!r32(&C,0x948,&out->route)||!r32(&C,0x340,&out->ring_base)||
     !r32(&C,0x608,&out->rcr)||!r8(&C,0x286,&out->pause)||
     !r8(&C,0x287,&out->fifo)||!r8(&C,0x100,&out->cr)||
@@ -407,8 +424,13 @@ void falcon_rtl_native_stop(void){
  falcon_station_disconnect(&C.station);
  bool idle=true;
  if(C.configured){
-  bool paused=w8(&C,0x522,0xff)&&w8(&C,0x301,0xff)&&b8(&C,0x286,4,4);
-  idle=paused&&(!C.dma_exposed||wait8(&C,0x286,6,6,100));
+  /* Let the in-flight RX write finish before stopping host PCIe DMA. */
+  bool tx_paused=w8(&C,0x522,0xff);
+  bool rx_paused=b8(&C,0x286,4,4);
+  bool rx_idle=rx_paused&&(!C.dma_exposed||wait8(&C,0x286,6,6,500));
+  u8 host_pause=0;
+  bool host_stopped=w8(&C,0x301,0xff)&&r8(&C,0x301,&host_pause)&&host_pause==0xff;
+  idle=tx_paused&&rx_idle&&host_stopped;
   (void)w32(&C,0xb0,0);(void)w32(&C,0xb8,0);
  }
  u16 cmd,ds;
@@ -497,11 +519,11 @@ int falcon_rtl_native_start(void){
  if(!tune(&C,1))return stop_error("Initial RF channel failed");
  C.status="Radio initialized; scan or connect";return 1;
 }
-int falcon_rtl_native_scan(void){
- if(!falcon_rtl_native_start())return 0;
+static int scan_once(void){
  if(C.station.polling||C.station.state==FWS_UP)return 0;
  falcon_station_disconnect(&C.station);
- if(!tx_idle(&C)||!w8(&C,0x522,0xff))return fault(&C,"Rescan TX drain/pause failed");
+ if(!tx_idle(&C))return 0;
+ if(!w8(&C,0x522,0xff))return fault(&C,"Rescan TX pause failed");
  C.scanning=true;
  /* Reset the association-specific BSSID and reapply verified receive
   * policy. Do not reset the live RX descriptor producer/consumer. */
@@ -509,6 +531,14 @@ int falcon_rtl_native_scan(void){
  if(!scan_rx_config(&C))return fault(&C,"Rescan receive configuration failed");
  C.status="Passive scan active";
  return falcon_station_scan(&C.station);
+}
+int falcon_rtl_native_scan(void){
+ if(!falcon_rtl_native_start())return 0;
+ if(scan_once())return 1;
+ /* One bounded retry; never bypass the existing DMA safety gates. */
+ if(live(&C)||C.station.polling||C.unsafe_stop)return 0;
+ if(!falcon_rtl_native_start())return 0;
+ return scan_once();
 }
 int falcon_rtl_native_connect(falcon_size index,const falcon_u8 *pass,falcon_size len){
  if(!live(&C)||C.station.state!=FWS_SCAN_DONE||index>=C.station.count)return 0;

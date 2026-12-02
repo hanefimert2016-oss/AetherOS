@@ -30,6 +30,13 @@ int main(void){
  rx[2].w[0]=0x30000040u;rx[2].w[2]=1u<<28;
  assert(falcon_rtl_packets_rx(&p,out,sizeof out,&n,&rssi)==1&&n==0);
  assert(p.rx_completed==3&&p.rx_good==1&&p.rx_dropped==2&&p.rx_reports==1);
+ for(unsigned j=3;j<FALCON_RTL_RX_COUNT;j++){
+  rx[j].w[0]=0x30000044u;rx[j].w[2]=0;
+  memcpy(outbuf+j*FALCON_RTL_DMA_BUFSIZE,mpdu,sizeof mpdu);
+  assert(falcon_rtl_packets_rx(&p,out,sizeof out,&n,&rssi)==1&&n==64&&!memcmp(out,mpdu,64));
+ }
+ assert(p.rx==0&&rx[FALCON_RTL_RX_COUNT-1].w[0]==0xc0000800u&&rx[0].w[0]==0x80000800u);
+ assert(p.rx_completed==FALCON_RTL_RX_COUNT);
  m.live=0;assert(falcon_rtl_dma_release(&pool,&ops,1));assert(m.freed==16);
  puts("PASS: descriptor-backed TX data copy/ownership/kick and RX copy/rearm/CRC rejection (DMA memory model)");
  return 0;

@@ -41,7 +41,7 @@ int falcon_rtl_dma_allocate(struct falcon_rtl_dma_pool*p,const struct falcon_rtl
  if(!p||!o||!o->allocate||!o->release||p->allocated||p->initialized)return 0;
  for(unsigned j=0;j<16;j++){
   /* [0..6] TX rings, [7] RX ring, [8..14] TX frame memory, [15] RX frames. */
-  sz len=(j<7?sizeof(struct falcon_rtl_tx_desc):j==7?sizeof(struct falcon_rtl_rx_desc):FALCON_RTL_DMA_BUFSIZE)*FALCON_RTL_DMA_COUNT;
+  sz len=(j<7?sizeof(struct falcon_rtl_tx_desc):j==7?sizeof(struct falcon_rtl_rx_desc):FALCON_RTL_DMA_BUFSIZE)*(j==7||j==15?FALCON_RTL_RX_COUNT:FALCON_RTL_DMA_COUNT);
   struct falcon_rtl_dma_region r={0};
   if(!o->allocate(o->ctx,len,256,&r))goto fail;
   p->regions[p->allocated++]=r;
@@ -50,7 +50,7 @@ int falcon_rtl_dma_allocate(struct falcon_rtl_dma_pool*p,const struct falcon_rtl
   unsigned char*b=r.cpu;for(sz k=0;k<len;k++)b[k]=0;
  }
  for(unsigned q=0;q<7;q++)if(!falcon_rtl_tx_ring(p->regions[q].cpu,p->regions[q].bus,FALCON_RTL_DMA_COUNT))goto fail;
- if(!falcon_rtl_rx_ring(p->regions[7].cpu,p->regions[7].bus,FALCON_RTL_DMA_COUNT,p->regions[15].bus,FALCON_RTL_DMA_BUFSIZE))goto fail;
+ if(!falcon_rtl_rx_ring(p->regions[7].cpu,p->regions[7].bus,FALCON_RTL_RX_COUNT,p->regions[15].bus,FALCON_RTL_DMA_BUFSIZE))goto fail;
  p->initialized=1;return 1;
 fail:
  (void)falcon_rtl_dma_release(p,o,1);return 0;

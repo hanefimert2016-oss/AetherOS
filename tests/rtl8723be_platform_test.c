@@ -22,6 +22,9 @@ int main(void){
  struct falcon_rtl_dma_pool pool={0};struct falcon_rtl_dma_ops ops={&m,alloc,release};
  assert(falcon_rtl_dma_allocate(&pool,&ops));assert(pool.initialized&&pool.allocated==16);
  struct falcon_rtl_rx_desc*rx=pool.regions[7].cpu;assert(rx[0].w[6]==pool.regions[15].bus);
+ assert(pool.regions[7].length==FALCON_RTL_RX_COUNT*sizeof(*rx));
+ assert(pool.regions[15].length==FALCON_RTL_RX_COUNT*FALCON_RTL_DMA_BUFSIZE);
+ assert(rx[FALCON_RTL_RX_COUNT-1].w[0]==0xc0000800u);
  assert(!falcon_rtl_dma_release(&pool,&ops,0));assert(falcon_rtl_dma_release(&pool,&ops,1));assert(m.alloc==m.release);
  m.alloc=m.release=0;m.fail_at=5;assert(!falcon_rtl_dma_allocate(&pool,&ops));assert(m.release==5&&pool.allocated==0);
  m.alloc=m.release=0;m.fail_at=0;m.alias=1;assert(!falcon_rtl_dma_allocate(&pool,&ops));assert(m.release==2);

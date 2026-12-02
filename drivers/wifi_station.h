@@ -27,6 +27,8 @@ struct falcon_station_ap {
 /* Longer passive dwell, with a second sweep only if no visible AP was found. */
 #define FALCON_SCAN_DWELL_MS 650u
 #define FALCON_SCAN_RETRY_DWELL_MS 900u
+#define FALCON_AUTH_RETRY_MS 2000u
+#define FALCON_AUTH_ATTEMPTS 3u
 struct falcon_wifi_station {
  struct falcon_wifi_radio radio;
  struct falcon_wifi_link link;
@@ -38,7 +40,7 @@ struct falcon_wifi_station {
  enum falcon_wifi_link_state failed_link;
  unsigned failed_channel;
  falcon_u32 deadline,last_beacon;
- unsigned channel,scan_pass,scan_frames,scan_beacons,scan_rejected,scan_hidden,scan_mismatch;
+ unsigned channel,scan_pass,scan_frames,scan_beacons,scan_rejected,scan_hidden,scan_mismatch,auth_attempts;
  falcon_u8 initialized,polling;
 };
 typedef void (*falcon_wifi_ethernet_rx)(void *,const falcon_u8 *,falcon_size);

@@ -108,17 +108,17 @@ static void wifi_scan_start(void){
     wifi_wipe();wifi_selected=0;wifi_notice=0;wifi_attempted=true;
     struct falcon_wifi_station *s=falcon_rtl_native_station();
     if(wifi_bound&&s){native_net_unbind_wifi(s);wifi_bound=false;}
-    if(!falcon_rtl_native_start()){wifi_notice=falcon_rtl_native_status();return;}
     k_memset(&wifi_rx_baseline,0,sizeof wifi_rx_baseline);
+    if(!falcon_rtl_native_scan()){wifi_notice=falcon_rtl_native_status();return;}
     (void)falcon_rtl_native_rx_stats(&wifi_rx_baseline);
-    if(!falcon_rtl_native_scan())wifi_notice=falcon_rtl_native_status();
 }
 static void wifi_poll_setup(void){
     struct falcon_wifi_station *s=falcon_rtl_native_station();
-    if(!s)return;
+    if(!s){if(wifi_password)wifi_wipe();return;}
     if(wifi_bound){native_net_poll();if(!native_net_ready()){wifi_dhcp=false;wifi_notice="Wireless link lost";native_net_unbind_wifi(s);wifi_bound=false;}return;}
     falcon_station_poll(s,0,0);
     if(s->state==FWS_ERROR){
+        if(wifi_password)wifi_wipe();
         wifi_notice=s->radio.ready(s->radio.ctx)?falcon_station_error_text(s):falcon_rtl_native_status();
     }
     if(s->state==FWS_UP){
@@ -416,9 +416,10 @@ void installer_render(u32 frame)
                         wifi_diag_num(line," | DBG ",stat.debug,16);
                         wifi_diag_num(line," | RESET ",stat.reset,10);
                         gfx_text_centered(cx,cy+22,line,PAL_TEXT_DIM);
-                        k_strcpy(line,"");wifi_diag_num(line,"GRANT ",stat.grant,16);
-                        wifi_diag_num(line," | WLAN ",stat.wlan,16);
-                        wifi_diag_num(line," | BB ",stat.bb_mode,16);
+                        k_strcpy(line,"");wifi_diag_num(line,"TX ",stat.tx_submitted,10);
+                        wifi_diag_num(line," | DONE ",stat.tx_completed,10);
+                        wifi_diag_num(line," | RDU ",stat.rx_rdu,10);
+                         wifi_diag_num(line," | AUTH RX ",stat.auth_rx,10);
                         wifi_diag_num(line," | IRQ ",stat.hisr,16);
                         gfx_text_centered(cx,cy+40,line,PAL_TEXT_DIM);
                     }

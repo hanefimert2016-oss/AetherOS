@@ -47,7 +47,7 @@ int falcon_rtl_packets_rx(struct falcon_rtl_packets*p,U*out,N cap,N*n,falcon_i16
  if(got>0&&len<=cap&&off+skip+len<=b->length){
   copy(out,(U*)b->cpu+off+skip,len);*n=len;p->rx_good++;
  }else p->rx_dropped++;
- if(!falcon_rtl_rx_rearm(&d[slot],b->bus+off,FALCON_RTL_DMA_BUFSIZE,slot==FALCON_RTL_DMA_COUNT-1)){p->failed=1;return -1;}
- p->rx=(slot+1)%FALCON_RTL_DMA_COUNT;
+ if(!falcon_rtl_rx_rearm(&d[slot],b->bus+off,FALCON_RTL_DMA_BUFSIZE,slot==FALCON_RTL_RX_COUNT-1)){p->failed=1;return -1;}
+ p->rx=(slot+1)%FALCON_RTL_RX_COUNT;
  return 1;
 }

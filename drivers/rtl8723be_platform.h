@@ -12,7 +12,8 @@ struct falcon_rtl_pci_pm {
  void (*wait_us)(void *,falcon_u32);
 };
 int falcon_rtl_pci_enter_d0(const struct falcon_rtl8723be_pci *,const struct falcon_rtl_pci_pm *);
-#define FALCON_RTL_DMA_COUNT 16u
+#define FALCON_RTL_DMA_COUNT 16u /* TX per queue */
+#define FALCON_RTL_RX_COUNT 64u
 #define FALCON_RTL_DMA_BUFSIZE 2048u
 struct falcon_rtl_dma_region { void *cpu; falcon_u64 bus; falcon_size length; };
 struct falcon_rtl_dma_ops {
