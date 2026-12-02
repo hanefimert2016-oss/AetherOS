@@ -52,6 +52,7 @@ typedef i32 (*fmw_resource_fn)(void*,const char*,bool,char*,u32);
 bool falco_miniweb_parse_with_resources(fmw_page_t*,const char*,fmw_resource_fn,void*);
 bool falco_miniweb_parse_viewport(fmw_page_t*,const char*,fmw_resource_fn,void*,u32);
 bool falco_miniweb_parse(fmw_page_t*,const char*);
+void fmw_set_work_hook(bool (*hook)(void));
 bool falco_miniweb_action(fmw_page_t*,u32);
 #ifdef FALCON_QUICKJS_WORKER
 bool fmw_quickjs_run(fmw_page_t*,const char*,u32);

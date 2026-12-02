@@ -18,6 +18,8 @@ static i32 resource(void*ctx,const char*ref,bool script,char*out,u32 cap){
     if(script&&!strcmp(ref,"main.js"))s="let number=4;document.getElementById('x').textContent='External: '+number;";
     if(!s||strlen(s)>=cap)return -1;strcpy(out,s);return (i32)strlen(s);
 }
+static u32 work_calls;
+static bool stop_work(void){return ++work_calls<5;}
 int main(void){
     static fmw_page_t page;
     const char *html="<html><head><title>MiniWeb test</title>"
@@ -93,5 +95,11 @@ int main(void){
     assert(page.resources_loaded==1&&page.page_bg==0x081221&&node(&page,"large")->font_px==70);
     assert(fmw_layout(&page,1000,boxes)>0);
     puts("PASS: MiniWeb/8 CSS variables, responsive length units, gradients, rounded boxes, UTF-8 and stylesheet past the old 8 KiB limit");
+    work_calls=0;fmw_set_work_hook(stop_work);
+    assert(!falco_miniweb_parse(&page,"<body><div><p>Cancel test</p></div><p>More</p></body>"));
+    assert(work_calls>=5);fmw_set_work_hook(0);
+    assert(falco_miniweb_parse(&page,"<p id='recovered'>Recovered</p>"));
+    assert(!strcmp(node(&page,"recovered")->text,"Recovered"));
+    puts("PASS: cancellable MiniWeb parse and recovery");
     return 0;
 }

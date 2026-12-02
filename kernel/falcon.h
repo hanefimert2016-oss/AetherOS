@@ -783,6 +783,13 @@ void native_net_unbind_wifi(struct falcon_wifi_station *);
 bool native_net_ready(void);
 bool native_net_is_wifi(void);
 bool native_net_wifi_bound(const struct falcon_wifi_station*);
+/* Optional cooperative wait hooks; NULL restores normal network semantics.
+ * Hooks may paint progress and request cancellation, but must never recurse
+ * into networking, dispatch other application events or change routes. */
+typedef bool (*native_wait_hook_t)(void);
+void native_tcp_set_wait_hook(native_wait_hook_t);
+void native_net_set_wait_hook(native_wait_hook_t);
+void native_dhcp_set_wait_hook(native_wait_hook_t);
 void native_tcp_reset_all(void);
 /* Desktop network center; PMK retained only in volatile session memory. */
 void network_center_tick(void);

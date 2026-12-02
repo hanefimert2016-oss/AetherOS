@@ -210,10 +210,14 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
         from pathlib import Path
         result={"status":"FAIL","url":"https://falconos.tech/"}
         try:
-            send_key(monitor,"f2");time.sleep(.5)
-            for ch in "browser":send_key(monitor,ch);time.sleep(.12)
-            send_enter(monitor);time.sleep(.6)
-            send_key(monitor,"f4");time.sleep(.3)
+            # Return to the existing browser window via its known app launcher.
+            # Escape the package window/overlay before opening the launchpad.
+            send_key(monitor,"esc");time.sleep(.35)
+            send_key(monitor,"f2");time.sleep(.8)
+            for ch in "browser":send_key(monitor,ch);time.sleep(.18)
+            send_enter(monitor);time.sleep(1)
+            send_key(monitor,"f9");time.sleep(.35)
+            send_key(monitor,"f4");time.sleep(.35)
             for ch in "falconos.tech":
                 qcode,shift=special.get(ch,(ch,False))
                 keys=[{"type":"qcode","data":"shift"}] if shift else []

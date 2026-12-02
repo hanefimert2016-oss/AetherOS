@@ -1,4 +1,7 @@
 #include "falco_miniweb.h"
+static bool (*work_hook)(void);
+void fmw_set_work_hook(bool (*hook)(void)){work_hook=hook;}
+static bool work_ok(void){return !work_hook||work_hook();}
 /* No heap, libc, network, embedded interpreter, eval or executable code. */
 static char low(char c){return c>='A'&&c<='Z'?(char)(c+32):c;}
 static bool alpha(char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z');}
@@ -289,7 +292,7 @@ static bool media_matches(const char*q,u32 width){
 }
 static void parse_css(fmw_page_t*page,const char*begin,const char*end,u32 viewport,u32 depth){
     const char*p=begin;
-    while(p<end&&rule_count<FMW_STYLES){
+    while(p<end&&rule_count<FMW_STYLES&&work_ok()){
         while(p<end&&space(*p))p++;
         if(end-p>=2&&p[0]=='/'&&p[1]=='*'){p+=2;while(end-p>=2&&!(p[0]=='*'&&p[1]=='/'))p++;p=end-p>=2?p+2:end;continue;}
         const char*b=p;
@@ -376,11 +379,22 @@ static void root_custom_properties(void){
     }
 }
 static void apply_rules(fmw_page_t*p,fmw_node_t*n,i32 id){
-    i16 scores[FMW_STYLES];for(u32 i=0;i<rule_count;i++){scores[i]=(i16)fmw_selector_score(p,id,rules[i].selector);if(id<0&&(eq(rules[i].selector,":root")||eq(rules[i].selector,"html")))scores[i]=eq(rules[i].selector,":root")?16:1;}
-    for(u32 applied=0;applied<rule_count;applied++){
-        i32 best=-1;for(u32 i=0;i<rule_count;i++)if(scores[i]>=0&&(best<0||scores[i]<scores[best]))best=(i32)i;
-        if(best<0)break;
-        declarations(n,rules[best].decl,(u32)k_strlen(rules[best].decl));scores[best]=-1;
+    /* Match once and order ONLY matching selectors. Stable sort retains
+     * document order for equal specificity, without repeated full scans. */
+    struct {u16 index; i16 score;} matches[FMW_STYLES];
+    u32 count=0;
+    for(u32 i=0;i<rule_count;i++){
+        if((i&63u)==0&&!work_ok())return;
+        i32 score=fmw_selector_score(p,id,rules[i].selector);
+        if(id<0&&(eq(rules[i].selector,":root")||eq(rules[i].selector,"html")))score=eq(rules[i].selector,":root")?16:1;
+        if(score<0)continue;
+        u32 j=count++;
+        while(j&&matches[j-1].score>score){matches[j]=matches[j-1];j--;}
+        matches[j].index=(u16)i;matches[j].score=(i16)score;
+    }
+    for(u32 i=0;i<count;i++){
+        if((i&15u)==0&&!work_ok())return;
+        const rule_t*r=&rules[matches[i].index];declarations(n,r->decl,(u32)k_strlen(r->decl));
     }
 }
 /* HTML attributes are quoted literals only. This ignores events other than
@@ -456,6 +470,7 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
     /* Collect inline and linked CSS in document order. Do not interpret
      * markup hidden inside comments, scripts, or style bodies. */
     for(u32 i=0;p[i]&&i<FMW_HTML_LIMIT-1u;){
+        if(!work_ok())return false;
         if(p[i]!='<'){i++;continue;}
         if(starts(p+i,"<!--")){const char*e=find_ci(p+i+4,"-->");if(!e)break;i=(u32)(e-p)+3;continue;}
         const char*name=p+i+1,*b=name;while(alpha(*b)||(*b>='0'&&*b<='9'))b++;
@@ -474,11 +489,13 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
             }
         }
     }
+    if(!work_ok())return false;
     root_custom_properties();
     strcopy(page->root.tag,sizeof page->root.tag,"body");apply_rules(page,&page->root,-1);
     page->page_bg=page->root.bg==0xffffffffu?page->page_bg:page->root.bg;page->page_fg=page->root.color;
     const char*scripts[16];char sources[16][224];u32 sizes[16],script_count=0;i32 cur=-1;u32 depth=0;
     for(u32 i=0;p[i]&&i<FMW_HTML_LIMIT-1u;){
+        if(!work_ok())return false;
         if(p[i]!='<'){
             const char*b=p+i;while(p[i]&&p[i]!='<'&&i<FMW_HTML_LIMIT-1u)i++;
             if(cur>=0&&(u32)cur<page->count)push_text(&page->nodes[cur],b,p+i);
@@ -566,6 +583,7 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
      * intentionally not emulated. No fallback to privileged execution. */
     static char js_source[64u*1024u];u32 used=0;bool fits=true;
     for(u32 j=0;j<script_count;j++){
+        if(!work_ok())return false;
         const char*src=scripts[j];u32 n=sizes[j];
         if(sources[j][0]){i32 got=load_resource(page,load,ctx,sources[j],true);if(got<0)continue;src=external_text;n=(u32)got;}
         if(n>sizeof js_source-used-3u){fits=false;break;}
@@ -574,11 +592,12 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
     if(!fits||(used&&!fmw_quickjs_run(page,js_source,used)))page->js_errors++;
 #else
     for(u32 j=0;j<script_count;j++){
+        if(!work_ok())return false;
         if(sources[j][0]){i32 n=load_resource(page,load,ctx,sources[j],true);if(n>=0)page->js_mutations+=fmw_js_run(page,external_text,(u32)n);}
         else page->js_mutations+=fmw_js_run(page,scripts[j],sizes[j]);
     }
 #endif
-    return page->count>0;
+    return work_ok()&&page->count>0;
 }
 bool falco_miniweb_parse_with_resources(fmw_page_t*page,const char*html,fmw_resource_fn load,void*ctx){return falco_miniweb_parse_viewport(page,html,load,ctx,1024);}
 bool falco_miniweb_parse(fmw_page_t*page,const char*html){return falco_miniweb_parse_with_resources(page,html,0,0);}

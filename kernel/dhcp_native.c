@@ -7,6 +7,9 @@
  * implementation until T1/T2 timers and link changes are handled.
  */
 #include "falcon.h"
+static native_wait_hook_t wait_hook;
+void native_dhcp_set_wait_hook(native_wait_hook_t hook){wait_hook=hook;}
+static bool wait_ok(void){return !wait_hook||wait_hook();}
 extern const u8 *native_net_mac(void);
 extern bool native_net_ready(void);
 extern bool native_net_dhcp_broadcast(const u8 *payload,u16 length);
@@ -113,17 +116,17 @@ bool native_dhcp_acquire(u8 ip[4],u8 mask[4],u8 router[4],u8 dns[4]){
     if(!tx_id)tx_id=1;
     received_type=0;in_progress=true;
     bool done=false;
-    for(u32 attempt=0;attempt<3 && native_net_ready() && received_type==0;attempt++){
+    for(u32 attempt=0;attempt<3 && native_net_ready() && wait_ok() && received_type==0;attempt++){
         send_message(1); /* DHCP DISCOVER */
         u32 t=g_ticks;
-        while(native_net_ready() && received_type==0 && g_ticks-t<180u)native_net_poll();
+        while(native_net_ready() && received_type==0 && g_ticks-t<180u && wait_ok())native_net_poll();
     }
-    if(received_type==2){
+    if(received_type==2&&wait_ok()){
         received_type=3;
-        for(u32 attempt=0;attempt<3 && native_net_ready() && received_type==3;attempt++){
+        for(u32 attempt=0;attempt<3 && native_net_ready() && wait_ok() && received_type==3;attempt++){
             send_message(3); /* DHCP REQUEST */
             u32 t=g_ticks;
-            while(native_net_ready() && received_type==3 && g_ticks-t<180u)native_net_poll();
+            while(native_net_ready() && received_type==3 && g_ticks-t<180u && wait_ok())native_net_poll();
         }
         if(received_type==5&&native_net_ready()){
             k_memcpy(ip,offered_ip,4);

@@ -54,6 +54,9 @@ static u16 next_local_port(void){
     }return 0;
 }
 #define C (*ACTIVE)
+static native_wait_hook_t wait_hook;
+void native_tcp_set_wait_hook(native_wait_hook_t hook){wait_hook=hook;}
+static bool wait_ok(void){return !wait_hook||wait_hook();}
 void native_tcp_reset_all(void){k_memset(CONNECTIONS,0,sizeof CONNECTIONS);}
 static u16 get16(const u8 *p){return (u16)(((u16)p[0]<<8)|p[1]);}
 static u32 get32(const u8 *p){return ((u32)p[0]<<24)|((u32)p[1]<<16)|((u32)p[2]<<8)|p[3];}
@@ -175,13 +178,13 @@ void native_tcp_receive(const u8 *ip,u32 total){
 static bool wait_until_ack(u32 target,u32 deadline_ticks) {
     u32 start=g_ticks;
     while((i32)(C.snd_una-target)<0 && g_ticks-start<deadline_ticks) {
-        if(C.phase==TCP_ERROR)return false;
+        if(C.phase==TCP_ERROR||!native_net_ready()||!wait_ok())return false;
         native_net_poll();
     }
     return (i32)(C.snd_una-target)>=0;
 }
 static bool connect_current(const u8 remote[4],u16 port,u16 local_port){
-    if(!remote||!port||!local_port||!net_present())return false;
+    if(!remote||!port||!local_port||!net_present()||!wait_ok())return false;
     k_memset(&C,0,sizeof C);
     k_memcpy(C.remote,remote,4);
     C.port=port;C.local_port=local_port;C.phase=TCP_SYN_SENT;
@@ -192,10 +195,10 @@ static bool connect_current(const u8 remote[4],u16 port,u16 local_port){
     C.snd_una=C.snd_nxt;
     u32 first=C.snd_nxt;
     C.snd_nxt++;
-    for(u32 retry=0;retry<TCP_RETRIES;retry++){
+    for(u32 retry=0;retry<TCP_RETRIES&&wait_ok();retry++){
         if(!emit(first,TCP_SYN,NULL,0))continue;
         u32 start=g_ticks;
-        while(C.phase==TCP_SYN_SENT && g_ticks-start<TCP_TIMEOUT)
+        while(C.phase==TCP_SYN_SENT && native_net_ready() && g_ticks-start<TCP_TIMEOUT && wait_ok())
             native_net_poll();
         if(C.phase==TCP_ESTABLISHED)return true;
         if(C.phase==TCP_ERROR)break;
@@ -221,9 +224,10 @@ i32 native_tcp_socket_open(const u8 remote[4],u16 port){
     return -1;
 }
 i32 native_tcp_write(const u8 *data,u32 length){
-    if(C.phase!=TCP_ESTABLISHED||(!data&&length))return -1;
+    if(C.phase!=TCP_ESTABLISHED||(!data&&length)||!wait_ok())return -1;
     u32 sent=0;
     while(sent<length){
+        if(!wait_ok()){C.phase=TCP_ERROR;return -1;}
         u32 remain=length-sent;
         u16 size=(u16)(remain>TCP_MSS?TCP_MSS:remain);
         if(size>C.peer_window)size=C.peer_window;
@@ -232,7 +236,7 @@ i32 native_tcp_write(const u8 *data,u32 length){
         u32 target=sequence+size;
         C.snd_nxt=target;
         bool acked=false;
-        for(u32 retry=0;retry<TCP_RETRIES;retry++){
+        for(u32 retry=0;retry<TCP_RETRIES&&wait_ok();retry++){
             if(!emit(sequence,TCP_ACK|TCP_PSH,data+sent,size))continue;
             if(wait_until_ack(target,TCP_TIMEOUT)){acked=true;break;}
         }
@@ -242,10 +246,11 @@ i32 native_tcp_write(const u8 *data,u32 length){
     return (i32)sent;
 }
 i32 native_tcp_read(u8 *out,u32 cap,u32 timeout_ticks){
-    if(!out||!cap||C.phase==TCP_CLOSED||C.phase==TCP_ERROR)return -1;
+    if(!out||!cap||C.phase==TCP_CLOSED||C.phase==TCP_ERROR||!wait_ok())return -1;
     u32 started=g_ticks;
-    while(!C.used && !C.peer_fin && C.phase!=TCP_CLOSED && C.phase!=TCP_ERROR && native_net_ready() && g_ticks-started<timeout_ticks)
+    while(!C.used && !C.peer_fin && C.phase!=TCP_CLOSED && C.phase!=TCP_ERROR && native_net_ready() && g_ticks-started<timeout_ticks && wait_ok())
         native_net_poll();
+    if(!wait_ok())return -1;
     if(!C.used)return C.peer_fin?0:-1;
     u32 bytes=C.used<cap?C.used:cap;
     k_memcpy(out,C.rx,bytes);

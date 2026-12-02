@@ -4,7 +4,9 @@
 #include <string.h>
 volatile u32 g_ticks;
 static u8 local[4]={10,0,2,15},remote[4]={192,0,2,1},pending[40];
-static bool queued;
+static bool queued,drop_syn;
+static u32 wait_calls;
+static bool stop_wait(void){return ++wait_calls<5;}
 static u16 ports[8];static u32 count;
 void k_memset(void*d,u8 v,u32 n){memset(d,v,n);}
 void k_memcpy(void*d,const void*s,u32 n){memcpy(d,s,n);}
@@ -20,6 +22,7 @@ static u16 checksum(const u8*p){u32 sum=6+20;for(u32 i=12;i<40;i+=2)sum+=be16(p+
 bool native_net_ipv4_send(const u8 addr[4],u8 proto,const u8*seg,u16 n){
     assert(!memcmp(addr,remote,4)&&proto==6&&n>=20);
     if(seg[13]==2){
+        if(drop_syn)return true;
         assert(count<8);
         ports[count++]=be16(seg);
         memset(pending,0,sizeof pending);pending[0]=0x45;
@@ -42,5 +45,14 @@ int main(void){
     assert(count==5);
     for(u32 i=0;i<count;i++){assert(ports[i]>=49152u);for(u32 j=0;j<i;j++)assert(ports[i]!=ports[j]);}
     puts("PASS Falco HTTPS TCP: fresh source port for each sequential and concurrent connection");
+    drop_syn=true;wait_calls=0;native_tcp_set_wait_hook(stop_wait);
+    u32 started=g_ticks;assert(!native_tcp_connect(remote,443));
+    assert(g_ticks-started<10&&wait_calls>=5);
+    native_tcp_set_wait_hook(0);drop_syn=false;
+    assert(native_tcp_connect(remote,443));
+    native_tcp_set_wait_hook(stop_wait);wait_calls=0;u8 byte;
+    started=g_ticks;assert(native_tcp_read(&byte,1,1000)<0&&g_ticks-started<10);
+    native_tcp_set_wait_hook(0);native_tcp_close();
+    puts("PASS Falco cancellation: silent SYN and read return promptly; next connection works");
     return 0;
 }

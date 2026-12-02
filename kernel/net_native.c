@@ -3,6 +3,9 @@
  * TCP, DHCP and TLS are intentionally NOT implemented by this module.
  */
 #include "falcon.h"
+static native_wait_hook_t wait_hook;
+void native_net_set_wait_hook(native_wait_hook_t hook){wait_hook=hook;}
+static bool wait_ok(void){return !wait_hook||wait_hook();}
 #include "wifi_station.h"
 extern bool rtl8139_init(void);
 extern bool rtl8139_ready(void);
@@ -230,7 +233,7 @@ bool native_net_ping(const u8 ip[4]){
         outb(0xE9,'a');
 #endif
         u32 start=g_ticks;
-        while(!peer_known && g_ticks-start<150u)native_net_poll();
+        while(!peer_known && g_ticks-start<150u && wait_ok())native_net_poll();
         if(!peer_known){
 #ifdef FALCON_QEMU_NET_TEST
             extern void rtl8139_debug_dump(void);
@@ -313,6 +316,7 @@ bool native_net_dns_parse(const u8 *packet,u32 length,u16 expected_id,u8 answer[
     return false;
 }
 static bool neighbor(const u8 target[4]) {
+    if(!wait_ok())return false;
     const u8 *hop=target;
     for(i32 i=0;i<4;i++)if((target[i]&guest_mask[i])!=(guest_ip[i]&guest_mask[i])){
         hop=gateway_ip;break;
@@ -321,7 +325,7 @@ static bool neighbor(const u8 target[4]) {
     peer_known=false;
     arp_request(hop);
     u32 start=g_ticks;
-    while(!peer_known && g_ticks-start<150u)native_net_poll();
+    while(!peer_known && g_ticks-start<150u && wait_ok())native_net_poll();
     return peer_known && equal(peer_ip,hop,4);
 }
 static bool udp_send(const u8 remote[4],u16 source_port,u16 dest_port,
@@ -371,7 +375,7 @@ void native_net_local_ipv4(u8 out[4]){
 }
 
 bool native_net_dns_query(const char *hostname,u8 address[4]){
-    if(!hostname || !address || !native_net_ready())return false;
+    if(!hostname || !address || !native_net_ready()||!wait_ok())return false;
     static u8 request[512];
     k_memset(request,0,sizeof request);
     u32 at=12,seg=0;
@@ -405,7 +409,7 @@ bool native_net_dns_query(const char *hostname,u8 address[4]){
         dns_waiting=false;return false;
     }
     u32 start=g_ticks;
-    while(!dns_received && g_ticks-start<250u)native_net_poll();
+    while(!dns_received && g_ticks-start<250u && wait_ok())native_net_poll();
     dns_waiting=false;
     if(!dns_received)return false;
     return native_net_dns_parse(dns_reply,dns_reply_length,dns_id,address);
