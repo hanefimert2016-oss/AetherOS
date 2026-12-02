@@ -5,6 +5,7 @@
 #include <string.h>
 #include <assert.h>
 settings_t SET;volatile u32 g_ticks;
+bool net_connected(void){return true;} /* mock transport has a working route */
 u64 rdtsc(void){return 1234;}
 u8 inb(u16 p){(void)p;return 0x20;}
 void outb(u16 p,u8 v){(void)p;(void)v;}
