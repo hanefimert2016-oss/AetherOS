@@ -93,8 +93,12 @@ static void isr_debug_hex(u64 v,u32 digits){
         outb(0xE9,(u8)chars[(v>>(4u*(n-1)))&15u]);
 }
 #endif
-void isr_handler(regs_t *r)
+u64 isr_handler(regs_t *r)
 {
+#ifdef FALCON_RING3_TEST
+    extern bool ring3_user_fault(u64,u64);
+    if(ring3_user_fault(r->cs,r->vec))return 1;
+#endif
 #ifdef FALCON_QEMU_TLS_TEST
     /* Test-only crash record: vector / error / faulting instruction pointer.
      * Handle #PF/#GP without attempting unsafe printf or heap operations. */
@@ -124,7 +128,7 @@ void isr_handler(regs_t *r)
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
-void irq_handler(regs_t *r)
+u64 irq_handler(regs_t *r)
 {
     switch (r->vec) {
         case 0x20: pit_irq();   break;
@@ -133,4 +137,9 @@ void irq_handler(regs_t *r)
         default: break;
     }
     pic_eoi((u32)r->vec);
+#ifdef FALCON_RING3_TEST
+    extern bool ring3_user_tick(u64);
+    if(r->vec==0x20&&ring3_user_tick(r->cs))return 1;
+#endif
+    return 0;
 }

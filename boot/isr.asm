@@ -76,7 +76,14 @@ isr_common:
     PUSHA64
     mov  rdi, rsp           ; arg1 → regs_t *
     cld
+    mov rbx, rsp
+    and rsp, -16
     call isr_handler
+    mov rsp, rbx
+%ifdef FALCON_RING3_TEST
+    cmp rax, 1
+    je ring3_leave_kernel
+%endif
     POPA64
     add  rsp, 16            ; pop vec + err
     iretq
@@ -85,7 +92,14 @@ irq_common:
     PUSHA64
     mov  rdi, rsp
     cld
+    mov rbx, rsp
+    and rsp, -16
     call irq_handler
+    mov rsp, rbx
+%ifdef FALCON_RING3_TEST
+    cmp rax, 1
+    je ring3_leave_kernel
+%endif
     POPA64
     add  rsp, 16
     iretq
@@ -165,6 +179,7 @@ irq_table:
 section .bss
 align 8
 saved_ring_rsp:   resq 1
+saved_ring_flags: resq 1
 saved_ring_rbx:   resq 1
 saved_ring_rbp:   resq 1
 saved_ring_r12:   resq 1
@@ -179,9 +194,12 @@ section .text
 global ring3_enter
 global ring3_syscall_int80
 extern ring3_syscall_dispatch
+extern ring3_syscall_action
 ring3_enter:
     ; User code can clobber nonvolatile registers. Preserve kernel ABI.
     mov [rel saved_ring_rsp], rsp
+    pushfq
+    pop qword [rel saved_ring_flags]
     mov [rel saved_ring_rbx], rbx
     mov [rel saved_ring_rbp], rbp
     mov [rel saved_ring_r12], r12
@@ -218,9 +236,9 @@ ring3_syscall_int80:
     cld
     call ring3_syscall_dispatch
     mov rsp, rbx
-    cmp rax, 2
+    cmp dword [rel ring3_syscall_action], 2
     je .yield_ring3
-    cmp rax, 1
+    cmp dword [rel ring3_syscall_action], 1
     je ring3_leave_kernel         ; syscall 2 (exit)
     mov [rsp+112], rax
     POPA64
@@ -245,6 +263,8 @@ ring3_resume:
     ; Resume a previously yielded CPL3 context without executing user code
     ; at CPL0. Preserve the host ABI identically to ring3_enter.
     mov [rel saved_ring_rsp], rsp
+    pushfq
+    pop qword [rel saved_ring_flags]
     mov [rel saved_ring_rbx], rbx
     mov [rel saved_ring_rbp], rbp
     mov [rel saved_ring_r12], r12
@@ -278,5 +298,7 @@ ring3_leave_kernel:
     mov r13, [rel saved_ring_r13]
     mov r14, [rel saved_ring_r14]
     mov r15, [rel saved_ring_r15]
+    push qword [rel saved_ring_flags]
+    popfq
     ret
 %endif

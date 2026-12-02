@@ -1,37 +1,39 @@
 #!/usr/bin/env python3
-"""Actual CPL3 CPU privilege test under QEMU with user/supervisor page bits.
-Requires debug E (probe entry), U (INT 0x80 from CPL3), R (kernel resume).
-This DOES NOT verify native ELF process scheduling or production isolation.
-"""
+"""Actual CPL3 fault recovery and PIT deadline on the native UEFI kernel."""
 from pathlib import Path
+import shutil
 import subprocess
 import time
+import tempfile
 
 debug=Path("build/ring3-debug.log")
 debug.parent.mkdir(exist_ok=True)
-if debug.exists():debug.unlink()
-args=["qemu-system-x86_64","-accel","tcg","-cpu","max","-m","1024",
-      "-smp","1","-cdrom","build/FalconOS.iso","-display","none",
-      "-vga","std","-serial","none","-monitor","none",
-      "-debugcon",f"file:{debug}","-global","isa-debugcon.iobase=0xe9",
-      "-no-reboot"]
-proc=subprocess.Popen(args,stderr=subprocess.PIPE,stdout=subprocess.DEVNULL)
-try:
-    until=time.monotonic()+55
-    while time.monotonic()<until:
-        if proc.poll() is not None:
-            raise RuntimeError("Ring3 boot crashed: "+proc.stderr.read().decode(errors="replace")[-600:])
-        content=debug.read_bytes() if debug.exists() else b""
-        if b"EUR" in content:
-            print("PASS real x86_64 ring-3 privilege transition, INT80 kernel call and ring-0 resume")
-            break
-        if b"r" in content:
-            raise AssertionError("No safe physical RAM available for Ring3 test; "+repr(content))
-        time.sleep(.2)
-    else:
-        raise TimeoutError("User-mode CPU test stalled; markers="+repr(debug.read_bytes() if debug.exists() else b""))
-finally:
-    proc.terminate()
-    try:proc.communicate(timeout=4)
-    except subprocess.TimeoutExpired:
-        proc.kill();proc.communicate()
+debug.unlink(missing_ok=True)
+pairs=[("/usr/share/OVMF/OVMF_CODE_4M.fd","/usr/share/OVMF/OVMF_VARS_4M.fd"),
+       ("/usr/share/OVMF/OVMF_CODE.fd","/usr/share/OVMF/OVMF_VARS.fd"),
+       ("/usr/share/edk2/x64/OVMF_CODE.4m.fd","/usr/share/edk2/x64/OVMF_VARS.4m.fd")]
+code,vars=next((a,b) for a,b in pairs if Path(a).is_file() and Path(b).is_file())
+with tempfile.TemporaryDirectory() as tmp:
+    writable=Path(tmp)/"vars.fd"
+    shutil.copyfile(vars,writable)
+    args=["qemu-system-x86_64","-machine","q35","-accel","tcg","-cpu","max","-m","1024","-smp","1",
+          "-drive",f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
+          "-drive",f"if=pflash,format=raw,unit=1,file={writable}",
+          "-cdrom","build/FalconOS.iso","-boot","order=d","-display","none","-vga","std",
+          "-serial","none","-monitor","none","-debugcon",f"file:{debug}","-global","isa-debugcon.iobase=0xe9","-no-reboot"]
+    proc=subprocess.Popen(args,stderr=subprocess.PIPE,stdout=subprocess.DEVNULL)
+    try:
+        until=time.monotonic()+120
+        while time.monotonic()<until:
+            if proc.poll() is not None:raise RuntimeError("UEFI sandbox boot crashed: "+proc.stderr.read().decode(errors="replace")[-600:])
+            content=debug.read_bytes() if debug.exists() else b""
+            if b"SANDBOX:FAIL" in content:raise AssertionError(repr(content[-1000:]))
+            if b"EUR" in content and b"SANDBOX:PASS" in content:
+                print("PASS UEFI CPU tests: CPL3, INT80, illegal opcode, I/O denial, guard and supervisor page faults, NX stack, RO code, timer timeout and kernel recovery")
+                break
+            time.sleep(.2)
+        else:raise TimeoutError("Sandbox markers missing: "+repr(debug.read_bytes()[-1000:] if debug.exists() else b""))
+    finally:
+        proc.terminate()
+        try:proc.communicate(timeout=4)
+        except subprocess.TimeoutExpired:proc.kill();proc.communicate()

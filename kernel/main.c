@@ -495,6 +495,9 @@ void long_start(u64 magic, u64 info_ptr)
         extern bool ring3_probe(void);
         outb(0xE9,'E');
         outb(0xE9,ring3_probe()?'R':'r');
+        extern bool ring3_sandbox_demo(void);
+        const char *result=ring3_sandbox_demo()?"\nSANDBOX:PASS\n":"\nSANDBOX:FAIL\n";
+        while(*result)outb(0xE9,(u8)*result++);
     }
 #endif
 

@@ -15,9 +15,10 @@ extern void native_net_local_ipv4(u8 out[4]);
 
 #define TCP_RX_LIMIT 4096u
 #define TCP_MSS 1000u
-#define TCP_LOCAL_PORT 43001u
+#define TCP_EPHEMERAL_FIRST 49152u
+#define TCP_EPHEMERAL_COUNT 16384u
 #define TCP_SOCKETS 4u
-#define TCP_TIMEOUT 120u
+#define TCP_TIMEOUT 240u
 #define TCP_RETRIES 3u
 #define TCP_FIN 0x01u
 #define TCP_SYN 0x02u
@@ -38,6 +39,20 @@ typedef struct {
 } tcp_conn_t;
 static tcp_conn_t CONNECTIONS[TCP_SOCKETS];
 static tcp_conn_t *ACTIVE=&CONNECTIONS[0];
+static u32 port_cursor;
+static bool port_seeded;
+/* Each new connection uses a fresh ephemeral source port. In particular a
+ * sequence of HTTPS requests to the same CDN must not reuse a tuple while
+ * the peer is still in TIME_WAIT. Do not reset this cursor with routes. */
+static u16 next_local_port(void){
+    if(!port_seeded){port_cursor=(u32)(rdtsc()^g_ticks);port_seeded=true;}
+    for(u32 n=0;n<TCP_EPHEMERAL_COUNT;n++){
+        u16 port=(u16)(TCP_EPHEMERAL_FIRST+(port_cursor++%TCP_EPHEMERAL_COUNT));
+        bool used=false;
+        for(u32 i=0;i<TCP_SOCKETS;i++)if(CONNECTIONS[i].phase!=TCP_CLOSED&&CONNECTIONS[i].phase!=TCP_ERROR&&CONNECTIONS[i].local_port==port)used=true;
+        if(!used)return port;
+    }return 0;
+}
 #define C (*ACTIVE)
 void native_tcp_reset_all(void){k_memset(CONNECTIONS,0,sizeof CONNECTIONS);}
 static u16 get16(const u8 *p){return (u16)(((u16)p[0]<<8)|p[1]);}
@@ -94,7 +109,12 @@ static void receive_current(const u8 *ip,u32 total) {
     if(tcp_checksum(C.remote,local,segment,bytes)!=0)return;
     u8 flags=segment[13];
     u32 sequence=get32(segment+4),acked=get32(segment+8);
-    if(flags&TCP_RST){C.phase=TCP_ERROR;return;}
+    if(flags&TCP_RST){
+        /* Ignore delayed resets for an unrelated SYN or old sequence. */
+        if(C.phase==TCP_SYN_SENT){if((flags&TCP_ACK)&&acked==C.snd_nxt)C.phase=TCP_ERROR;}
+        else if(sequence==C.rcv_nxt)C.phase=TCP_ERROR;
+        return;
+    }
     if(C.phase==TCP_SYN_SENT){
         if((flags&(TCP_SYN|TCP_ACK))!=(TCP_SYN|TCP_ACK) ||
            acked!=C.snd_nxt)return;
@@ -161,7 +181,7 @@ static bool wait_until_ack(u32 target,u32 deadline_ticks) {
     return (i32)(C.snd_una-target)>=0;
 }
 static bool connect_current(const u8 remote[4],u16 port,u16 local_port){
-    if(!remote||!port||!net_present())return false;
+    if(!remote||!port||!local_port||!net_present())return false;
     k_memset(&C,0,sizeof C);
     k_memcpy(C.remote,remote,4);
     C.port=port;C.local_port=local_port;C.phase=TCP_SYN_SENT;
@@ -185,7 +205,7 @@ static bool connect_current(const u8 remote[4],u16 port,u16 local_port){
 }
 bool native_tcp_connect(const u8 remote[4],u16 port){
     ACTIVE=&CONNECTIONS[0];
-    return connect_current(remote,port,TCP_LOCAL_PORT);
+    return connect_current(remote,port,next_local_port());
 }
 i32 native_tcp_socket_open(const u8 remote[4],u16 port){
     if(!remote||!port)return -1;
@@ -194,7 +214,7 @@ i32 native_tcp_socket_open(const u8 remote[4],u16 port){
         tcp_conn_t *candidate=&CONNECTIONS[i];
         if(candidate->phase!=TCP_CLOSED && candidate->phase!=TCP_ERROR)continue;
         ACTIVE=candidate;
-        bool ok=connect_current(remote,port,(u16)(TCP_LOCAL_PORT+i));
+        bool ok=connect_current(remote,port,next_local_port());
         ACTIVE=previous;
         if(ok)return (i32)i;
     }

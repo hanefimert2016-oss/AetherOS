@@ -23,8 +23,18 @@ static u64 ring3_gdt[7] __attribute__((aligned(16)));
 static x64_tss TSS;
 static u8 trap_stack[32768] __attribute__((aligned(16)));
 static u64 user_page_table[512] __attribute__((aligned(4096)));
+static bool user_nx;
+static bool sandbox_enable_nx(void){
+    u32 a=0x80000000u,b,c,d;__asm__ volatile("cpuid":"+a"(a),"=b"(b),"=c"(c),"=d"(d));
+    if(a<0x80000001u)return false;
+    a=0x80000001u;__asm__ volatile("cpuid":"+a"(a),"=b"(b),"=c"(c),"=d"(d));
+    if(!(d&(1u<<20)))return false;
+    u32 lo,hi;__asm__ volatile("rdmsr":"=a"(lo),"=d"(hi):"c"(0xc0000080u));
+    lo|=1u<<11;__asm__ volatile("wrmsr"::"a"(lo),"d"(hi),"c"(0xc0000080u):"memory");return true;
+}
 extern void ring3_enter(u64 instruction_pointer,u64 stack_pointer);
 void ring3_gdt_install(void){
+    user_nx=sandbox_enable_nx();
     k_memset(ring3_gdt,0,sizeof ring3_gdt);
     k_memset(&TSS,0,sizeof TSS);
     ring3_gdt[1]=0x00209A0000000000ull; /* 0x08 kernel code */
@@ -66,7 +76,7 @@ static bool free_ram(u64 start,u64 bytes){
     return false;
 }
 static bool map_guarded_user(const u8 *code,u32 code_bytes){
-    if(!code || !code_bytes || code_bytes>4096)return false;
+    if(!user_nx||!code||!code_bytes||code_bytes>4096)return false;
     if(!free_ram(USER_PAGE,0x3000))return false;
     u64 cr3=0;
     __asm__ volatile("mov %%cr3,%0":"=r"(cr3));
@@ -94,7 +104,7 @@ static bool map_guarded_user(const u8 *code,u32 code_bytes){
     /* User executable page: present + user, not writable. */
     user_page_table[0]=USER_PAGE|0x05ull;
     /* Page 1 unmapped guard, page 2 writable user stack. */
-    user_page_table[2]=USER_STACK|0x07ull;
+    user_page_table[2]=USER_STACK|0x07ull|(1ull<<63); /* NX data/stack */
     root[0]|=4u;pdpt[0]|=4u;
     pd[index]=(u64)(uintptr_t)user_page_table|0x07ull;
     __asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");
@@ -109,25 +119,66 @@ static const u8 kernel_probe[]={
       0x0F,0x0B                /* ud2: impossible to return into user code */
     };
 static bool ring3_exited,ring3_yielded;
+static volatile bool sandbox_active;
+static volatile u32 sandbox_start,sandbox_budget,sandbox_result;
+u32 ring3_syscall_action;
+static void sandbox_begin(u32 ticks){sandbox_result=0;sandbox_start=g_ticks;sandbox_budget=ticks;sandbox_active=true;}
+static void sandbox_end(void){sandbox_active=false;}
+/* Return to the saved kernel stack only for faults in an active user task.
+ * Kernel faults, machine checks, NMI and double faults remain fatal. */
+bool ring3_user_fault(u64 cs,u64 vector){
+    if(!sandbox_active||(cs&3u)!=3u)return false;
+    switch(vector){case 0:case 1:case 3:case 4:case 5:case 6:case 7:case 10:case 11:case 12:case 13:case 14:case 16:case 17:case 19:case 21:break;default:return false;}
+    sandbox_result=(u32)vector+1u;sandbox_active=false;return true;
+}
+bool ring3_user_tick(u64 cs){
+    if(!sandbox_active||(cs&3u)!=3u||(u32)(g_ticks-sandbox_start)<sandbox_budget)return false;
+    sandbox_result=0x100u;sandbox_active=false;return true;
+}
 static i32 current_native_pid=-1;
 extern u64 ring3_saved_user_frame[20];
 extern void ring3_resume(void);
 u64 ring3_syscall_dispatch(u64 number){
     u16 cs;
     __asm__ volatile("mov %%cs,%0":"=r"(cs));
-    if((cs&3u)!=0) return (u64)-1;
+    ring3_syscall_action=0;
+    if((cs&3u)!=0||!sandbox_active)return (u64)-1;
     if(number==1){outb(0xE9,'U');return 0;}
-    if(number==2){ring3_exited=true;return 1;} /* exit -> saved Ring0 stack */
+    if(number==2){ring3_exited=true;ring3_syscall_action=1;return 0;} /* exit -> saved Ring0 stack */
     if(number==3)return current_native_pid<0?42u:(u64)(current_native_pid+1);
     if(number==4)return g_ticks; /* time ticks, no user pointer */
-    if(number==5){ring3_yielded=true;return 2;} /* voluntary yield */
+    if(number==5){ring3_yielded=true;ring3_syscall_action=2;return 0;} /* voluntary yield */
     return (u64)-38; /* ENOSYS */
 }
 bool ring3_probe(void){
     if(!map_guarded_user(kernel_probe,sizeof kernel_probe))return false;
     ring3_exited=false;
+    sandbox_begin(100);
     ring3_enter(USER_PAGE,USER_STACK+4096-16);
-    return ring3_exited;
+    sandbox_end();return ring3_exited&&!sandbox_result;
+}
+
+/* Reviewed regression probes: exception, supervisor-page access, stack NX,
+ * privileged I/O and timer-enforced termination. The production browser
+ * is NOT authorized to launch untrusted scripts through this test API. */
+static bool sandbox_case(const u8*code,u32 n,u32 result){
+    if(!map_guarded_user(code,n))return false;
+    ring3_exited=ring3_yielded=false;sandbox_begin(30);
+    ring3_enter(USER_PAGE,USER_STACK+4096-16);sandbox_end();
+    return sandbox_result==result&&!ring3_exited&&!ring3_yielded;
+}
+bool ring3_sandbox_demo(void){
+    const u8 ud[]={0x0f,0x0b};
+    const u8 io[]={0xe6,0xe9,0x0f,0x0b};
+    const u8 guard[]={0x48,0xa1,0x00,0x10,0x00,0x20,0,0,0,0,0x0f,0x0b};
+    const u8 kernelread[]={0x48,0xa1,0x00,0x10,0x00,0x00,0,0,0,0,0x0f,0x0b};
+    const u8 stackexec[]={0x48,0xb8,0x00,0x20,0x00,0x20,0,0,0,0,0xff,0xe0};
+    const u8 codewrite[]={0xc6,0x04,0x25,0x00,0x00,0x00,0x20,0x90,0x0f,0x0b};
+    const u8 loop[]={0xeb,0xfe};
+    return sandbox_case(ud,sizeof ud,7)&&sandbox_case(io,sizeof io,14)&&
+        sandbox_case(guard,sizeof guard,15)&&sandbox_case(kernelread,sizeof kernelread,15)&&
+        sandbox_case(stackexec,sizeof stackexec,15)&&sandbox_case(codewrite,sizeof codewrite,15)&&
+        sandbox_case(loop,sizeof loop,0x100)&&ring3_probe();
 }
 
 /* Constrained ELF64 loader: at most one executable PT_LOAD segment of one
@@ -166,8 +217,9 @@ bool ring3_run_elf(const u8 *elf,u32 size){
     if(!map_guarded_user(code,4096u))return false;
     ring3_exited=false;ring3_yielded=false;
     current_native_pid=-1;
+    sandbox_begin(100);
     ring3_enter(USER_PAGE+(entry-0x400000ull),USER_STACK+4096-16);
-    return ring3_exited;
+    sandbox_end();return ring3_exited&&!sandbox_result;
 }
 /* Two independently saved native ELF user tasks, switched only after
  * voluntary syscall(5). The kernel owns the frame and stack copies; user
@@ -205,6 +257,7 @@ bool ring3_schedule_one(void){
         if(task->slices>=32u){task->runnable=false;return false;}
         if(!map_guarded_user(task->text,4096u))return false;
         ring3_exited=false;ring3_yielded=false;current_native_pid=(i32)index;
+        sandbox_begin(100);
         if(task->started){
             k_memcpy((void *)(uintptr_t)USER_STACK,task->stack,4096u);
             k_memcpy(ring3_saved_user_frame,task->frame,sizeof task->frame);
@@ -213,8 +266,9 @@ bool ring3_schedule_one(void){
             task->started=true;
             ring3_enter(USER_PAGE+(task->entry-0x400000ull),USER_STACK+4096u-16u);
         }
-        task->slices++;
+        sandbox_end();task->slices++;
         current_native_pid=-1;
+        if(sandbox_result){task->runnable=false;return false;}
         if(ring3_exited){
             task->runnable=false;task->finished=true;
         }else if(ring3_yielded){

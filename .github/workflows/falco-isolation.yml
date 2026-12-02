@@ -1,0 +1,33 @@
+name: Falco isolation foundation (experimental)
+on:
+  push:
+    branches: [work/rtl8723be-wifi]
+    paths:
+      - 'kernel/ring3_test.c'
+      - 'kernel/idt.c'
+      - 'kernel/main.c'
+      - 'boot/isr.asm'
+      - 'tools/qemu_ring3_e2e.py'
+      - '.github/workflows/falco-isolation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ring3:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native UEFI toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential nasm clang lld xorriso mtools dosfstools qemu-system-x86 ovmf
+      - name: Build opt-in sandbox test ISO (not a release)
+        run: make -j2 iso ENABLE_RING3_TEST=1 ENABLE_BOOT_GLB=0
+      - name: Verify actual CPU protection and recovery
+        run: python3 tools/qemu_ring3_e2e.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Falco-sandbox-trace
+          path: build/ring3-debug.log
