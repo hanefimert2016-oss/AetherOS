@@ -72,6 +72,10 @@ int main(void){
     assert(node(&page,"direct")->bg==0xabcdefu&&node(&page,"nested")->bg==0xffffffffu);
     assert(node(&page,"nested")->color==0x112233&&node(&page,"nested")->font_px==32);
     assert(!page.js_errors&&!strcmp(node(&page,"nested")->text,"DOM selector OK"));
-    puts("PASS: MiniWeb/6 external CSS/JS, compound/descendant/child selectors and bounded DOM actions");
+    const char *responsive="<style>#x{color:#111111}@media screen and (max-width: 600px){#x{color:#222222}}@media (min-width: 601px) and (max-width: 1200px){#x{color:#333333}}@media print{#x{color:#444444}}@media (unknown: 2px){#x{color:#555555}}</style><p id=\'x\'>Responsive</p>";
+    assert(falco_miniweb_parse_viewport(&page,responsive,0,0,480)&&node(&page,"x")->color==0x222222u);
+    assert(falco_miniweb_parse_viewport(&page,responsive,0,0,900)&&node(&page,"x")->color==0x333333u);
+    assert(falco_miniweb_parse_viewport(&page,responsive,0,0,1600)&&node(&page,"x")->color==0x111111u);
+    puts("PASS: MiniWeb/7 external CSS/JS, selectors, viewport media queries and bounded DOM actions");
     return 0;
 }

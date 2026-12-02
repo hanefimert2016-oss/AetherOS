@@ -503,6 +503,7 @@ static void fapp_gui_input(i32 key);
 static void files_launch_pkg(const char *path);
 
 static bool files_search_mode;
+static char files_root[SHFS_PATH];
 static char files_filter[40];
 static i32 files_filter_len;
 static const char *FILES_ROOTS[5] = {
@@ -514,16 +515,17 @@ static const char *FILES_LABELS[5] = {
 };
 void apps_open_desktop_file(const char *path){
     if(!path||k_strncmp(path,SHFS_DESKTOP "/",sizeof(SHFS_DESKTOP "/")-1)!=0||k_strlen(path)>=SHFS_PATH||!shfs_lookup(path))return;
-    files_scope=2;files_scroll=0;files_search_mode=false;files_filter_len=0;files_filter[0]=0;setup_path[0]=0;
+    files_scope=2;files_root[0]=0;files_scroll=0;files_search_mode=false;files_filter_len=0;files_filter[0]=0;setup_path[0]=0;
     k_strcpy(files_selected,path);apps_open(1);files_prepare_pkg(path);
 }
 static bool files_matches(const char *path) {
-    const char *root=FILES_ROOTS[files_scope];
+    const char *root=files_root[0]?files_root:FILES_ROOTS[files_scope];
     i32 root_len=k_strlen(root);
     /* Scope to child entries, not the folder itself; Downloads should
      * show downloaded app.pkg files immediately, not its own root row. */
     if(root_len && (k_strncmp(path,root,root_len)!=0 ||
         path[root_len]!='/'))return false;
+    if(files_root[0])for(const char*p=path+root_len+1;*p;p++)if(*p=='/')return false;
     if(!files_filter_len)return true;
     for(i32 i=0;path[i];i++) {
         i32 j=0;
@@ -564,8 +566,13 @@ static void files_input_key(i32 key) {
         }
         return;
     }
-    if(key==KEY_LEFT){files_scope=(files_scope+4)%5;files_scroll=0;files_selected[0]=0;}
-    if(key==KEY_RIGHT){files_scope=(files_scope+1)%5;files_scroll=0;files_selected[0]=0;}
+    if((key==KEY_BACKSPACE||key==KEY_LEFT)&&files_root[0]){
+        i32 n=k_strlen(files_root);while(n>0&&files_root[n-1]!='/')n--;
+        if(n>1)files_root[n-1]=0;else files_root[0]=0;
+        files_scroll=0;files_selected[0]=0;return;
+    }
+    if(key==KEY_LEFT){files_scope=(files_scope+4)%5;files_root[0]=0;files_scroll=0;files_selected[0]=0;}
+    if(key==KEY_RIGHT){files_scope=(files_scope+1)%5;files_root[0]=0;files_scroll=0;files_selected[0]=0;}
     if(key==KEY_F5&&files_selected[0]&&suffix_exe(files_selected)){
         if(winpack_select_path(files_selected))apps_open(22);else files_action_status="Only downloaded EXEs can be packaged";return;
     }
@@ -614,7 +621,7 @@ static void files_row(const char *path, bool is_dir, u32 len, void *ud) {
         k_strcpy(files_selected,path);
         k_strcpy(files_last_click_path,path);
         files_last_click_ms=now;
-        if(double_click&&!is_dir)k_strcpy(c->open_path,path);
+        if(double_click)k_strcpy(c->open_path,path);
         (void)mouse_consume_click();
         c->consumed=true;
 #ifdef FALCON_QEMU_UI_GALLERY
@@ -644,7 +651,7 @@ static void render_files(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
     gfx_text_centered(sx+32,wy+33,"F",0xFFFFFFu);
     gfx_text_lg(sx+62,wy+16,T("Files","Dosyalar"),PAL_TEXT);
     gfx_text(sx+62,wy+51,
-        T("Your actual FalconOS files","FalconOS dosyalarin"),PAL_TEXT_DIM);
+        files_root[0]?files_root:T("Your actual FalconOS files","FalconOS dosyalarin"),PAL_TEXT_DIM);
     gfx_round_rect_a(sx,wy+top,sidebar,wh-top-bottom,13,PAL_PANEL_DEEP,255);
     i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
     bool clicked=wm_click_enabled();
@@ -655,7 +662,7 @@ static void render_files(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
             chosen?PAL_ACCENT_DIM:PAL_PANEL);
         gfx_text(sx+19,sy+11,FILES_LABELS[i],chosen?PAL_ACCENT:PAL_TEXT_DIM);
         if(clicked&&mx>=sx+7&&mx<sx+sidebar-7&&my>=sy&&my<sy+36){
-            files_scope=i;files_scroll=0;files_selected[0]=0;
+            files_scope=i;files_root[0]=0;files_scroll=0;files_selected[0]=0;
             (void)mouse_consume_click();clicked=false;
         }
     }
@@ -3729,9 +3736,7 @@ static void falco_search(void){
         falco_open_site(falco_query);
         /* Downloaded FAPP files stay INERT in FalconOS Downloads until the
          * user opens Files and double clicks them. No auto-execution. */
-        i32 l=falco_query_len;
-        if(l>=8&&k_strcmp(falco_query+l-8,".app.pkg")==0)
-            falco_web_view=false;
+        /* falco_navigate owns the actual Downloads view state. */
         return;
     }
     if(!net_present()){
@@ -3794,7 +3799,7 @@ static void falco_input_key(i32 key){
         return;
     }
 #endif
-    if(key==KEY_F9){falco_native_open();return;}
+    if(key==KEY_F9&&!falco_web_view){falco_native_open();return;}
     if(falco_native_view){
         if((kbd_mod_state() & KMOD_CTRL) && (key=='l'||key=='L')){
             falco_native_view=false;falco_web_view=true;
@@ -3823,7 +3828,7 @@ static void falco_input_key(i32 key){
         falco_web_view=false;return;
     }
     /* A deliberate GitHub-docs fallback is NOT the live website. */
-    if(key==KEY_F8){
+    if(key==KEY_F8&&!falco_web_view){
         falco_open_site_host(
             "https://raw.githubusercontent.com/hanefimert2016-oss/FalconOS/FalconOS-1-release/README.md");
         return;
@@ -4054,7 +4059,9 @@ static void browser_page_from_http(void){
     p+=4;
     /* First try native CSS box layout and constrained DOM literal actions.
      * Unsupported content falls back to the already safe SemanticText/2. */
-    browser_miniweb=falco_miniweb_parse_with_resources(&browser_dom,p,browser_host_gateway?0:browser_resource,browser_base);
+    i32 x,y,w,h;u32 viewport=FB.width;
+    if(wm_window_rect(&x,&y,&w,&h)&&w>40)viewport=(u32)(w-38);
+    browser_miniweb=falco_miniweb_parse_viewport(&browser_dom,p,browser_host_gateway?0:browser_resource,browser_base,viewport);
     i32 n=falco_html_extract(p,browser_text,sizeof browser_text);
     if(n<=0&&!browser_miniweb){
         k_strcpy(browser_status,"No renderable HTML content received");
@@ -4063,7 +4070,7 @@ static void browser_page_from_http(void){
     browser_loaded=true;
     browser_scroll=0;browser_started=pit_ms();
     k_strcpy(browser_status,browser_miniweb?
-        "Authenticated HTML | MiniWeb/6 | Bounded CSS + JS":
+        "Authenticated HTML | MiniWeb/7 | Bounded CSS + JS":
         "Authenticated HTML | SemanticText/2 fallback");
 }
 /* Direct HTTPS .app.pkg download. CA and redirect policy are checked by
@@ -4324,7 +4331,7 @@ static void browser_load(void){
             "HOST-verified HTTPS | local VM link plaintext | read-only");
     else if(browser_loaded){
         browser_tls_verified=true;
-        k_strcpy(browser_status,browser_miniweb?"NATIVE TLS verified | MiniWeb/6 CSS + JS subset":"NATIVE TLS verified | SemanticText/2 fallback (unsupported HTML)");
+        k_strcpy(browser_status,browser_miniweb?"NATIVE TLS verified | MiniWeb/7 CSS + JS subset":"NATIVE TLS verified | SemanticText/2 fallback (unsupported HTML)");
         const char *tag="FALCON_NATIVE_HTTPS_OK\n";
         while(*tag)outb(0xE9,(u8)*tag++);
     }
@@ -4435,7 +4442,7 @@ static void chrome_input_key(i32 key){
             if(!web_download_list(web_dl_cursor,path,&size,&where))return;
             if(key==KEY_F8){if(suffix_exe(path)&&winpack_select_path(path)){apps_open(22);return;}k_strcpy(browser_status,"Select a Windows EXE first");return;}
             if(key==KEY_F6){k_strcpy(browser_status,lfs_exists(path)&&lfs_verify(path)?"Disk payload SHA-256 verified":"No verified LFS payload");return;}
-            files_scope=3;files_scroll=0;files_search_mode=false;files_filter_len=0;files_filter[0]=0;
+            files_scope=3;files_root[0]=0;files_scroll=0;files_search_mode=false;files_filter_len=0;files_filter[0]=0;
             k_strcpy(files_selected,path);files_prepare_pkg(path);apps_open(1);return;
         }
         i32 count=web_download_list(-1,0,0,0);
@@ -4644,7 +4651,7 @@ static void render_browser(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
         gfx_text(sx+20,py+102,
             "Certificates validated by BearSSL, no HTTP fallback.",PAL_TEXT_DIM);
         gfx_text(sx+20,py+128,
-            "MiniWeb/4: Flex, Grid, CSS animations and bounded DOM.",PAL_TEXT_DIM);
+            "MiniWeb/7: Flex, Grid, responsive CSS and bounded DOM.",PAL_TEXT_DIM);
     }else if(browser_miniweb){
         browser_miniweb_layout(sx+1,py+1,sw-2,height-2,true);
     }else{
@@ -5019,7 +5026,7 @@ static void fapp_gui_input(i32 key){
 static void files_prepare_pkg(const char *path){
     shfs_ent_t *file=path&&path[0]?shfs_lookup(path):NULL;
     if(!path||!path[0]){files_action_status="Select a file first";return;}
-    if(file&&file->is_dir){files_action_status="Select a file, or choose a location on the left";return;}
+    if(file&&file->is_dir){k_strcpy(files_root,path);files_scroll=0;files_selected[0]=0;files_filter[0]=0;files_filter_len=0;files_search_mode=false;files_action_status="Folder opened | Backspace: parent";return;}
     if(!file||!market_validate_app_pkg(file->data,file->len)){
         if(suffix_exe(path)){files_action_status="Windows executable | F5 opens WinPack (package only)";return;}
         if(lfs_exists(path)){files_action_status="Large disk file | F6 verifies SHA-256 | Windows packages are not runnable";return;}
@@ -5732,7 +5739,8 @@ static void render_network_center(i32 x,i32 y,i32 w,i32 h,u32 frame){
     (void)frame;gfx_rect(x+2,y,w-4,h-3,aero_dark()?0x172435u:0xEDF4FCu);
     gfx_text_lg(x+20,y+16,T("Network Center","Ag Merkezi"),aero_text());
     gfx_text(x+20,y+52,network_center_status(),aero_dim());
-    gfx_text(x+20,y+74,net_present()?net_ip_addr():"0.0.0.0",aero_accent());
+    const char*dma=falcon_rtl_native_stop_detail();
+    gfx_text(x+20,y+74,dma&&dma[0]?dma:net_present()?net_ip_addr():"0.0.0.0",aero_accent());
     const char*actions[]={T("Scan / F5","Tara / F5"),T("Disconnect / F6","Kes / F6"),T("Ethernet / F7","Ethernet / F7")};
     i32 bw=(w-56)/3,mx,my;bool held;mouse_get(&mx,&my,&held);
     for(i32 i=0;i<3;i++){i32 bx=x+16+i*(bw+8),by=y+100;aero_card(bx,by,bw,36,9,false);gfx_text_centered(bx+bw/2,by+10,actions[i],aero_text());

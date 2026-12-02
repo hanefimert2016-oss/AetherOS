@@ -7,6 +7,7 @@ int falcon_rtl_native_scan(void);
 int falcon_rtl_native_admitted(void);
 struct falcon_wifi_station *falcon_rtl_native_station(void);
 const char *falcon_rtl_native_status(void);
+const char *falcon_rtl_native_stop_detail(void);
 struct falcon_rtl_rx_stats {
  falcon_u32 completed,good,dropped,crc,reports,last_desc,slot,antenna,route,ring_base,rcr;
  falcon_u32 current_desc,owned,reset,bb_mode,hisr,tx_q,tx_slot,bank;

@@ -45,6 +45,7 @@ typedef struct {i32 x,y,w,h,text_y,text_rows,text_cols;u8 valid;} fmw_box_t;
 typedef struct {u32 fg,bg;i32 dx,dy;u8 opacity;} fmw_visual_t;
 typedef i32 (*fmw_resource_fn)(void*,const char*,bool,char*,u32);
 bool falco_miniweb_parse_with_resources(fmw_page_t*,const char*,fmw_resource_fn,void*);
+bool falco_miniweb_parse_viewport(fmw_page_t*,const char*,fmw_resource_fn,void*,u32);
 bool falco_miniweb_parse(fmw_page_t*,const char*);
 bool falco_miniweb_action(fmw_page_t*,u32);
 u32 fmw_js_run(fmw_page_t*,const char*,u32);

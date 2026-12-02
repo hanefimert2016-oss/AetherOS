@@ -114,7 +114,7 @@ void os_update_init(void){
     auto_stage=SET.update_auto_install;
     channel=SET.update_channel<=2?SET.update_channel:1;
     last_check=launch_ms=pit_ms();
-    status("System Updates","Checking automatically after desktop opens. Manual check: C.");
+    status("System Updates",native_mode()?"Connect network, then C/F5 to check the selected channel":"Checking automatically after desktop opens. Manual check: C.");
 }
 static void native_update_check(void){
     checking=true;last_check=pit_ms();has_update=os_candidate=iso_saved=false;app_updates=0;next_version[0]=0;

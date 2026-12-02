@@ -172,7 +172,32 @@ static void parse_keyframes(fmw_page_t*page,const char*name,const char*p,const c
     a->from_mask=anim_mask(&a->from);a->to_mask=anim_mask(&a->to);
     if(a->from_mask||a->to_mask)page->anim_count++;
 }
-static void parse_css(fmw_page_t*page,const char*begin,const char*end){
+/* Screen viewport media queries are deliberately bounded. Unsupported
+ * features are not treated as matching. Evaluate on page load. */
+static bool media_matches(const char*q,u32 width){
+    while(space(*q))q++;
+    if(!*q)return true;
+    if(starts(q,"only ")){q+=5;while(space(*q))q++;}
+    if(starts(q,"screen")&&(space(q[6])||!q[6]))q+=6;
+    else if(starts(q,"all")&&(space(q[3])||!q[3]))q+=3;
+    else if(*q!='(')return false;
+    while(space(*q))q++;
+    if(!*q)return true;
+    if(starts(q,"and ")){q+=4;while(space(*q))q++;}
+    for(u32 conditions=0;conditions<4;conditions++){
+        if(*q++!='(')return false;while(space(*q))q++;
+        bool minimum=starts(q,"min-width"),maximum=starts(q,"max-width");
+        if(!minimum&&!maximum)return false;q+=9;while(space(*q))q++;
+        if(*q++!=':')return false;while(space(*q))q++;
+        if(*q<'0'||*q>'9')return false;
+        u32 n=0;while(*q>='0'&&*q<='9'){n=n*10u+(u32)(*q++-'0');if(n>10000)return false;}
+        if(!starts(q,"px"))return false;q+=2;while(space(*q))q++;
+        if(*q++!=')'||(minimum&&width<n)||(maximum&&width>n))return false;
+        while(space(*q))q++;if(!*q)return true;
+        if(!starts(q,"and "))return false;q+=4;while(space(*q))q++;
+    }return false;
+}
+static void parse_css(fmw_page_t*page,const char*begin,const char*end,u32 viewport,u32 depth){
     const char*p=begin;
     while(p<end&&rule_count<FMW_STYLES){
         while(p<end&&space(*p))p++;
@@ -185,6 +210,8 @@ static void parse_css(fmw_page_t*page,const char*begin,const char*end){
         const char*e=block_end(p,end);if(e==end)break;
         if(starts(selector,"@keyframes ")){
             char name[32];strcopy(name,sizeof name,selector+11);trim(name);parse_keyframes(page,name,p,e);
+        }else if(starts(selector,"@media ")){
+            if(depth<4&&media_matches(selector+7,viewport))parse_css(page,p,e,viewport,depth+1);
         }else if(selector[0]!='@'){
             /* Handle comma-separated simple selectors independently. */
             const char*s=selector;
@@ -316,7 +343,8 @@ static i32 load_resource(fmw_page_t*page,fmw_resource_fn load,void*ctx,const cha
     for(i32 i=0;i<n;i++)if(!external_text[i]){page->resources_failed++;return -1;}
     external_text[n]=0;page->resources_loaded++;return n;
 }
-bool falco_miniweb_parse_with_resources(fmw_page_t*page,const char*html,fmw_resource_fn load,void*ctx){
+bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_fn load,void*ctx,u32 viewport){
+    if(!viewport)viewport=1024;
     if(!page||!html)return false;
     k_memset(page,0,sizeof *page);page->page_bg=0xFFFFFFu;page->page_fg=0x273346u;
     rule_count=0;node_defaults(&page->root,-1,page->page_fg);page->root.padding=8;
@@ -333,12 +361,12 @@ bool falco_miniweb_parse_with_resources(fmw_page_t*page,const char*html,fmw_reso
         if(*gt!='>')break;i=(u32)(gt-p)+1;
         if(eq(tag,"style")||eq(tag,"script")){
             const char*end=find_ci(p+i,eq(tag,"style")?"</style>":"</script>");if(!end)break;
-            if(eq(tag,"style"))parse_css(page,p+i,end);
+            if(eq(tag,"style"))parse_css(page,p+i,end,viewport,0);
             i=(u32)(end-p)+(eq(tag,"style")?8u:9u);
         }else if(eq(tag,"link")){
-            char rel[40],href[224],media[40];attr(b,gt,"rel",rel,sizeof rel);attr(b,gt,"href",href,sizeof href);attr(b,gt,"media",media,sizeof media);
-            if(eq(rel,"stylesheet")&&(!media[0]||eq(media,"all")||eq(media,"screen"))){
-                i32 n=load_resource(page,load,ctx,href,false);if(n>=0)parse_css(page,external_text,external_text+n);
+            char rel[40],href[224],media[100];attr(b,gt,"rel",rel,sizeof rel);attr(b,gt,"href",href,sizeof href);attr(b,gt,"media",media,sizeof media);
+            if(eq(rel,"stylesheet")&&media_matches(media,viewport)){
+                i32 n=load_resource(page,load,ctx,href,false);if(n>=0)parse_css(page,external_text,external_text+n,viewport,0);
             }
         }
     }
@@ -422,6 +450,7 @@ bool falco_miniweb_parse_with_resources(fmw_page_t*page,const char*html,fmw_reso
     }
     return page->count>0;
 }
+bool falco_miniweb_parse_with_resources(fmw_page_t*page,const char*html,fmw_resource_fn load,void*ctx){return falco_miniweb_parse_viewport(page,html,load,ctx,1024);}
 bool falco_miniweb_parse(fmw_page_t*page,const char*html){return falco_miniweb_parse_with_resources(page,html,0,0);}
 bool falco_miniweb_action(fmw_page_t*page,u32 index){
     return fmw_js_click(page,index);

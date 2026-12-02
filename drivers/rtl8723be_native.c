@@ -40,6 +40,8 @@ struct card {
  const char *status;
 };
 static struct card C;
+static char dma_stop_detail[96];
+const char *falcon_rtl_native_stop_detail(void){return dma_stop_detail;}
 static u32 cfg_addr(u32 bdf,u32 off){return 0x80000000u|(bdf&0xff0000u)|((bdf&0x1f00u)<<3)|((bdf&7u)<<8)|(off&0xfcu);}
 static void io32out(u16 port,u32 v){__asm__ volatile("outl %0,%1"::"a"(v),"Nd"(port):"memory");}
 static u32 io32in(u16 port){u32 v;__asm__ volatile("inl %1,%0":"=a"(v):"Nd"(port):"memory");return v;}
@@ -445,8 +447,21 @@ void falcon_rtl_native_stop(void){
    delay(&C,1000);
   }
  }
+ /* One bounded second observation after PCI bus mastering has been
+  * disabled and the PCIe transaction-pending bit has cleared. The
+  * old arena remains permanently reserved. No DMA is re-enabled here. */
+ if(off&&pending_clear&&!idle&&C.configured){
+  u8 host_pause=0;
+  bool tx_paused=w8(&C,0x522,0xff);
+  bool rx_idle=b8(&C,0x286,4,4)&&(!C.dma_exposed||wait8(&C,0x286,6,6,500));
+  bool host_stopped=w8(&C,0x301,0xff)&&r8(&C,0x301,&host_pause)&&host_pause==0xff;
+  idle=tx_paused&&rx_idle&&host_stopped;
+ }
  C.live=false;C.failed=true;
  if(!off||!idle||!pending_clear){
+  k_strcpy(dma_stop_detail,"DMA stop checks: bus master off=");k_strcat(dma_stop_detail,off?"yes":"no");
+  k_strcat(dma_stop_detail," idle=");k_strcat(dma_stop_detail,idle?"yes":"no");
+  k_strcat(dma_stop_detail," pending clear=");k_strcat(dma_stop_detail,pending_clear?"yes":"no");
   const char*tag="\nWIFI:DMA-STOP-FAIL off/idle/pending=";while(*tag)outb(0xe9,(u8)*tag++);
   outb(0xe9,off?'1':'0');outb(0xe9,idle?'1':'0');outb(0xe9,pending_clear?'1':'0');outb(0xe9,'\n');
   C.unsafe_stop=true;C.status="DMA stop not verified; reboot required";
@@ -455,14 +470,15 @@ void falcon_rtl_native_stop(void){
  if(C.configured){(void)w8(&C,0x1f,0);(void)w16(&C,0x100,0);}
  if(C.linkctl_saved){(void)pci_write16(&C,C.pci.bdf,C.pci.pcie_cap+0x10,C.original_linkctl);C.linkctl_saved=false;}
  (void)pci_write16(&C,C.pci.bdf,4,(u16)(C.original_cmd&~4u));
- C.owns=false;
+ C.owns=false;C.unsafe_stop=false;dma_stop_detail[0]=0;
 }
 static int stop_error(const char*s){C.status=s;falcon_rtl_native_stop();C.failed=true;return 0;}
 int falcon_rtl_native_start(void){
  if(live(&C))return 1;
- if(C.unsafe_stop)return 0;
+ /* A user-requested retry may re-observe a previous failed stop, but
+  * only the full existing safety checks can clear the stop latch. */
  if(C.owns)falcon_rtl_native_stop();
- if(C.unsafe_stop)return 0;
+ if(C.unsafe_stop||C.owns)return 0;
  if(!falcon_rtl_native_admitted()||!falcon_wifi_dma_recheck()){C.status=falcon_wifi_admission_status();return 0;}
  if(dma_banks_used>=DMA_BANKS){C.status="DMA retry limit; reboot required";return 0;}
  k_memset(&C,0,sizeof C);C.scanning=true;

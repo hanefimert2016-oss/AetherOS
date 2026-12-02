@@ -48,6 +48,13 @@ static void backoff(void){
     state=NC_WAIT;automatic=true;status="Wi-Fi lost. Reconnecting automatically (F6 cancels).";
 }
 bool network_center_scan(void){
+    /* A second F5 while a scan is running must not tear down its radio
+     * state, DMA ownership or partially collected scan results. */
+    if(state==NC_SCAN){
+        if(automatic){network_center_forget();status="Scanning nearby WPA2 networks";}
+        return true;
+    }
+    if(state==NC_CONNECT){status="WPA2 authentication in progress; F6 cancels";return false;}
     network_center_forget();
     if(!scan(false)){state=NC_IDLE;return false;}return true;
 }

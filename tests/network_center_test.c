@@ -47,7 +47,9 @@ static void finish_scan(void){station.state=FWS_SCAN_DONE;network_center_tick();
 static void online(void){station.state=FWS_UP;network_center_tick();assert(bound&&leased&&network_center_has_lease());}
 int main(void){
     station.radio.ready=ready;
-    assert(network_center_scan());ap(0,"Home",-65);finish_scan();assert(network_center_can_select());
+    assert(network_center_scan());ap(0,"Home",-65);
+    assert(network_center_scan()&&scans==1&&station.count==1);
+    finish_scan();assert(network_center_can_select());
     assert(!network_center_connect(0,(const u8*)"short",5));
     assert(network_center_connect(0,(const u8*)"password",8));online();
     station.state=FWS_ERROR;network_center_tick();assert(!bound&&!leased&&network_center_busy());
@@ -65,5 +67,9 @@ int main(void){
     wire=false;network_center_tick();assert(!leased&&!network_center_has_lease());
     wire=true;now+=5000;network_center_tick();assert(network_center_has_lease());
     network_center_disconnect();assert(!network_center_has_lease());
+    u32 before=scans;
+    assert(network_center_scan());ap(0,"First",-50);finish_scan();assert(network_center_can_select());
+    assert(network_center_scan()&&scans==before+2&&station.count==0);ap(0,"Second",-40);finish_scan();
+    assert(network_center_can_select()&&station.count==1);
     puts("PASS Network Center: manual join, lost route, same SSID strongest AP, missing AP retry, cancel, bad auth, wired replug/DHCP");return 0;
 }
