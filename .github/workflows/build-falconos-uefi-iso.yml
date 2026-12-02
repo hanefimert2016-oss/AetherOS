@@ -129,6 +129,8 @@ jobs:
           /tmp/falcon-dmar-test
           cc -std=c11 -Wall -Wextra -Werror tests/rtl8723be_efuse_test.c -o /tmp/falcon-efuse-test
           /tmp/falcon-efuse-test
+          cc -std=c11 -Wall -Wextra -Werror tests/rtl8723be_rxbringup_test.c -o /tmp/falcon-rxbringup-test
+          /tmp/falcon-rxbringup-test
 
       - name: Build FalconOS x86_64 UEFI ISO
         shell: bash

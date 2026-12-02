@@ -8,7 +8,8 @@ struct falcon_wifi_station *falcon_rtl_native_station(void);
 const char *falcon_rtl_native_status(void);
 struct falcon_rtl_rx_stats {
  falcon_u32 completed,good,dropped,crc,reports,last_desc,slot,antenna,route,ring_base,rcr;
- falcon_u8 pause,fifo,cr;
+ falcon_u32 current_desc,owned,reset,bb_mode,hisr;
+ falcon_u8 pause,fifo,cr,function,debug,grant,wlan;
 };
 int falcon_rtl_native_rx_stats(struct falcon_rtl_rx_stats*);
 void falcon_rtl_native_stop(void);

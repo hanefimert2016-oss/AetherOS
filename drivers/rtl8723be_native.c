@@ -9,6 +9,7 @@
 #include "rtl8723be_boot_record.h"
 #include "rtl8723be_packet.h"
 #include "rtl8723be_rfcal.h"
+#include "rtl8723be_rxbringup.h"
 #include "wpa2_psk.h"
 typedef falcon_size sz;
 struct regval {u32 reg,val;};
@@ -25,7 +26,9 @@ struct card {
  struct falcon_wifi_station station;
  volatile u8 *bar;
  u32 bar_len,arena_used,mailbox;
- u16 original_cmd;
+ u16 original_cmd,original_linkctl;
+ bool linkctl_saved;
+ unsigned dma_reset;
  u8 mac[6],rom[512],channel,antenna;
  bool configured,live,owns,failed,bound;
  const char *status;
@@ -157,6 +160,21 @@ static const char*board_read(struct card*c){
  return 0;
 }
 
+static int prepare_pcie(struct card*c){
+ u16 cmd,link;
+ u8 cr;
+ if(!pci_read16(c,c->pci.bdf,4,&cmd)||(cmd&4)||
+    !r8(c,0x100,&cr)||(cr!=0&&cr!=0xea))return 0;
+ if(!c->pci.pcie_cap||c->pci.pcie_cap>0xec||
+    !pci_read16(c,c->pci.bdf,c->pci.pcie_cap+0x10,&link))return 0;
+ /* Standard endpoint Link Control: keep the link in active operation
+  * while the experimental driver runs. Restore original on stop. */
+ c->original_linkctl=link;c->linkctl_saved=true;
+ if(!pci_write16(c,c->pci.bdf,c->pci.pcie_cap+0x10,(u16)(link&~0x103u))||
+    !pci_read16(c,c->pci.bdf,c->pci.pcie_cap+0x10,&link)||(link&0x103u))return 0;
+ struct rtl_rx_boot_io io={c,r8,w8,delay};
+ return rtl_rx_cold_prepare(&io,1,1,1,&c->dma_reset);
+}
 static int chip_power(struct card*c){
  u8 cr;
  if(!r8(c,0x100,&cr)||(cr!=0&&cr!=0xea))return 0; /* don't reset a live owner */
@@ -164,7 +182,9 @@ static int chip_power(struct card*c){
  if(!w8(c,0x1c,0)||!w32(c,0xb0,0)||!w32(c,0xb8,0)||!w8(c,0x301,0xff)||!w8(c,0x522,0xff)||!b8(c,0x286,4,4))return 0;
  if(!b8(c,5,0x9c,0)||!b8(c,0x75,1,1)||!wait8(c,6,2,2,100)||!b8(c,0x75,1,0))return 0;
  if(!b8(c,6,1,1)||!b8(c,5,1,1)||!wait8(c,5,1,0,100))return 0;
- if(!b8(c,0x10,0x40,0x40)||!b8(c,0x68,8,8)||!b8(c,4,0x10,0x10)||!b8(c,8,8,8))return 0;
+ if(!b8(c,0x10,0x40,0x40)||!b8(c,0x68,8,8)||!b8(c,4,0x10,0x10)||!b8(c,8,8,8)||
+    !b8(c,3,1,1)||!b8(c,0x41,0x10,0)||!b8(c,0xf0,0x80,0))return 0;
+ u8 sys;if(!r8(c,0xf3,&sys)||((sys&1u)&&!b8(c,0x7c,0x40,0x40)))return 0;
  if(!w16(c,0x100,0x023f))return 0; /* MAC TX/RX remain off */
  delay(c,2000);c->configured=true;return 1;
 }
@@ -183,7 +203,7 @@ static int mac_init(struct card*c){
     !w16(c,0x6a0,0xffff)||!w16(c,0x6a2,0xffff)||!w16(c,0x6a4,0xffff)||
     !w32(c,0x304,0)||!w32(c,0xb4,0xffffffffu)||!w32(c,0xbc,0xffffffffu)||
     !w8(c,0x680,0)||!w8(c,0x681,0)||!w16(c,0x42a,0x0707)||!w32(c,0x440,0xfff)||
-    !w8(c,0x603,4)||!w8(c,0x423,0)||!b8(c,0x102,3,0)||!w8(c,0x522,0xff))return 0;
+    !w8(c,0x603,4)||!w8(c,0x423,0x7f)||!b8(c,0x102,3,0)||!w8(c,0x522,0xff))return 0;
  for(unsigned j=0;j<6;j++)if(!w8(c,0x610+j,c->mac[j]))return 0;
  return 1;
 }
@@ -195,7 +215,7 @@ static int scan_rx_config(struct card*c){
  const u32 policy=(1u<<31)|(1u<<28)|(1u<<13)|(1u<<11)|0x0fu;
  if(!b8(c,0x102,3,0)||!w32(c,0x608,policy)||
     !w16(c,0x6a0,0xffffu)||!w16(c,0x6a2,0)||!w16(c,0x6a4,0xffffu)||
-    !b8(c,0x550,0x1fu,0x19u)||!w8(c,0x60c,0x20)||
+    !b8(c,0x550,0x1fu,0x1du)||!w8(c,0x60c,0x20)||!w8(c,0x577,3)||
     !r32(c,0x608,&rcr)||rcr!=policy)return 0;
  if(!r8(c,0x100,&cr)||(cr&0x8fu)!=0x8fu||
     !r8(c,0x286,&pause)||(pause&4u)||
@@ -219,11 +239,18 @@ static int select_antenna(struct card*c){
  * an eFuse write or a command to disable Bluetooth hardware. */
 static int operational_antenna(struct card*c){
  u32 route=rtl_antenna_wifi_route(c->antenna),actual;
- u8 args[2]={(u8)rtl_antenna_inverse(c->antenna),0};
+ u8 args[2]={(u8)rtl_antenna_inverse(c->antenna),0},grant=0,bt,wlan;
  if(route==0xffffffffu)return 0;
+ /* The chip contains Bluetooth and Wi-Fi sharing one RF switch.
+  * Hand arbitration back to normal PTA (not BT-only/forced grant).
+  * Firmware v36 supports H2C 0x6e. No BT radio programming. */
  if(!b32(c,0x4c,0x01800000u,0x00800000u)||
-    !b8(c,0x64,1,0)||!mailbox(c,0x65,args,sizeof args))return 0;
+    !b32(c,0x64,0x01100000u,0)||!b8(c,0x67,0x20,0x20)||
+    !b8(c,0x39,8,8)||!w8(c,0x974,255)||
+    !mailbox(c,0x65,args,sizeof args)||!mailbox(c,0x6e,&grant,1)||
+    !w8(c,0x76e,0x0c))return 0;
  delay(c,10000);
+ if(!r8(c,0x765,&bt)||bt==255||!r8(c,0x76e,&wlan)||wlan!=0x0c)return 0;
  if(!w32(c,0x948,route)||!r32(c,0x948,&actual)||actual!=route)return 0;
  return 1;
 }
@@ -321,10 +348,16 @@ int falcon_rtl_native_rx_stats(struct falcon_rtl_rx_stats*out){
  out->completed=C.packets.rx_completed;out->good=C.packets.rx_good;
  out->dropped=C.packets.rx_dropped;out->crc=C.packets.rx_crc;
  out->reports=C.packets.rx_reports;out->last_desc=C.packets.rx_last_desc;
- out->slot=C.packets.rx;out->antenna=C.antenna;
+ out->slot=C.packets.rx;out->antenna=C.antenna;out->reset=C.dma_reset;
+ const volatile struct falcon_rtl_rx_desc*d=C.pool.regions[7].cpu;
+ for(unsigned j=0;j<FALCON_RTL_DMA_COUNT;j++)if(d[j].w[0]&OWN)out->owned++;
+ out->current_desc=d[out->slot].w[0];
  if(!r32(&C,0x948,&out->route)||!r32(&C,0x340,&out->ring_base)||
     !r32(&C,0x608,&out->rcr)||!r8(&C,0x286,&out->pause)||
-    !r8(&C,0x287,&out->fifo)||!r8(&C,0x100,&out->cr))return 0;
+    !r8(&C,0x287,&out->fifo)||!r8(&C,0x100,&out->cr)||
+    !r8(&C,3,&out->function)||!r8(&C,0x353,&out->debug)||
+    !r8(&C,0x765,&out->grant)||!r8(&C,0x76e,&out->wlan)||
+    !r32(&C,0x800,&out->bb_mode)||!r32(&C,0xb4,&out->hisr))return 0;
  return 1;
 }
 struct falcon_wifi_station *falcon_rtl_native_station(void){return C.live&&!C.failed?&C.station:0;}
@@ -345,6 +378,7 @@ void falcon_rtl_native_stop(void){
  C.live=false;C.failed=true;
  if(C.configured){(void)w8(&C,0x1f,0);(void)w16(&C,0x100,0);}
  (void)pci_write16(&C,C.pci.bdf,4,(u16)(C.original_cmd&~4u));
+ if(C.linkctl_saved){(void)pci_write16(&C,C.pci.bdf,C.pci.pcie_cap+0x10,C.original_linkctl);C.linkctl_saved=false;}
  C.owns=false;
 }
 static int stop_error(const char*s){C.status=s;falcon_rtl_native_stop();C.failed=true;return 0;}
@@ -369,6 +403,7 @@ int falcon_rtl_native_start(void){
  if(!pci_read16(&C,b,4,&cmd)||(cmd&0x406)!=0x402)return stop_error("PCI command readback failed");
  u32 sys;if(!r32(&C,0xf0,&sys))return stop_error("MMIO SYS_CFG unavailable");
  const char*board=board_read(&C);if(board)return stop_error(board);
+ if(!prepare_pcie(&C))return stop_error("PCIe DMA cold recovery / link failed");
  if(!chip_power(&C))return stop_error("Chip MAC power failed");
  C.io=(struct falcon_rtl_io){&C,r8,w8,w32,delay,rf_read,1,1,0};
  if(!mac_init(&C))return stop_error("MAC packet buffer init failed");
@@ -379,6 +414,15 @@ int falcon_rtl_native_start(void){
  struct falcon_rtl_dma_ops ops={&C,dma_alloc,dma_release};
  if(!falcon_rtl_dma_allocate(&C.pool,&ops)||!falcon_rtl_dma_program(&C.pool,&C.io)||
     !falcon_rtl_packets_attach(&C.packets,&C.pool,&C,live,kick))return stop_error("DMA ring initialization failed");
+ /* Confirm the full low-address DMA layout while bus mastering is off.
+  * Do not access undocumented high-half MMIO offsets. Descriptor high
+  * address fields are already zeroed by the DMA allocator. */
+ for(unsigned j=0;j<8;j++){
+  u32 address;
+  if(!r32(&C,0x308u+8u*j,&address)||address!=(u32)C.pool.regions[j].bus)
+    return stop_error("DMA ring base readback failed");
+ }
+ __atomic_thread_fence(__ATOMIC_SEQ_CST);
  if(!b8(&C,0x303,0x77u,0x77u))return stop_error("PCIe DMA control failed");
  if(!falcon_wifi_dma_recheck())return stop_error(falcon_wifi_admission_status());
  if(!pci_write16(&C,b,4,(u16)(cmd|4))||!pci_read16(&C,b,4,&cmd)||!(cmd&4))return stop_error("Bus mastering not enabled");

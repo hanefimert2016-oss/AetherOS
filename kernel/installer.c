@@ -397,10 +397,17 @@ void installer_render(u32 frame)
                     gfx_text_centered(cx,cy+6,line,PAL_TEXT_DIM);
                     if(s->state==FWS_SCAN_DONE){
                         k_strcpy(line,"");
-                        wifi_diag_num(line,"DESC ",stat.last_desc,16);
-                        wifi_diag_num(line," | CR ",stat.cr,16);
-                        wifi_diag_num(line," | DMA ",stat.pause,16);
-                        gfx_text_centered(cx,cy+28,line,PAL_TEXT_DIM);
+                        wifi_diag_num(line,"OWN ",stat.owned,10);
+                        wifi_diag_num(line," | D ",stat.current_desc,16);
+                        wifi_diag_num(line," | FUNC ",stat.function,16);
+                        wifi_diag_num(line," | DBG ",stat.debug,16);
+                        wifi_diag_num(line," | RESET ",stat.reset,10);
+                        gfx_text_centered(cx,cy+25,line,PAL_TEXT_DIM);
+                        k_strcpy(line,"");wifi_diag_num(line,"GRANT ",stat.grant,16);
+                        wifi_diag_num(line," | WLAN ",stat.wlan,16);
+                        wifi_diag_num(line," | BB ",stat.bb_mode,16);
+                        wifi_diag_num(line," | IRQ ",stat.hisr,16);
+                        gfx_text_centered(cx,cy+42,line,PAL_TEXT_DIM);
                     }
                 }
             }
