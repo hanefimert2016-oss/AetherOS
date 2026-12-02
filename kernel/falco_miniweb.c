@@ -39,12 +39,46 @@ static u32 hex(char c){
     if(c>='0'&&c<='9')return (u32)(c-'0');
     c=low(c);return c>='a'&&c<='f'?(u32)(c-'a'+10):99;
 }
+static u32 css_viewport=1024;
+static u32 css_root_px=16;
+typedef struct {char name[64],value[512];} custom_t;
+static custom_t custom[128];
+static u32 custom_count;
+static void custom_set(const char*name,const char*value){
+    if(!starts(name,"--")||k_strlen(name)>=sizeof custom[0].name||k_strlen(value)>=sizeof custom[0].value)return;
+    for(u32 i=0;i<custom_count;i++)if(eq(name,custom[i].name)){strcopy(custom[i].value,sizeof custom[i].value,value);return;}
+    if(custom_count<128){strcopy(custom[custom_count].name,sizeof custom[0].name,name);strcopy(custom[custom_count++].value,sizeof custom[0].value,value);}
+}
+static bool expand_vars(const char*src,char*out,u32 cap,u32 depth){
+    if(depth>8||!cap)return false;u32 at=0;
+    while(*src){
+        if(starts(src,"var(")){
+            const char*b=src+4,*q=b,*comma=0;u32 nest=1;
+            while(*q&&nest){if(*q=='(')nest++;else if(*q==')'){if(!--nest)break;}else if(*q==','&&nest==1&&!comma)comma=q;q++;}
+            if(!*q)return false;
+            char name[64],fallback[512],resolved[512];slice(name,sizeof name,b,comma?comma:q);
+            const char*v=0;for(u32 i=0;i<custom_count;i++)if(eq(name,custom[i].name)){v=custom[i].value;break;}
+            bool ok=v&&expand_vars(v,resolved,sizeof resolved,depth+1);
+            if(!ok&&comma){slice(fallback,sizeof fallback,comma+1,q);ok=expand_vars(fallback,resolved,sizeof resolved,depth+1);}
+            if(!ok)return false;u32 n=(u32)k_strlen(resolved);if(n>=cap-at)return false;
+            for(u32 i=0;i<n;i++)out[at++]=resolved[i];src=q+1;
+        }else {if(at+1>=cap)return false;out[at++]=*src++;}
+    }out[at]=0;return true;
+}
 static u32 color(const char*v,u32 previous){
     if(*v=='#'){
         v++;u32 n=0,value=0;
         while(n<6&&hex(v[n])<16){value=(value<<4)|hex(v[n]);n++;}
         if(n==3&&!v[n])return (((value>>8)&15)*17<<16)|(((value>>4)&15)*17<<8)|((value&15)*17);
         if(n==6&&!v[n])return value;
+    }
+    if(starts(v,"rgb(")||starts(v,"rgba(")){
+        const char*p=v+(starts(v,"rgba(")?5:4);u32 channels[3];
+        for(u32 i=0;i<3;i++){
+            while(space(*p)||*p==',')p++;if(*p<'0'||*p>'9')return previous;
+            u32 n=0;while(*p>='0'&&*p<='9'){n=n*10u+(u32)(*p++-'0');if(n>255)return previous;}
+            if(*p=='%'){if(n>100)return previous;n=n*255u/100u;p++;}channels[i]=n;
+        }return channels[0]<<16|channels[1]<<8|channels[2];
     }
     if(eq(v,"red"))return 0xCF304Bu;
     if(eq(v,"blue"))return 0x285ACC;
@@ -59,6 +93,53 @@ static u32 color(const char*v,u32 previous){
 }
 static u32 number(const char*s,u32 limit){
     u32 n=0;while(*s>='0'&&*s<='9'){if(n>limit/10u)return limit;n=n*10u+(u32)(*s++-'0');if(n>limit)return limit;}return n;
+}
+/* Bounded CSS length subset: pixels, rem/em, viewport widths and clamp().
+ * No unsupported expressions are silently treated as pixels. */
+static i32 css_length(const char*s,u32 em,u32 limit,u32 depth){
+    if(depth>4)return -1;
+    while(space(*s))s++;
+    if(starts(s,"clamp(")||starts(s,"min(")||starts(s,"max(")){
+        bool clamp=starts(s,"clamp("),minimum=starts(s,"min(");
+        const char*p=s+(clamp?6:4);i32 values[3];u32 count=0;
+        while(count<3){
+            const char*b=p;u32 nest=0;while(*p){if(*p=='(')nest++;else if(*p==')'){if(!nest)break;nest--;}else if(*p==','&&!nest)break;p++;}
+            char part[128];slice(part,sizeof part,b,p);
+            values[count]=css_length(part,em,limit,depth+1);if(values[count++]<0)return -1;
+            if(*p==')')break;if(*p!=',')return -1;p++;
+        }
+        if(clamp&&count==3){i32 n=values[1]<values[2]?values[1]:values[2];return n>values[0]?n:values[0];}
+        if(!clamp&&count==2)return minimum?(values[0]<values[1]?values[0]:values[1]):(values[0]>values[1]?values[0]:values[1]);
+        return -1;
+    }
+    u32 whole=0,frac=0,scale=1;bool digit=false;
+    while(*s>='0'&&*s<='9'){digit=true;whole=whole*10+(u32)(*s++-'0');if(whole>10000)return -1;}
+    if(*s=='.'){s++;while(*s>='0'&&*s<='9'){digit=true;if(scale<1000){frac=frac*10+(u32)(*s-'0');scale*=10;}s++;}}
+    if(!digit)return -1;
+    u32 multiplier=1,div=1;
+    if(eq(s,"rem"))multiplier=css_root_px;
+    else if(eq(s,"em"))multiplier=em;
+    else if(eq(s,"vw")){multiplier=css_viewport;div=100;}
+    else if(eq(s,"%")){multiplier=em;div=100;}
+    else if(!eq(s,"px")&&*s&& !eq(s,"0"))return -1;
+    u64 result=(u64)(whole*scale+frac)*multiplier/(scale*div);
+    return (i32)(result>limit?limit:result);
+}
+static u32 length_or(const char*s,u32 em,u32 max,u32 old){i32 n=css_length(s,em,max,0);return n<0?old:(u32)n;}
+static void background(fmw_node_t*n,const char*v){
+    if(find_ci(v,"linear-gradient(")||find_ci(v,"radial-gradient(")){
+        u32 found[2],count=0;
+        for(const char*p=v;*p;p++){
+            if(*p=='#'){
+                const char*q=p+1;while(hex(*q)<16&&q-p<=8)q++;char c[12];slice(c,sizeof c,p,q);
+                u32 value=color(c,0xffffffffu);if(value!=0xffffffffu){if(!count)found[0]=value;found[1]=value;count++;}
+            }else if(starts(p,"rgb(")||starts(p,"rgba(")){
+                const char*q=p;while(*q&&*q!=')')q++;if(*q){char c[96];slice(c,sizeof c,p,q+1);u32 value=color(c,0xffffffffu);if(value!=0xffffffffu){if(!count)found[0]=value;found[1]=value;count++;}p=q;}
+            }
+        }
+        if(count){n->bg=found[0];n->bg_end=found[1];n->gradient=count>1;return;}
+    }
+    u32 c=color(v,0xfffffffeu);if(c!=0xfffffffeu){n->bg=c;n->gradient=0;}
 }
 static u32 duration_ms(const char*s){
     u32 whole=number(s,120000u);while(*s>='0'&&*s<='9')s++;
@@ -93,29 +174,38 @@ static void declarations(fmw_node_t*n,const char*data,u32 len){
     for(u32 guard=0;guard<32&&p<end;guard++){
         const char*b=p;while(p<end&&*p!=':'&&*p!=';')p++;
         if(p>=end||*p!=':'){while(p<end&&*p!=';')p++;if(p<end)p++;continue;}
-        char key[32],value[100];slice(key,sizeof key,b,p++);b=p;
+        char key[64],raw[512],value[512];slice(key,sizeof key,b,p++);b=p;
         while(p<end&&*p!=';')p++;
-        slice(value,sizeof value,b,p);if(p<end)p++;
+        slice(raw,sizeof raw,b,p);if(p<end)p++;
+        if(starts(key,"--"))continue;
+        if(!expand_vars(raw,value,sizeof value,0))continue;
+        char*important=(char*)find_ci(value,"!important");if(important){*important=0;trim(value);}
         if(eq(key,"color"))n->color=color(value,n->color);
-        else if(eq(key,"background")||eq(key,"background-color"))n->bg=color(value,n->bg);
+        else if(eq(key,"background")||eq(key,"background-color")||eq(key,"background-image"))background(n,value);
         else if(eq(key,"font-size")){
-            u32 px=0;
-            for(u32 i=0;value[i]>='0'&&value[i]<='9'&&i<3;i++)px=px*10u+(u32)(value[i]-'0');
-            if(px>=10&&px<=72)n->font_px=(u16)px;
+            u32 px=length_or(value,n->font_px,144,n->font_px);if(px>=8)n->font_px=(u16)px;
         }else if(eq(key,"text-align"))n->align=eq(value,"center")?1:(eq(value,"right")?2:0);
-        else if(eq(key,"font-weight"))n->bold=eq(value,"bold")||eq(value,"700");
+        else if(eq(key,"font-weight"))n->bold=eq(value,"bold")||number(value,1000)>=600;
+        else if(eq(key,"border-radius"))n->radius=(u16)length_or(value,n->font_px,256,n->radius);
+        else if(eq(key,"max-width"))n->max_width=(u16)length_or(value,css_viewport,2560,n->max_width);
+        else if(eq(key,"margin-top"))n->margin_top=(u16)length_or(value,n->font_px,512,n->margin_top);
+        else if(eq(key,"margin-bottom"))n->margin_bottom=(u16)length_or(value,n->font_px,512,n->margin_bottom);
+        else if(eq(key,"margin-inline")){if(eq(value,"auto"))n->auto_center=1;else n->margin_x=(u16)length_or(value,n->font_px,256,n->margin_x);}
+        else if(eq(key,"margin")&&find_ci(value,"auto"))n->auto_center=1;
+        else if(eq(key,"-webkit-text-stroke-color")){n->stroke=1;n->stroke_color=color(value,n->color);}
+        else if(eq(key,"-webkit-text-stroke")){const char*v=value;while(*v&&!space(*v))v++;while(space(*v))v++;n->stroke=1;n->stroke_color=color(v,n->color);}
         else if(eq(key,"display")){
             n->hidden=eq(value,"none");
             n->display=eq(value,"flex")?FMW_FLEX:eq(value,"grid")?FMW_GRID:FMW_BLOCK;
         }else if(eq(key,"flex-direction"))n->column=eq(value,"column");
         else if(eq(key,"flex-wrap"))n->wrap=eq(value,"wrap");
-        else if(eq(key,"gap"))n->gap=(u16)number(value,64);
-        else if(eq(key,"padding"))n->padding=(u16)number(value,64);
+        else if(eq(key,"gap"))n->gap=(u16)length_or(value,n->font_px,256,n->gap);
+        else if(eq(key,"padding")){char first[128];const char*v=value;u32 nest=0;while(*v&&(nest||!space(*v))){if(*v=='(')nest++;else if(*v==')'&&nest)nest--;v++;}slice(first,sizeof first,value,v);n->padding=(u16)length_or(first,n->font_px,256,n->padding);}
         else if(eq(key,"width")){
-            n->width=(u16)number(value,2560);
+            n->width=(u16)length_or(value,css_viewport,2560,n->width);
             u32 l=(u32)k_strlen(value);n->width_pct=l&&value[l-1]=='%';
-            if(n->width_pct&&n->width>100)n->width=100;
-        }else if(eq(key,"height")||eq(key,"min-height"))n->height=(u16)number(value,2000);
+            if(n->width_pct)n->width=(u16)number(value,100);
+        }else if(eq(key,"height")||eq(key,"min-height"))n->height=(u16)length_or(value,n->font_px,3000,n->height);
         else if(eq(key,"flex-basis"))n->basis=(u16)number(value,2560);
         else if(eq(key,"flex-grow")||eq(key,"flex"))n->grow=(u8)number(value,16);
         else if(eq(key,"grid-template-columns"))n->grid_cols=columns(value);
@@ -136,7 +226,7 @@ static void declarations(fmw_node_t*n,const char*data,u32 len){
         }
     }
 }
-typedef struct{char selector[36];char decl[240];} rule_t;
+typedef struct{char selector[160];char decl[1024];} rule_t;
 static rule_t rules[FMW_STYLES];
 static u32 rule_count;
 static const char *block_end(const char*p,const char*end){
@@ -206,7 +296,7 @@ static void parse_css(fmw_page_t*page,const char*begin,const char*end,u32 viewpo
         while(p<end&&*p!='{'&&*p!='}'&&*p!=';')p++;
         if(p>=end)break;
         if(*p!='{'){p++;continue;}
-        char selector[100];slice(selector,sizeof selector,b,p++);
+        char selector[512];slice(selector,sizeof selector,b,p++);
         const char*e=block_end(p,end);if(e==end)break;
         if(starts(selector,"@keyframes ")){
             char name[32];strcopy(name,sizeof name,selector+11);trim(name);parse_keyframes(page,name,p,e);
@@ -248,12 +338,12 @@ static i32 simple_score(const fmw_node_t*n,const char*s){
 }
 i32 fmw_selector_score(const fmw_page_t*p,i32 id,const char*s){
     if(!p||id< -1||id>=(i32)p->count||!s)return -1;
-    char part[8][36];u8 relation[8];u32 count=0;
+    char part[8][64];u8 relation[8];u32 count=0;
     while(space(*s))s++;
     while(*s){
         if(count==8)return -1;
         const char*b=s;while(*s&&!space(*s)&&*s!='>')s++;
-        if(s==b||s-b>=36)return -1;slice(part[count],sizeof part[count],b,s);count++;
+        if(s==b||s-b>=64)return -1;slice(part[count],sizeof part[count],b,s);count++;
         bool ws=space(*s);while(space(*s))s++;
         if(!*s)break;
         if(*s=='>'){relation[count-1]=1;s++;while(space(*s))s++;if(!*s)return -1;}
@@ -271,8 +361,21 @@ i32 fmw_selector_score(const fmw_page_t*p,i32 id,const char*s){
     }
     return score;
 }
+/* Collect document-level custom properties before applying any rules.
+ * Scoped custom properties and full CSS cascade layers are not supported. */
+static void root_custom_properties(void){
+    for(u32 i=0;i<rule_count;i++){
+        if(!eq(rules[i].selector,":root")&&!eq(rules[i].selector,"html")&&!eq(rules[i].selector,"body"))continue;
+        const char*p=rules[i].decl;
+        while(*p){const char*b=p;while(*p&&*p!=':'&&*p!=';')p++;
+            if(*p!=':'){if(*p)p++;continue;}
+            char key[64],value[512];slice(key,sizeof key,b,p++);b=p;while(*p&&*p!=';')p++;
+            slice(value,sizeof value,b,p);if(*p)p++;custom_set(key,value);
+        }
+    }
+}
 static void apply_rules(fmw_page_t*p,fmw_node_t*n,i32 id){
-    i16 scores[FMW_STYLES];for(u32 i=0;i<rule_count;i++)scores[i]=(i16)fmw_selector_score(p,id,rules[i].selector);
+    i16 scores[FMW_STYLES];for(u32 i=0;i<rule_count;i++){scores[i]=(i16)fmw_selector_score(p,id,rules[i].selector);if(id<0&&(eq(rules[i].selector,":root")||eq(rules[i].selector,"html")))scores[i]=eq(rules[i].selector,":root")?16:1;}
     for(u32 applied=0;applied<rule_count;applied++){
         i32 best=-1;for(u32 i=0;i<rule_count;i++)if(scores[i]>=0&&(best<0||scores[i]<scores[best]))best=(i32)i;
         if(best<0)break;
@@ -302,7 +405,7 @@ static void attr(const char*b,const char*end,const char*key,char*out,u32 cap){
     }
 }
 static bool is_node(const char*t){
-    return eq(t,"img")||eq(t,"h1")||eq(t,"h2")||eq(t,"h3")||eq(t,"p")||eq(t,"div")||
+    return eq(t,"span")||eq(t,"strong")||eq(t,"em")||eq(t,"b")||eq(t,"i")||eq(t,"small")||eq(t,"h5")||eq(t,"h6")||eq(t,"figure")||eq(t,"figcaption")||eq(t,"details")||eq(t,"summary")||eq(t,"img")||eq(t,"h1")||eq(t,"h2")||eq(t,"h3")||eq(t,"p")||eq(t,"div")||
            eq(t,"section")||eq(t,"article")||eq(t,"li")||eq(t,"button")||
            eq(t,"a")||eq(t,"blockquote")||eq(t,"label")||eq(t,"h4")||eq(t,"pre")||eq(t,"code")||eq(t,"main")||eq(t,"header")||eq(t,"footer")||eq(t,"nav")||eq(t,"aside")||eq(t,"ul")||eq(t,"ol")||eq(t,"form");
 }
@@ -335,9 +438,9 @@ bool fmw_dom_set(fmw_page_t*p,u32 i,const char*property,const char*value){
     else return false;
     return true;
 }
-static char external_text[8193];
+static char external_text[FMW_RESOURCE_LIMIT+1u];
 static i32 load_resource(fmw_page_t*page,fmw_resource_fn load,void*ctx,const char*ref,bool script){
-    if(!load||!ref[0]||page->resources_loaded+page->resources_failed>=8)return -1;
+    if(!load||!ref[0]||page->resources_loaded+page->resources_failed>=16)return -1;
     i32 n=load(ctx,ref,script,external_text,sizeof external_text);
     if(n<0||n>=sizeof external_text){page->resources_failed++;return -1;}
     for(i32 i=0;i<n;i++)if(!external_text[i]){page->resources_failed++;return -1;}
@@ -347,7 +450,7 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
     if(!viewport)viewport=1024;
     if(!page||!html)return false;
     k_memset(page,0,sizeof *page);page->page_bg=0xFFFFFFu;page->page_fg=0x273346u;
-    rule_count=0;node_defaults(&page->root,-1,page->page_fg);page->root.padding=8;
+    rule_count=0;custom_count=0;css_viewport=viewport;css_root_px=16;node_defaults(&page->root,-1,page->page_fg);page->root.padding=8;
     const char*p=html;
     /* Collect inline and linked CSS in document order. Do not interpret
      * markup hidden inside comments, scripts, or style bodies. */
@@ -370,6 +473,9 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
             }
         }
     }
+    root_custom_properties();
+    strcopy(page->root.tag,sizeof page->root.tag,"body");apply_rules(page,&page->root,-1);
+    page->page_bg=page->root.bg==0xffffffffu?page->page_bg:page->root.bg;page->page_fg=page->root.color;
     const char*scripts[16];char sources[16][224];u32 sizes[16],script_count=0;i32 cur=-1;u32 depth=0;
     for(u32 i=0;p[i]&&i<FMW_HTML_LIMIT-1u;){
         if(p[i]!='<'){
@@ -393,6 +499,8 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         }
         if(*gt!='>')break;
         i=(u32)(gt-p)+1u;
+        if(!closing&&eq(node_tag,"svg")){const char*end=find_ci(p+i,"</svg>");if(end){i=(u32)(end-p)+6u;continue;}}
+        if(!closing&&eq(node_tag,"br")){if(cur>=0){fmw_node_t*n=&page->nodes[cur];u32 len=(u32)k_strlen(n->text);if(len+1<sizeof n->text){n->text[len]='\n';n->text[len+1]=0;}}continue;}
         if(eq(node_tag,"style")||eq(node_tag,"script")||eq(node_tag,"title")){
             if(!closing){
                 char close[22]="</";u32 n=2;
@@ -431,7 +539,8 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         strcopy(n->id,sizeof n->id,"");
         if(eq(node_tag,"a"))n->color=0x1767C2u;
         if(eq(node_tag,"button"))n->bg=0xE2EDFFu;
-        n->font_px=eq(node_tag,"h1")?34:eq(node_tag,"h2")?26:eq(node_tag,"h3")?22:16;
+        n->font_px=eq(node_tag,"h1")?34:eq(node_tag,"h2")?26:eq(node_tag,"h3")?22:(parent>=0?page->nodes[parent].font_px:page->root.font_px);
+        if(eq(node_tag,"span")||eq(node_tag,"strong")||eq(node_tag,"em")||eq(node_tag,"small")||eq(node_tag,"b")||eq(node_tag,"i")){n->padding=0;n->gap=0;}
         n->bold=eq(node_tag,"h1")||eq(node_tag,"h2")||eq(node_tag,"h3");
         n->button=eq(node_tag,"button");
         attr(tag,gt,"id",n->id,sizeof n->id);
@@ -445,7 +554,7 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
             n->padding=0;
         }
         apply_rules(page,n,cur);
-        char inline_style[160];attr(tag,gt,"style",inline_style,sizeof inline_style);
+        char inline_style[512];attr(tag,gt,"style",inline_style,sizeof inline_style);
         declarations(n,inline_style,(u32)k_strlen(inline_style));
         if(n->button)page->buttons++;
         if(eq(node_tag,"img")||(gt>tag&&gt[-1]=='/')){cur=parent;depth--;}

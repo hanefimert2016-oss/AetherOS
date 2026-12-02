@@ -3,9 +3,10 @@
 #ifndef FALCO_MINIWEB_H
 #define FALCO_MINIWEB_H
 #include "falcon.h"
-#define FMW_NODES 384
-#define FMW_STYLES 256
-#define FMW_HTML_LIMIT 65535u
+#define FMW_NODES 768
+#define FMW_STYLES 1024
+#define FMW_HTML_LIMIT 131071u
+#define FMW_RESOURCE_LIMIT 131072u
 #define FMW_ANIMS 16
 #define FMW_JS_VARS 32
 #define FMW_JS_FUNCS 16
@@ -17,11 +18,13 @@ typedef struct {char name[32],body[FMW_JS_CODE];u16 length;} fmw_js_func_t;
 enum {FMW_BLOCK,FMW_FLEX,FMW_GRID};
 enum {FMW_START,FMW_CENTER,FMW_END,FMW_BETWEEN};
 typedef struct {
-    char id[32],klass[32],tag[12],text[224],onclick[192],href[224];
+    char id[32],klass[128],tag[12],text[224],onclick[192],href[224];
     char animation[32],listener[32],image_src[224];
     u16 image_width,image_height;
     i16 image_slot;
-    u32 color,bg,duration;
+    u32 color,bg,duration,bg_end,stroke_color;
+    u16 max_width,radius,margin_top,margin_bottom,margin_x;
+    u8 gradient,stroke,auto_center;
     u16 font_px,width,height,basis,gap,padding;
     i16 parent;
     u8 align,hidden,button,bold,display,column,wrap,grid_cols,justify,items;
@@ -59,4 +62,6 @@ bool fmw_dom_set(fmw_page_t*,u32,const char*,const char*);
 i32 fmw_selector_score(const fmw_page_t*,i32,const char*);
 i32 fmw_layout(const fmw_page_t*,i32,fmw_box_t*);
 fmw_visual_t fmw_visual(const fmw_page_t*,u32,u32);
+u32 fmw_bg_color(u32,u32,u32,u32);
+i32 fmw_text_line(const char*,u32,i32,char*,u32,u32*);
 #endif

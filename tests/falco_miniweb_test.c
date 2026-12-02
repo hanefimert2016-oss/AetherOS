@@ -76,6 +76,15 @@ int main(void){
     assert(falco_miniweb_parse_viewport(&page,responsive,0,0,480)&&node(&page,"x")->color==0x222222u);
     assert(falco_miniweb_parse_viewport(&page,responsive,0,0,900)&&node(&page,"x")->color==0x333333u);
     assert(falco_miniweb_parse_viewport(&page,responsive,0,0,1600)&&node(&page,"x")->color==0x111111u);
-    puts("PASS: MiniWeb/7 external CSS/JS, selectors, viewport media queries and bounded DOM actions");
+    const char *modern="<style>:root{--bg:#0c1424;--ink:#edf6fb;--title:clamp(32px,8vw,92px)}body{background:var(--bg);color:var(--ink)} .hero{max-width:900px;margin-inline:auto;padding:2rem;background:linear-gradient(180deg,#101c30,#182c56)}h1{font-size:var(--title);font-weight:800} .outline{display:block;-webkit-text-stroke:1px #789abc;color:transparent} .cta{background:rgb(245,247,250);border-radius:40px;padding:1rem}</style><body><section class='hero' id='hero'><h1 id='headline'>Born to fly<br><span id='outline' class='outline'>Uçmak için</span></h1><a class='cta' id='cta'>Try FalconOS</a></section></body>";
+    assert(falco_miniweb_parse_viewport(&page,modern,0,0,800));
+    assert(page.page_bg==0x0c1424&&page.page_fg==0xedf6fb);
+    assert(node(&page,"hero")->gradient&&node(&page,"hero")->bg_end==0x182c56&&node(&page,"hero")->padding==32);
+    assert(node(&page,"headline")->font_px==64&&node(&page,"headline")->bold);
+    assert(node(&page,"outline")->font_px==64&&node(&page,"outline")->stroke&&node(&page,"outline")->stroke_color==0x789abc);
+    assert(node(&page,"cta")->radius==40&&node(&page,"cta")->bg==0xf5f7fa);
+    assert(fmw_bg_color(0x000000,0xffffff,1,3)==0x7f7f7f);
+    char wrapped[32];u32 next=0;assert(fmw_text_line("Uçmak için doğdu",0,5,wrapped,sizeof wrapped,&next)&&!strcmp(wrapped,"Uçmak")&&next==7);
+    puts("PASS: MiniWeb/8 CSS variables, responsive length units, gradients, rounded boxes and UTF-8 text wrapping");
     return 0;
 }

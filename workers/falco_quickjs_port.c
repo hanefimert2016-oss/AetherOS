@@ -11,7 +11,7 @@
 #define MAX_DOM FJ_NODES
 typedef fj_page page;
 typedef struct {unsigned remaining;} quota;
-static int interrupted(JSRuntime*rt,void*opaque){(void)rt;quota*q=opaque;return q->remaining?!--q->remaining:1;}
+static int interrupted(JSContext*rt,void*opaque){(void)rt;quota*q=opaque;return q->remaining?!--q->remaining:1;}
 static int prop(JSContext*c,JSValue o,const char*k,const char*v){return JS_SetPropertyStr(c,o,k,JS_NewString(c,v));}
 static const char bootstrap[]=
  "(function(nodes){"

@@ -45,8 +45,6 @@ void free(void*p){if(!p)return;block*b=checked(p);b->free=1;merge(b);if(b->prev&
 void*calloc(size_t n,size_t sz){if(sz&&n>SIZE_MAX/sz)return NULL;size_t bytes=n*sz;void*p=malloc(bytes);if(p)memset(p,0,bytes);return p;}
 void*realloc(void*p,size_t n){if(!p)return malloc(n);if(!n){free(p);return NULL;}block*b=checked(p);if(n<=b->size)return p;void*r=malloc(n);if(!r)return NULL;memcpy(r,p,b->size);free(p);return r;}
 size_t malloc_usable_size(void*p){return p?checked(p)->size:0;}
-static int worker_errno;
-int*__errno_location(void){return &worker_errno;}
 int clock_gettime(clockid_t clock,struct timespec*t){
  if(!t)return -1;
  if(clock==CLOCK_REALTIME){t->tv_sec=(time_t)input->epoch_seconds;t->tv_nsec=0;}
@@ -63,7 +61,6 @@ int fputs(const char*s,FILE*f){(void)s;(void)f;return 0;}
 int puts(const char*s){(void)s;return 0;}
 int putchar(int c){return c;}
 int fputc(int c,FILE*f){(void)f;return c;}
-size_t fwrite(const void*p,size_t a,size_t b,FILE*f){(void)p;(void)a;(void)f;return b;}
 void abort(void){__asm__ volatile("ud2");__builtin_unreachable();}
 void _Exit(int n){(void)n;abort();}
 void exit(int n){(void)n;abort();}
