@@ -33,6 +33,15 @@ static void translate(const fmw_page_t*p,fmw_box_t*b,i32 id,i32 dx,i32 dy){
  * recursive arrays on the kernel stack. Layout remains synchronous. */
 static i32 child_ids[17][FMW_NODES],child_widths[17][FMW_NODES],natural[FMW_NODES];
 static i32 viewport_h;
+static bool simple_inline(const fmw_page_t*p,i32 id){
+    const fmw_node_t*n=&p->nodes[id];if(!n->text[0]||n->display!=FMW_BLOCK)return false;
+    for(const char*q=n->text;*q;q++)if(*q=='\n')return false;
+    bool child=false;
+    for(u32 j=(u32)id+1;j<p->count;j++)if(p->nodes[j].parent==id&&!p->nodes[j].hidden){
+        const fmw_node_t*c=&p->nodes[j];if(!c->inline_run||out_of_flow(c)||c->width||!c->text[0])return false;
+        for(u32 k=j+1;k<p->count;k++)if(p->nodes[k].parent==(i32)j&&!p->nodes[k].hidden)return false;child=true;
+    }return child;
+}
 static void intrinsic(const fmw_page_t*p){
     for(i32 i=(i32)p->count-1;i>=0;i--){
         const fmw_node_t*n=&p->nodes[i];
@@ -40,12 +49,13 @@ static void intrinsic(const fmw_page_t*p){
         i32 text=0;const char*b=n->text,*q=b;
         char line[224];
         while(1){if(*q=='\n'||!*q){u32 k=(u32)(q-b);if(k>=sizeof line)k=sizeof line-1;for(u32 j=0;j<k;j++)line[j]=b[j];line[k]=0;text=max(text,fmw_measure_text(line,n->font_px));if(!*q)break;b=q+1;}q++;}
-        i32 child=0,number=0;bool row=n->display==FMW_FLEX&&!n->column;
+        i32 child=0,number=0;bool inline_text=simple_inline(p,i),row=(n->display==FMW_FLEX&&!n->column)||inline_text;
         for(u32 j=(u32)i+1;j<p->count;j++)if(p->nodes[j].parent==i&&!p->nodes[j].hidden&&!out_of_flow(&p->nodes[j])){
             if(row){child+=natural[j]+(number?n->gap:0)+p->nodes[j].margin_left+p->nodes[j].margin_right;number++;}
             else child=max(child,natural[j]+p->nodes[j].margin_left+p->nodes[j].margin_right);
         }
-        i32 w=max(text,child)+n->pad[1]+n->pad[3];
+        i32 w=(inline_text?text+child:max(text,child))+n->pad[1]+n->pad[3];
+        if(n->svg_count&&!n->width)w=max(w,24);
         if(n->button)w=max(24,w);
         if(n->width&&!n->width_pct)w=n->width;
         if(n->max_width)w=min(w,n->max_width);
@@ -61,6 +71,7 @@ static i32 node(const fmw_page_t*p,fmw_box_t*b,i32 id,i32 x,i32 y,i32 w,i32 pare
     i32 step=max(8,n->font_px*(i32)n->line_height_pct/100);
     q->text_cols=inside; /* pixel width rather than approximate character count */
     i32 declared=specified_height(n,parent_height,viewport_h,w),definite=max(declared,n->min_height);
+    if(n->svg_count){q->h=max(1,declared?declared:inside*1000/max(1,n->aspect_milli)+pt+pb);q->text_y=y+pt;q->text_rows=0;return q->h;}
     if(n->image_slot>=0&&n->image_width&&n->image_height){
         i32 iw=n->width?inside:min(inside,n->image_width);
         i32 ih=declared?max(1,declared-pt-pb):max(1,(i32)((u64)iw*n->image_height/n->image_width));
@@ -71,6 +82,13 @@ static i32 node(const fmw_page_t*p,fmw_box_t*b,i32 id,i32 x,i32 y,i32 w,i32 pare
     q->text_y=y+pt;
     i32 used=q->text_rows*step;
     if(n->button&&used)used=max(used,20);
+    if(q->text_rows==1&&simple_inline(p,id)&&natural[id]<=w){
+        i32 cx=x+pl+fmw_measure_text(n->text,n->font_px),rowh=used;
+        for(u32 j=(u32)id+1;j<p->count;j++)if(p->nodes[j].parent==id&&!p->nodes[j].hidden){
+            i32 cw=natural[j];i32 h=node(p,b,(i32)j,cx,y+pt,cw,0,depth+1);rowh=max(rowh,h);cx+=cw;
+        }
+        q->h=max(definite,pt+pb+rowh);return max(1,q->h);
+    }
     i32 content_height=definite?max(0,definite-pt-pb):0;
     i32 ch=children(p,b,id,n,x+pl,y+pt+used+(used?n->gap:0),inside,max(0,content_height-used),depth+1);
     if(ch&&used)used+=n->gap;
@@ -277,4 +295,16 @@ i32 fmw_text_line_px(const char*s,u32 at,i32 width,i32 font,char*out,u32 cap,u32
     for(u32 j=0;j<used;j++)out[j]=s[start+j];out[used]=0;
     if(s[at]=='\n')at++;else while(s[at]==' ')at++;
     *next=at;return 1;
+}
+
+/* Even-odd fill for one bounded, closed, linear SVG subpath. */
+bool fmw_svg_contains(const fmw_svg_path_t*p,i32 x,i32 y){
+    if(!p||p->count<3||p->count>FMW_SVG_POINTS)return false;
+    bool inside=false;
+    for(u32 i=0,j=p->count-1;i<p->count;j=i++){
+        i32 yi=p->y[i],yj=p->y[j],xi=p->x[i],xj=p->x[j];
+        if((yi>y)==(yj>y))continue;
+        i64 left=(i64)(x-xi)*(yj-yi),right=(i64)(xj-xi)*(y-yi);
+        if((yj>yi&&left<right)||(yj<yi&&left>right))inside=!inside;
+    }return inside;
 }

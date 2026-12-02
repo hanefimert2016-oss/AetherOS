@@ -19,6 +19,9 @@ enum {FMW_BLOCK,FMW_FLEX,FMW_GRID};
 enum {FMW_START,FMW_CENTER,FMW_END,FMW_BETWEEN};
 enum {FMW_STATIC,FMW_RELATIVE,FMW_ABSOLUTE,FMW_FIXED};
 enum {FMW_TOP,FMW_RIGHT,FMW_BOTTOM,FMW_LEFT};
+#define FMW_SVG_PATHS 3
+#define FMW_SVG_POINTS 40
+typedef struct {i16 x[FMW_SVG_POINTS],y[FMW_SVG_POINTS];u32 color;u8 count,opacity;} fmw_svg_path_t;
 typedef struct {
     char id[32],klass[128],tag[12],text[224],onclick[192],href[224];
     char animation[32],listener[32],image_src[224];
@@ -26,7 +29,10 @@ typedef struct {
     i16 image_slot;
     u32 color,bg,duration,bg_end,stroke_color,inherited_color;
     u16 max_width,radius,margin_top,margin_bottom,margin_x;
-    u8 gradient,stroke,auto_center;
+    u8 gradient,stroke,auto_center,bg_alpha,bg_end_alpha,inline_run,svg_count;
+    u16 svg_width,svg_height;
+    i16 svg_x,svg_y;
+    fmw_svg_path_t svg[FMW_SVG_PATHS];
     u16 font_px,line_height_pct,width,height,min_height,basis,gap,padding;
     i16 parent;
     u8 align,hidden,button,bold,display,column,wrap,grid_cols,justify,items;
@@ -73,6 +79,7 @@ void fmw_set_text_measure(i32 (*measure)(const char*,i32));
 i32 fmw_measure_text(const char*,i32);
 i32 fmw_text_line_px(const char*,u32,i32,i32,char*,u32,u32*);
 i32 fmw_corner_inset(i32,i32,i32);
+bool fmw_svg_contains(const fmw_svg_path_t*,i32,i32);
 fmw_visual_t fmw_visual(const fmw_page_t*,u32,u32);
 u32 fmw_bg_color(u32,u32,u32,u32);
 i32 fmw_text_line(const char*,u32,i32,char*,u32,u32*);

@@ -190,6 +190,20 @@ static i32 css_length(const char*s,u32 em,u32 limit,u32 depth){
     return (i32)(result>limit?limit:result);
 }
 static u32 length_or(const char*s,u32 em,u32 max,u32 old){i32 n=css_length(s,em,max,0);return n<0?old:(u32)n;}
+static u8 color_alpha(const char*v){
+    if(eq(v,"transparent")||eq(v,"none"))return 0;
+    if(!starts(v,"rgba("))return 255;
+    const char*p=v+5;u32 comma=0;
+    while(*p&&*p!=')'&&comma<3){if(*p==',')comma++;p++;}
+    if(comma!=3)return 255;
+    while(space(*p))p++;
+    u32 whole=0,frac=0,scale=1;
+    while(*p>='0'&&*p<='9'){whole=whole*10u+(u32)(*p++-'0');if(whole>100)return 255;}
+    if(*p=='.'){p++;while(*p>='0'&&*p<='9'){if(scale<1000){frac=frac*10u+(u32)(*p-'0');scale*=10u;}p++;}}
+    while(space(*p))p++;
+    if(*p=='%'){u32 pct=whole*scale+frac;return (u8)(pct>=100u*scale?255:pct*255u/(100u*scale));}
+    return (u8)(whole>=1?255:frac*255u/scale);
+}
 static void background(fmw_node_t*n,const char*v){
     /* Approximate a layered CSS background with its bottom linear layer,
      * rather than treating a translucent upper glow as the opaque base.
@@ -200,18 +214,18 @@ static void background(fmw_node_t*n,const char*v){
     if(layer){
         const char*end=layer;while(*end&&*end!='(')end++;
         if(*end=='('){u32 depth=1;end++;while(*end&&depth){if(*end=='(')depth++;else if(*end==')')depth--;if(depth)end++;}}
-        u32 found[2],count=0;
+        u32 found[2],count=0;u8 alpha_values[2]={255,255};
         for(const char*p=layer;p<end;p++){
             if(*p=='#'){
                 const char*q=p+1;while(q<end&&hex(*q)<16&&q-p<=8)q++;char c[12];slice(c,sizeof c,p,q);
-                u32 value=color(c,0xffffffffu);if(value!=0xffffffffu){if(!count)found[0]=value;found[1]=value;count++;}
+                u32 value=color(c,0xffffffffu);if(value!=0xffffffffu){if(!count){found[0]=value;alpha_values[0]=color_alpha(c);}found[1]=value;alpha_values[1]=color_alpha(c);count++;}
             }else if(starts(p,"rgb(")||starts(p,"rgba(")){
-                const char*q=p;while(q<end&&*q!=')')q++;if(q<end){char c[96];slice(c,sizeof c,p,q+1);u32 value=color(c,0xffffffffu);if(value!=0xffffffffu){if(!count)found[0]=value;found[1]=value;count++;}p=q;}
+                const char*q=p;while(q<end&&*q!=')')q++;if(q<end){char c[96];slice(c,sizeof c,p,q+1);u32 value=color(c,0xffffffffu);if(value!=0xffffffffu){if(!count){found[0]=value;alpha_values[0]=color_alpha(c);}found[1]=value;alpha_values[1]=color_alpha(c);count++;}p=q;}
             }
         }
-        if(count){n->bg=found[0];n->bg_end=found[1];n->gradient=count>1;return;}
+        if(count){n->bg=found[0];n->bg_end=found[1];n->bg_alpha=alpha_values[0];n->bg_end_alpha=alpha_values[1];n->gradient=count>1;return;}
     }
-    u32 c=eq(v,"currentColor")?n->color:eq(v,"none")?0xffffffffu:color(v,0xfffffffeu);if(c!=0xfffffffeu){n->bg=c;n->gradient=0;}
+    u32 c=eq(v,"currentColor")?n->color:eq(v,"none")?0xffffffffu:color(v,0xfffffffeu);if(c!=0xfffffffeu){n->bg=c;n->gradient=0;n->bg_alpha=color_alpha(v);n->bg_end_alpha=n->bg_alpha;}
 }
 /* Read a CSS shorthand component without splitting nested functions such
  * as clamp(62px, 6.6vw, 108px). Slash separates font size and line height. */
@@ -373,6 +387,7 @@ static void declarations(fmw_node_t*n,const char*data,u32 len){
         else if(eq(key,"display")){
             n->hidden=eq(value,"none");
             n->display=(eq(value,"flex")||eq(value,"inline-flex"))?FMW_FLEX:(eq(value,"grid")||eq(value,"inline-grid"))?FMW_GRID:FMW_BLOCK;
+            n->inline_run=eq(value,"inline");
         }else if(eq(key,"flex-direction"))n->column=eq(value,"column");
         else if(eq(key,"flex-wrap"))n->wrap=eq(value,"wrap");
         else if(eq(key,"gap"))n->gap=(u16)length_or(value,n->font_px,256,n->gap);
@@ -428,7 +443,7 @@ static const char *block_end(const char*p,const char*end){
 }
 static void node_defaults(fmw_node_t*n,i16 parent,u32 fg){
     k_memset(n,0,sizeof *n);n->parent=parent;n->color=fg;n->inherited_color=fg;n->bg=0xffffffffu;
-    n->font_px=16;n->line_height_pct=135;n->grid_cols=2;n->opacity=255;n->image_slot=-1;
+    n->font_px=16;n->line_height_pct=135;n->grid_cols=2;n->opacity=255;n->image_slot=-1;n->bg_alpha=n->bg_end_alpha=255;
 }
 static u8 anim_mask(const fmw_node_t*n){
     return (n->color!=0xffffffffu?1:0)|(n->bg!=0xffffffffu?2:0)|
@@ -613,8 +628,60 @@ static void attr(const char*b,const char*end,const char*key,char*out,u32 cap){
         if(b<end&&q&&*b==q)b++;
     }
 }
+static void svg_space(const char**p){while(space(**p)||**p==',')(*p)++;}
+static bool svg_num(const char**p,i32*out){
+    svg_space(p);bool neg=false;if(**p=='-'||**p=='+'){neg=**p=='-';(*p)++;}
+    u32 n=0,f=0,scale=1;bool digit=false;
+    while(**p>='0'&&**p<='9'){digit=true;n=n*10u+(u32)(*(*p)++-'0');if(n>1024)return false;}
+    if(**p=='.'){(*p)++;while(**p>='0'&&**p<='9'){digit=true;if(scale<1000){f=f*10u+(u32)(**p-'0');scale*=10;}(*p)++;}}
+    if(!digit)return false;i32 v=(i32)(n*16u+f*16u/scale);if(v>16384)return false;*out=neg?-v:v;return true;
+}
+static bool svg_path(fmw_svg_path_t*out,const char*d){
+    i32 x=0,y=0;char cmd=0;bool started=false,closed=false;
+    out->count=0;
+    for(u32 steps=0;steps<96;steps++){
+        svg_space(&d);if(!*d)break;
+        if(alpha(*d))cmd=*d++;
+        bool relative=cmd>='a'&&cmd<='z';char op=low(cmd);
+        if(op=='z'){closed=true;svg_space(&d);if(*d)return false;break;}
+        if(op!='m'&&op!='l'&&op!='h'&&op!='v')return false;
+        if(!started&&op!='m')return false;
+        if(started&&op=='m')return false; /* multiple subpaths not supported */
+        i32 nx=x,ny=y,value;
+        if(op=='m'||op=='l'||op=='h'){if(!svg_num(&d,&value))return false;nx=relative?x+value:value;}
+        if(op=='m'||op=='l'||op=='v'){if(!svg_num(&d,&value))return false;ny=relative?y+value:value;}
+        if(nx<-16384||nx>16384||ny<-16384||ny>16384||out->count>=FMW_SVG_POINTS)return false;
+        x=nx;y=ny;out->x[out->count]=(i16)x;out->y[out->count++]=(i16)y;
+        started=true;if(op=='m')cmd=relative?'l':'L';
+    }
+    return closed&&out->count>=3;
+}
+static void svg_read(fmw_node_t*n,const char*tag,const char*gt,const char*begin,const char*end){
+    char view[96];attr(tag,gt,"viewBox",view,sizeof view);const char*p=view;
+    i32 x=0,y=0,w=0,h=0;
+    if(!svg_num(&p,&x)||!svg_num(&p,&y)||!svg_num(&p,&w)||!svg_num(&p,&h)||w<16||h<16)return;
+    svg_space(&p);if(*p)return;
+    n->svg_x=(i16)x;n->svg_y=(i16)y;n->svg_width=(u16)w;n->svg_height=(u16)h;
+    if(!n->aspect_milli){u32 ratio=(u32)w*1000u/(u32)h;if(ratio>=100&&ratio<=10000)n->aspect_milli=(u16)ratio;}
+    for(p=begin;p<end&&n->svg_count<FMW_SVG_PATHS;){
+        const char*next=find_ci(p,"<path");if(!next||next>=end)break;
+        p=next+5;if(!space(*p)&&*p!='>'&&*p!='/')continue;
+        const char*stop=p;char quote=0;
+        while(stop<end){if(quote){if(*stop==quote)quote=0;}else if(*stop==39||*stop=='"')quote=*stop;else if(*stop=='>')break;stop++;}
+        if(stop>=end)break;
+        char data[768],fill[96],opacity[16];attr(p,stop,"d",data,sizeof data);attr(p,stop,"fill",fill,sizeof fill);attr(p,stop,"opacity",opacity,sizeof opacity);p=stop+1;
+        if(!data[0]||eq(fill,"none")||starts(fill,"url("))continue;
+        fmw_svg_path_t shape={0};
+        if(!svg_path(&shape,data))continue;
+        shape.color=eq(fill,"currentColor")||!fill[0]?n->color:color(fill,0xffffffffu);
+        if(shape.color==0xffffffffu)continue;
+        shape.opacity=255;
+        if(opacity[0]){const char*q=opacity;i32 v;if(svg_num(&q,&v)&&v>=0&&v<=16)shape.opacity=(u8)(v*255/16);}
+        n->svg[n->svg_count++]=shape;
+    }
+}
 static bool is_node(const char*t){
-    return eq(t,"span")||eq(t,"strong")||eq(t,"em")||eq(t,"b")||eq(t,"i")||eq(t,"small")||eq(t,"h5")||eq(t,"h6")||eq(t,"figure")||eq(t,"figcaption")||eq(t,"details")||eq(t,"summary")||eq(t,"img")||eq(t,"h1")||eq(t,"h2")||eq(t,"h3")||eq(t,"p")||eq(t,"div")||
+    return eq(t,"svg")||eq(t,"span")||eq(t,"strong")||eq(t,"em")||eq(t,"b")||eq(t,"i")||eq(t,"small")||eq(t,"h5")||eq(t,"h6")||eq(t,"figure")||eq(t,"figcaption")||eq(t,"details")||eq(t,"summary")||eq(t,"img")||eq(t,"h1")||eq(t,"h2")||eq(t,"h3")||eq(t,"p")||eq(t,"div")||
            eq(t,"section")||eq(t,"article")||eq(t,"li")||eq(t,"button")||
            eq(t,"a")||eq(t,"blockquote")||eq(t,"label")||eq(t,"h4")||eq(t,"pre")||eq(t,"code")||eq(t,"main")||eq(t,"header")||eq(t,"footer")||eq(t,"nav")||eq(t,"aside")||eq(t,"ul")||eq(t,"ol")||eq(t,"dl")||eq(t,"dt")||eq(t,"dd")||eq(t,"form");
 }
@@ -711,7 +778,8 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         }
         if(*gt!='>')break;
         i=(u32)(gt-p)+1u;
-        if(!closing&&eq(node_tag,"svg")){const char*end=find_ci(p+i,"</svg>");if(end){i=(u32)(end-p)+6u;continue;}}
+        const char*svg_end=0;
+        if(!closing&&eq(node_tag,"svg")){svg_end=find_ci(p+i,"</svg>");if(!svg_end)continue;}
         if(!closing&&eq(node_tag,"br")){if(cur>=0){fmw_node_t*n=&page->nodes[cur];u32 len=(u32)k_strlen(n->text);
             /* A heading with child spans already has separate block runs.
              * Do not insert an extra empty parent line before those runs. */
@@ -747,7 +815,7 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
             declarations(&body,style,(u32)k_strlen(style));
             page->root=body;page->page_bg=body.bg;page->page_fg=body.color;continue;
         }
-        if(!is_node(node_tag)||page->count>=FMW_NODES||depth>=16)continue;
+        if(!is_node(node_tag)||page->count>=FMW_NODES||depth>=16){if(svg_end)i=(u32)(svg_end-p)+6u;continue;}
         i32 parent=cur;cur=(i32)page->count++;depth++;
         fmw_node_t*n=&page->nodes[cur];node_defaults(n,(i16)parent,parent>=0?page->nodes[parent].color:page->page_fg);
         strcopy(n->tag,sizeof n->tag,node_tag);
@@ -756,7 +824,7 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         n->line_height_pct=parent>=0?page->nodes[parent].line_height_pct:page->root.line_height_pct;
         if(eq(node_tag,"button")){n->bg=0xE2EDFFu;n->padding=6;for(u32 side=0;side<4;side++)n->pad[side]=6;}
         n->font_px=eq(node_tag,"h1")?34:eq(node_tag,"h2")?26:eq(node_tag,"h3")?22:(parent>=0?page->nodes[parent].font_px:page->root.font_px);
-        if(eq(node_tag,"span")||eq(node_tag,"strong")||eq(node_tag,"em")||eq(node_tag,"small")||eq(node_tag,"b")||eq(node_tag,"i")){n->padding=0;n->gap=0;}
+        if(eq(node_tag,"span")||eq(node_tag,"strong")||eq(node_tag,"em")||eq(node_tag,"small")||eq(node_tag,"b")||eq(node_tag,"i")){n->padding=0;n->gap=0;n->inline_run=1;}
         n->bold=eq(node_tag,"h1")||eq(node_tag,"h2")||eq(node_tag,"h3")||eq(node_tag,"strong")||eq(node_tag,"b")||(parent>=0&&page->nodes[parent].bold);
         n->button=eq(node_tag,"button");
         attr(tag,gt,"id",n->id,sizeof n->id);
@@ -773,7 +841,8 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         char inline_style[512];attr(tag,gt,"style",inline_style,sizeof inline_style);
         declarations(n,inline_style,(u32)k_strlen(inline_style));
         if(n->button)page->buttons++;
-        if(eq(node_tag,"img")||(gt>tag&&gt[-1]=='/')){cur=parent;depth--;}
+        if(svg_end){svg_read(n,tag,gt,p+i,svg_end);i=(u32)(svg_end-p)+6u;if(!n->svg_count)n->hidden=1;cur=parent;depth--;}
+        else if(eq(node_tag,"img")||(gt>tag&&gt[-1]=='/')){cur=parent;depth--;}
     }
 #ifdef FALCON_QUICKJS_WORKER
     /* Experimental native full-language execution, bounded text DOM.

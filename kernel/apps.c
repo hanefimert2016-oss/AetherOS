@@ -4147,7 +4147,7 @@ static void browser_page_from_http(void){
     browser_loaded=true;
     browser_scroll=0;browser_started=pit_ms();
     k_strcpy(browser_status,browser_miniweb?
-        "Authenticated HTML | MiniWeb/10 | Bounded CSS + JS":
+        "Authenticated HTML | MiniWeb/11 | Bounded CSS + JS":
         "Authenticated HTML | SemanticText/2 fallback");
 }
 /* Direct HTTPS .app.pkg download. CA and redirect policy are checked by
@@ -4409,7 +4409,7 @@ static void browser_load_inner(void){
             "HOST-verified HTTPS | local VM link plaintext | read-only");
     else if(browser_loaded){
         browser_tls_verified=true;
-        k_strcpy(browser_status,browser_miniweb?"NATIVE TLS verified | MiniWeb/10 CSS + JS subset":"NATIVE TLS verified | SemanticText/2 fallback (unsupported HTML)");
+        k_strcpy(browser_status,browser_miniweb?"NATIVE TLS verified | MiniWeb/11 CSS + JS subset":"NATIVE TLS verified | SemanticText/2 fallback (unsupported HTML)");
         const char *tag="FALCON_NATIVE_HTTPS_OK\n";
         while(*tag)outb(0xE9,(u8)*tag++);
     }
@@ -4700,16 +4700,45 @@ static i32 browser_miniweb_layout(i32 x,i32 y,i32 w,i32 h,bool paint){
                     i32 inset=fmw_corner_inset(row-by,b->h,radius),left=bx+inset,rr=bx+b->w-inset;
                     if(left<l)left=l;if(rr>right)rr=right;
                     u32 c=n->gradient?fmw_bg_color(v.bg,n->bg_end,(u32)(row-by),(u32)b->h):v.bg;
-                    if(rr>left)gfx_rect_a(left,row,rr-left,1,c,v.opacity);
+                    u32 a0=n->bg_alpha,a1=n->bg_end_alpha;u32 den=b->h>1?(u32)b->h-1u:1u,frac=(u32)(row-by);if(frac>den)frac=den;
+                    u8 opacity=(u8)((u32)v.opacity*(a0*(den-frac)+a1*frac)/den/255u);
+                    if(rr>left&&opacity)gfx_rect_a(left,row,rr-left,1,c,opacity);
                 }
-            }else gfx_rect_a(l,t,right-l,bottom-t,v.bg,v.opacity);
+            }else gfx_rect_a(l,t,right-l,bottom-t,v.bg,(u8)((u32)v.opacity*n->bg_alpha/255u));
+        }
+        if(n->svg_count&&n->svg_width&&n->svg_height){
+            i32 iw=b->w-n->pad[1]-n->pad[3],ih=b->h-n->pad[0]-n->pad[2];
+            /* Bounded vector rendering: cap the raster work, preserve
+             * aspect ratio, clip to the actual document viewport. */
+            if(iw>192)iw=192;if(ih>192)ih=192;
+            if(iw>0&&ih>0){
+                i32 ox=bx+n->pad[3],oy=by+n->pad[0];
+                i32 real_w=iw,real_h=iw*(i32)n->svg_height/n->svg_width;
+                if(real_h>ih){real_h=ih;real_w=ih*(i32)n->svg_width/n->svg_height;}
+                if(real_w<1)real_w=1;if(real_h<1)real_h=1;
+                ox+=(iw-real_w)/2;oy+=(ih-real_h)/2;
+                for(u32 z=0;z<n->svg_count;z++){
+                    fmw_svg_path_t*shape=&n->svg[z];u32 opacity=(u32)v.opacity*shape->opacity/255u;
+                    for(i32 yy=0;yy<real_h;yy++){if(oy+yy<t||oy+yy>=bottom)continue;
+                        for(i32 xx=0;xx<real_w;xx++){if(ox+xx<l||ox+xx>=right)continue;
+                            u32 hits=0;
+                            for(i32 sy=0;sy<2;sy++)for(i32 sx=0;sx<2;sx++){
+                                i32 px=n->svg_x+(i32)((i64)(xx*4+sx*2+1)*n->svg_width/(real_w*4));
+                                i32 py=n->svg_y+(i32)((i64)(yy*4+sy*2+1)*n->svg_height/(real_h*4));
+                                if(fmw_svg_contains(shape,px,py))hits++;
+                            }
+                            if(hits)gfx_pixel_a(ox+xx,oy+yy,shape->color,(u8)(opacity*hits/4u));
+                        }
+                    }
+                }
+            }continue;
         }
         if(n->image_slot>=0&&n->image_width&&n->image_height){
             i32 iw=b->w-n->pad[1]-n->pad[3];if(!n->width&&iw>n->image_width)iw=n->image_width;
             i32 ih=b->h-n->pad[0]-n->pad[2];
             falco_image_paint(n->image_slot,bx+n->pad[3],by+n->pad[0],iw,ih,l,t,right,bottom,v.opacity);continue;
         }
-        if(n->button&&bx>=x&&by>=y&&right==bx+b->w&&bottom==by+b->h)gfx_round_outline(bx,by,b->w,b->h,6,0x839ABDu);
+        if(n->button&&n->bg==0xE2EDFFu&&n->bg_alpha==255&&bx>=x&&by>=y&&right==bx+b->w&&bottom==by+b->h)gfx_round_outline(bx,by,b->w,b->h,6,0x839ABDu);
         i32 step=n->font_px*(i32)n->line_height_pct/100;if(step<8)step=8;
         u32 at=0;char line[224];
         for(i32 row=0;row<b->text_rows&&fmw_text_line_px(n->text,at,b->text_cols,n->font_px,line,sizeof line,&at);row++){
@@ -4847,7 +4876,7 @@ static void render_browser(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
         gfx_text(sx+20,py+102,
             "Certificates validated by BearSSL, no HTTP fallback.",PAL_TEXT_DIM);
         gfx_text(sx+20,py+128,
-            "MiniWeb/10: Flex, Grid, responsive CSS and bounded DOM.",PAL_TEXT_DIM);
+            "MiniWeb/11: Flex, Grid, responsive CSS and bounded DOM.",PAL_TEXT_DIM);
     }else if(browser_miniweb){
         browser_miniweb_layout(sx+1,py+1,sw-2,height-2,true);
     }else{

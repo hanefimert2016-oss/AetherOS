@@ -661,6 +661,14 @@ static i32 glyph_index(u32 cp)
 {
     if (cp >= 0x20 && cp <= 0x7E) return (i32)(cp - 0x20);
     switch (cp) {
+        case 0x2018: case 0x2019: return 39-0x20;
+        case 0x201c: case 0x201d: return 34-0x20;
+        case 0x2013: case 0x2014: return '-'-0x20;
+        case 0x00b7: case 0x2022: return '.'-0x20;
+        case 0x2190: return '<'-0x20;
+        case 0x2192: case 0x2197: return '>'-0x20;
+        case 0x2193: return 'v'-0x20;
+        case 0x2191: return '^'-0x20;
         case 0x00C7: return 95;     /* Ç */
         case 0x00E7: return 96;     /* ç */
         case 0x011E: return 97;     /* Ğ */
@@ -984,6 +992,8 @@ void gfx_web_text(i32 x,i32 y,const char*text,i32 size,u32 color,bool stroke,i32
         const u8*alpha=actual==70?FC_FONT_70[i]:actual==36?FC_FONT_36[i]:FC_FONT_18[i];
         for(i32 yy=0;yy<dh;yy++){i32 py=y+yy;if(py<t||py>=b)continue;i32 sy=yy*actual/size;
             for(i32 xx=0;xx<dw;xx++){i32 px=x+xx;if(px<l||px>=r)continue;i32 sx=xx*actual/size;u8 cov=alpha[sy*w+sx];
+                /* Area average at small sizes preserves thin antialiased strokes. */
+                if(size<actual&&!stroke){i32 ex=(xx+1)*actual/size,ey=(yy+1)*actual/size;if(ex<=sx)ex=sx+1;if(ey<=sy)ey=sy+1;if(ex>w)ex=w;if(ey>h)ey=h;u32 sum=0,count=0;for(i32 ay=sy;ay<ey;ay++)for(i32 ax=sx;ax<ex;ax++){sum+=alpha[ay*w+ax];count++;}if(count)cov=(u8)(sum/count);}
                 if(!cov)continue;if(stroke&&sx>0&&sx+1<w&&sy>0&&sy+1<h&&alpha[sy*w+sx-1]>205&&alpha[sy*w+sx+1]>205&&alpha[(sy-1)*w+sx]>205&&alpha[(sy+1)*w+sx]>205)continue;
                 gfx_pixel_a(px,py,color,cov);
             }

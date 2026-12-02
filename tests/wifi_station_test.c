@@ -40,6 +40,7 @@ int main(void){
  falcon_station_disconnect(&s);
  unsigned start=m.now,tx_before=m.tx;
  assert(falcon_station_scan(&s)&&s.scan_pass==1&&m.chan==1);
+ unsigned scan_deadline=s.deadline;assert(falcon_station_scan(&s)&&s.deadline==scan_deadline&&s.channel==1);
  mgmt(&m,0x80);m.rxn=24;falcon_station_poll(&s,0,0);
  assert(s.scan_frames==1&&s.scan_beacons==1&&s.scan_rejected==1&&!s.count);
  m.now=start+FALCON_SCAN_DWELL_MS;falcon_station_poll(&s,0,0);assert(m.chan==6);

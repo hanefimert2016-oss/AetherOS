@@ -6,24 +6,25 @@ typedef struct __attribute__((packed)){u64 addr;u16 len;u8 cso,cmd,status,css;u1
 static volatile rxdesc rx[N] __attribute__((aligned(128)));
 static volatile txdesc tx[N] __attribute__((aligned(128)));
 static u8 rb[N][2048] __attribute__((aligned(128))),tb[N][2048] __attribute__((aligned(128)));
-static u16 port;static bool ready,poisoned;
+static u16 port;static bool ready,poisoned,legacy82540;
 static u32 ri,ti,tc,rc,tbc,rbc,te,re;static u8 mac[6];
 static u32 reg(u32 a){qp_out(port,a);return qp_in(port+4u);}
 static void put(u32 a,u32 v){qp_out(port,a);qp_out(port+4u,v);}
 static bool mac_load(void){
  u32 lo=reg(0x5400),hi=reg(0x5404);
  if(!(hi&0x80000000u)||(!lo&&!(hi&65535u))){
-  for(u32 i=0;i<3;i++){put(0x14,(i<<2)|1u);u32 t=pit_ms(),v;
-   do{v=reg(0x14);if(v&2u)break;}while(pit_ms()-t<100u);
-   if(!(v&2u))return false;mac[2*i]=(u8)(v>>16);mac[2*i+1]=(u8)(v>>24);}
+  for(u32 i=0;i<3;i++){u32 done=legacy82540?0x10u:2u;put(0x14,(i<<(legacy82540?8:2))|1u);u32 t=pit_ms(),v;
+   do{v=reg(0x14);if(v&done)break;}while(pit_ms()-t<100u);
+   if(!(v&done))return false;mac[2*i]=(u8)(v>>16);mac[2*i+1]=(u8)(v>>24);}
  }else{for(u32 i=0;i<4;i++)mac[i]=(u8)(lo>>(i*8));mac[4]=(u8)hi;mac[5]=(u8)(hi>>8);}
  return !(mac[0]&1u)&&(mac[0]||mac[1]||mac[2]||mac[3]||mac[4]||mac[5]);
 }
 bool e1000e_init(void){
  if(ready)return true;if(poisoned)return false;
- u32 a;if(!qp_find(0x10d38086u,0x020000u,&a))return false;
- qp_log("\nE1000E:BDF ");qp_hex(a);qp_log(" BAR2 ");qp_hex(qp_cfg(a,0x18));qp_log("\n");
- if(!qp_iobar(a,0x18,32,&port)){qp_log("E1000E:IO BAR rejected\n");return false;}
+ u32 a,bar=0x18;legacy82540=false;
+ if(!qp_find(0x10d38086u,0x020000u,&a)){if(!qp_find(0x100e8086u,0x020000u,&a))return false;legacy82540=true;bar=0x14;}
+ qp_log(legacy82540?"\nE1000-82540:BDF ":"\nE1000E:BDF ");qp_hex(a);qp_log(" IO BAR ");qp_hex(qp_cfg(a,bar));qp_log("\n");
+ if(!qp_iobar(a,bar,32,&port)){qp_log("E1000E:IO BAR rejected\n");return false;}
  if(!qp_dma32((const void*)rx,sizeof rx,128)||!qp_dma32((const void*)tx,sizeof tx,128)||
  !qp_dma32(rb,sizeof rb,128)||!qp_dma32(tb,sizeof tb,128)){qp_log("E1000E:DMA range refused\n");return false;}
  u16 old=(u16)qp_cfg(a,4);qp_cmd(a,(old|1u)&~4u);
@@ -36,11 +37,11 @@ bool e1000e_init(void){
  k_memset((void*)rx,0,sizeof rx);k_memset((void*)tx,0,sizeof tx);
  for(u32 i=0;i<N;i++){rx[i].addr=(u64)(uintptr_t)rb[i];tx[i].addr=(u64)(uintptr_t)tb[i];tx[i].status=1;}
  ri=ti=0;
- put(0x2800,(u32)(uintptr_t)rx);put(0x2804,0);put(0x2808,sizeof rx);put(0x2810,0);put(0x2818,N-1u);put(0x2828,reg(0x2828)|(1u<<25));
- put(0x3800,(u32)(uintptr_t)tx);put(0x3804,0);put(0x3808,sizeof tx);put(0x3810,0);put(0x3818,0);put(0x3828,reg(0x3828)|(1u<<25));
+ put(0x2800,(u32)(uintptr_t)rx);put(0x2804,0);put(0x2808,sizeof rx);put(0x2810,0);put(0x2818,N-1u);if(!legacy82540)put(0x2828,reg(0x2828)|(1u<<25));
+ put(0x3800,(u32)(uintptr_t)tx);put(0x3804,0);put(0x3808,sizeof tx);put(0x3810,0);put(0x3818,0);if(!legacy82540)put(0x3828,reg(0x3828)|(1u<<25));
  put(0x5000,0);put(0x5008,0);qp_barrier();qp_cmd(a,old|5u|0x400u);
  put(0x410,0x0060200au);put(0x400,2u|8u|(0x10u<<4)|(0x40u<<12));put(0x100,2u|(1u<<15)|(1u<<26));put(0x2818,N-1u);
- ready=true;qp_log("E1000E:READY STATUS ");qp_hex(reg(8));qp_log("\n");return true;
+ ready=true;qp_log(legacy82540?"E1000-82540:READY STATUS ":"E1000E:READY STATUS ");qp_hex(reg(8));qp_log("\n");return true;
 }
 bool e1000e_ready(void){return ready;}
 bool e1000e_link_up(void){return ready&&(reg(8)&2u)!=0;}

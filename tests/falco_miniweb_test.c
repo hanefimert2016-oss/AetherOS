@@ -136,6 +136,16 @@ int main(void){
     assert(falco_miniweb_parse_viewport(&page,"<style>#box{padding-left:max(32px,calc((100vw - 1280px)/2 + 40px))}</style><div id='box'>Box</div>",0,0,1440));
     assert(node(&page,"box")->pad[3]==120);
     puts("PASS: absolute/fixed layout, containing blocks, layering, asymmetric padding, signed calc, intrinsic flex, visible heading and pixel-width wrapping");
+    const char*vector="<style>#mark{width:32px}#ghost{background:rgba(255,255,255,.06)}.word{font-size:18px}</style><div id='ghost'><svg id='mark' viewBox='0 0 42 42'><path d='M7 10.5 34 6 23 17.5l12 1.8L14 36l4.4-14.2L7 10.5Z' fill='#8abaff'/><path d='M18 22L23 18L14 36Z' fill='white' opacity='.85'/></svg><span id='word' class='word'>Falcon<span id='suffix'>OS</span></span></div>";
+    assert(falco_miniweb_parse(&page,vector));
+    assert(node(&page,"ghost")->bg_alpha==15&&node(&page,"mark")->svg_count==2);
+    assert(node(&page,"mark")->svg[0].color==0x8abaffu);
+    assert(fmw_svg_contains(&node(&page,"mark")->svg[0],20*16,18*16));
+    assert(!fmw_svg_contains(&node(&page,"mark")->svg[0],1,1));
+    assert(fmw_layout_viewport(&page,800,600,boxes)>0);
+    i32 word=(i32)(node(&page,"word")-page.nodes),suffix=(i32)(node(&page,"suffix")-page.nodes);
+    assert(boxes[word].valid&&boxes[suffix].valid&&boxes[word].y==boxes[suffix].y&&boxes[suffix].x>boxes[word].x);
+    puts("PASS bounded SVG polygon, translucent backgrounds and inline word fragments");
     work_calls=0;fmw_set_work_hook(stop_work);
     assert(!falco_miniweb_parse(&page,"<body><div><p>Cancel test</p></div><p>More</p></body>"));
     assert(work_calls>=5);fmw_set_work_hook(0);

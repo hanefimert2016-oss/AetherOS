@@ -50,6 +50,7 @@ static int next_channel(struct falcon_wifi_station*s){
 }
 int falcon_station_scan(struct falcon_wifi_station*s){
  if(!available(s)||s->polling||s->state==FWS_CONNECT||s->state==FWS_UP)return 0;
+ if(s->state==FWS_SCAN)return 1; /* preserve active radio scan and DMA ownership */
  falcon_wifi_link_end(&s->link);s->count=0;s->channel=0;s->state=FWS_SCAN;s->error=FWS_E_NONE;
  s->scan_pass=1;s->scan_frames=s->scan_beacons=s->scan_rejected=s->scan_hidden=s->scan_mismatch=0;
  s->failed_from=FWS_IDLE;s->failed_link=FALCON_LINK_DOWN;s->failed_channel=0;

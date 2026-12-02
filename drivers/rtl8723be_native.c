@@ -310,6 +310,9 @@ static int live(void*p){struct card*c=p;return c->owns&&c->live&&!c->failed&&!c-
 static int kick(void*p,unsigned q){struct card*c=p;static const u8 bit[]={4,7,6,3,2,1,0};return q<7&&live(c)&&w16(c,0x300,(u16)(1u<<bit[q]));}
 static int fault(struct card*c,const char*why){
  c->status=why;c->failed=true;
+ /* Preserve the first real driver fault in the trace before stop can
+  * replace its public status with a DMA safety refusal. */
+ const char*tag="\nWIFI:RADIO-FAULT ";while(*tag)outb(0xe9,(u8)*tag++);for(const char*p=why;*p;p++)outb(0xe9,(u8)*p);outb(0xe9,'\n');
  if(c->owns)(void)w8(c,0x522,0xff);
  return 0;
 }
@@ -371,6 +374,8 @@ static int tune(void*p,unsigned ch){
   if(!w32(c,0x948,rtl_antenna_wifi_route(c->antenna))||
      !r32(c,0x948,&ant)||ant!=rtl_antenna_wifi_route(c->antenna))return fault(c,"Antenna route changed");
  }
+ u32 channel_value=0;bool already=c->channel==ch&&rf_read(c,0,0x18,&channel_value)&&(channel_value&0xfffu)==(0xc00u|ch);
+ if(!already){
  unsigned group=ch<=2?0:ch<=5?1:ch<=8?2:ch<=11?3:4;
  /* Conservative legacy rate indices, never above programmed board base. */
  unsigned cck=c->rom[0x10+group],ofdm=c->rom[0x16+group];
@@ -379,7 +384,8 @@ static int tune(void*p,unsigned ch){
  u32 cck3=cck*0x01010100u,ofdm4=ofdm*0x01010101u,old;
  if(!b32(c,0xe08,0xff00u,cck<<8)||!b32(c,0x86c,0xffffff00u,cck3)||!w32(c,0xe00,ofdm4)||!w32(c,0xe04,ofdm4)||
     !rf_read(c,0,0x18,&old)||!rf_write(c,0,0x18,(old&~0xfffu)|0xc00u|ch))return fault(c,"RF channel register write failed");
- delay(c,2000);u32 check;if(!rf_read(c,0,0x18,&check)||(check&0xfffu)!=(0xc00u|ch))return fault(c,"RF channel readback mismatch");
+ delay(c,2000);}
+ u32 check;if(!rf_read(c,0,0x18,&check)||(check&0xfffu)!=(0xc00u|ch))return fault(c,"RF channel readback mismatch");
  c->channel=(u8)ch;u8 discard[2048];sz got;falcon_i16 rssi;
  for(unsigned j=0;j<FALCON_RTL_RX_COUNT;j++){
   int r=rx(c,discard,sizeof discard,&got,&rssi);if(r<0)return 0;if(!r)break;

@@ -15,6 +15,7 @@ def main():
     p.add_argument("--iso",default="build/FalconOS.iso")
     p.add_argument("--timeout",type=float,default=40)
     p.add_argument("--require-dns",action="store_true")
+    p.add_argument("--nic",choices=("rtl8139","e1000","e1000e"),default="rtl8139")
     p.add_argument("--require-dhcp",action="store_true")
     args=p.parse_args()
     debug=Path("build/net-smoke-debug.log")
@@ -59,7 +60,7 @@ def main():
     cmd=["qemu-system-x86_64","-machine","q35","-accel","tcg",
          *flash,"-m","1024","-smp","1",
          "-boot","d","-cdrom",args.iso,"-display","none","-vga","std",
-         "-netdev","user,id=net0","-device","rtl8139,netdev=net0",
+         "-netdev","user,id=net0","-device",args.nic+",netdev=net0",
          "-object",f"filter-dump,id=trace,netdev=net0,file={pcap}",
          "-serial","none","-monitor","none",
          "-debugcon",f"file:{debug}","-global","isa-debugcon.iobase=0xe9",
@@ -89,14 +90,14 @@ def main():
                 if 0x0806 not in eth or 0x0800 not in eth:
                     raise RuntimeError("Kernel reported ICMP success without ARP + IPv4 frames: "+summary())
                 if not args.require_dns:
-                    print("PASS guest RTL8139 ACTIVE -> real ARP + IPv4 pcap -> ICMP echo reply")
+                    print("PASS guest NIC ACTIVE -> real ARP + IPv4 pcap -> ICMP echo reply")
                     return
                 if b"D" in guest:
                     if not args.require_dhcp:
-                        print("PASS native RTL8139 ARP/ICMP and DNS-over-UDP response")
+                        print("PASS native NIC ARP/ICMP and DNS-over-UDP response")
                         return
                     if b"B" in guest:
-                        print("PASS native RTL8139 ARP + ICMP + DNS and DHCP DORA lease")
+                        print("PASS native NIC ARP + ICMP + DNS and DHCP DORA lease")
                         return
                     if b"b" in guest:
                         raise RuntimeError("Guest DHCP DORA failed; "+repr(guest)+"; "+summary())

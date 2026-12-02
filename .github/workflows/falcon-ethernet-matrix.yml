@@ -1,0 +1,39 @@
+name: FalconOS Ethernet controller matrix
+on:
+  push:
+    branches: [work/rtl8723be-wifi]
+    paths:
+      - 'drivers/e1000e_native.c'
+      - 'drivers/rtl8139.c'
+      - 'kernel/net_native.c'
+      - 'tools/qemu_net_e2e.py'
+      - '.github/workflows/falcon-ethernet-matrix.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  packets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    strategy:
+      fail-fast: false
+      matrix:
+        nic: [rtl8139, e1000, e1000e]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install UEFI tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y nasm xorriso mtools qemu-system-x86 ovmf clang lld binutils fonts-dejavu-core python3-pil
+      - name: Build actual network test ISO
+        run: make -j2 iso ENABLE_BOOT_GLB=0 ENABLE_BEARSSL=0 EXTRA_CFLAGS='-DFALCON_QEMU_NET_TEST'
+      - name: Require real guest ARP, IPv4 and echo response
+        run: python3 tools/qemu_net_e2e.py --nic ${{ matrix.nic }} --timeout 120
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: FalconOS-Ethernet-${{ matrix.nic }}
+          path: |
+            build/net-smoke-debug.log
+            build/net-smoke.pcap
+          if-no-files-found: warn
