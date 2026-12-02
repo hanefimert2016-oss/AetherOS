@@ -7,6 +7,20 @@
 #include "uefi.h"
 #include "wifi_probe.h"
 #include "../falcon_boot_abi.h"
+/* Clang may emit memory intrinsics for aggregate initialization even in
+ * freestanding EFI code. Provide the runtime locally; volatile stores
+ * prevent the compiler from recursively lowering this loop to memset. */
+void *memset(void *dst,int value,__SIZE_TYPE__ count){
+    volatile unsigned char *p=dst;
+    while(count--)*p++=(unsigned char)value;
+    return dst;
+}
+void *memcpy(void *dst,const void *src,__SIZE_TYPE__ count){
+    volatile unsigned char *d=dst;
+    const volatile unsigned char *s=src;
+    while(count--)*d++=*s++;
+    return dst;
+}
 static struct falcon_wifi_boot_record wifi_boot_record;
 #ifndef FALCON_KERNEL_BYTES
 #error "Pass FALCON_KERNEL_BYTES"
@@ -134,7 +148,7 @@ static int wifi_opt_in(void){
     if(!in||!in->read)return 0;
     stage(5,"PRESS W FOR WIFI PROBE",0);
     for(unsigned i=0;i<30;i++){
-        INPUT_KEY k={0,0};
+        INPUT_KEY k;k.scan=0;k.unicode=0;
         if(!((READ_KEY)in->read)(in,&k)){
             if(k.unicode=='w'||k.unicode=='W')return 1;
             if(k.unicode==13||k.scan==0x17)return 0;
