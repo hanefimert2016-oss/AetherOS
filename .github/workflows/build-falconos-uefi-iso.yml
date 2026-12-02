@@ -27,7 +27,7 @@ permissions:
 jobs:
   build-iso:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 20
     env:
       WITH_INTRO: ${{ github.event_name == 'push' && '1' || (inputs.with_intro && '1' || '0') }}
       OVERLAY_URL: ${{ inputs.overlay_url || '' }}
@@ -38,22 +38,49 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install all build and ISO utilities
+      - name: Restore Python package downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: falcon-pip-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/build-falconos-uefi-iso.yml') }}
+          restore-keys: falcon-pip-v1-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install only missing build and ISO utilities
         shell: bash
+        timeout-minutes: 6
         run: |
           set -Eeuo pipefail
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-            build-essential binutils clang lld nasm make mtools xorriso \
-            qemu-system-x86 ovmf python3 python3-venv python3-pip \
-            ca-certificates curl unzip fonts-dejavu-core
+          missing=()
+          for pkg in build-essential binutils clang lld nasm make mtools xorriso qemu-system-x86 ovmf python3 python3-venv python3-pip ca-certificates curl unzip fonts-dejavu-core ccache; do
+            if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -qx 'install ok installed'; then missing+=("$pkg"); fi
+          done
+          if ((${#missing[@]})); then
+            printf 'Missing package: %s\n' "${missing[@]}"
+            if ! sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y -qq --no-install-recommends "${missing[@]}"; then
+              sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
+              sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y -qq --no-install-recommends "${missing[@]}"
+            fi
+          fi
           python3 -m venv .falcon-ci-venv
           . .falcon-ci-venv/bin/activate
-          python -m pip install -q --disable-pip-version-check --upgrade pip
-          python -m pip install -q --disable-pip-version-check \
-            'numpy>=1.26,<3' 'trimesh>=4,<5' \
-            'opencv-python-headless>=4.8,<5' 'Pillow>=10,<13'
-          python -c 'import PIL, cv2, trimesh, numpy; print("Python build dependencies OK")'
+          python -m pip install -q --disable-pip-version-check --retries 2 --timeout 20 'numpy>=1.26,<3' 'trimesh>=4,<5' 'opencv-python-headless>=4.8,<5' 'Pillow>=10,<13' cryptography
+          python -c 'import PIL, cv2, trimesh, numpy, cryptography; print("Python build dependencies OK")'
+          ccache --max-size=300M
+
+      - name: Restore compiler cache
+        if: env.OVERLAY_URL == ''
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: falcon-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.WITH_INTRO }}-${{ github.sha }}
+          restore-keys: falcon-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.WITH_INTRO }}-
+
+      - name: Restore baked 3D animation
+        if: env.WITH_INTRO == '1' && env.OVERLAY_URL == ''
+        uses: actions/cache@v4
+        with:
+          path: build/boot_model_frames.inc
+          key: falcon-glb-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('assets/boot/falconos_boot_intro_animation.glb', 'tools/bake_boot_intro.py', 'Makefile', '.github/workflows/build-falconos-uefi-iso.yml') }}
 
       - name: Install optional verified local-driver overlay
         if: ${{ inputs.overlay_url != '' }}
@@ -89,7 +116,6 @@ jobs:
         run: |
           set -Eeuo pipefail
           . .falcon-ci-venv/bin/activate
-          python -m pip install cryptography
           bash tools/test_falcon_wifi.sh
           cc -std=c11 -Wall -Wextra -Werror tests/falcon_boot_abi_test.c -o /tmp/falcon-boot-abi-test
           /tmp/falcon-boot-abi-test
@@ -103,7 +129,14 @@ jobs:
         run: |
           set -Eeuo pipefail
           . .falcon-ci-venv/bin/activate
-          make -j2 iso ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=0 2>&1 | tee actions-compile.log
+          jobs=$(nproc)
+          if ((jobs>4)); then jobs=4; fi
+          # Restored generated data may have an older mtime than checkout.
+          # The cache key hashes all animation inputs, so refresh only on hit.
+          if [[ "$WITH_INTRO" == 1 && -z "$OVERLAY_URL" && -s build/boot_model_frames.inc ]]; then touch build/boot_model_frames.inc; fi
+          if [[ -z "$OVERLAY_URL" ]]; then compiler="ccache gcc"; else compiler=gcc; fi
+          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=0 2>&1 | tee actions-compile.log
+          ccache --show-stats
           test -s build/FalconOS.iso
           test -s build/BOOTX64.EFI
           test -s build/FALCON-KERNEL.BIN
@@ -180,6 +213,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: FalconOS-UEFI-ISO-${{ github.run_number }}
+          compression-level: 1
           path: |
             dist/
             actions-compile.log
