@@ -40,7 +40,7 @@ int main(void){
     strcpy(data,"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");n=(u32)strlen(data);
     assert(fh_parse_expected(data,n,&i,201)==FH_BAD);
     /* Browser-only large fixed, chunked, close-delimited and oversized bodies. */
-    static char large[FH_BROWSER_RAW];u32 body=1024u*1024u;
+    static char large[FH_BROWSER_RAW];u32 body=3u*1024u*1024u;
     n=(u32)sprintf(large,"HTTP/1.1 200 OK\r\nContent-Length: %u\r\n\r\n",body);
     memset(large+n,'x',body);n+=body;large[n]=0;
     assert(fh_browser_parse(large,n-1,&i)==FH_MORE);
@@ -59,6 +59,15 @@ int main(void){
     assert(fh_browser_parse(large,n,&i)==FH_DONE&&i.len==body);
     n=(u32)sprintf(large,"HTTP/1.1 200 OK\r\nContent-Length: %u\r\n\r\n",FH_BROWSER_BODY+1u);
     assert(fh_browser_parse(large,n,&i)==FH_BAD);
-    puts("PASS: 1 MiB browser fixed/chunked/authenticated close; package limit retained");
+    strcpy(large,"HTTP/1.1 200 OK\r\nContent-Length: 4294966784\r\n\r\n");
+    assert(fh_headers(large,strlen(large),&i)==FH_DONE&&i.len==FH_STREAM_MAX);
+    assert(fh_parse(large,strlen(large),&i)==FH_BAD);
+    strcpy(large,"HTTP/1.1 200 OK\r\nContent-Length: 4294967296\r\n\r\n");
+    assert(fh_headers(large,strlen(large),&i)==FH_BAD);
+    strcpy(large,"HTTP/1.1 200 OK\r\nContent-Length: 4294966785\r\n\r\n");
+    assert(fh_headers(large,strlen(large),&i)==FH_BAD);
+    assert(fh_search_url("Falcon OS & wifi",url,sizeof url)&&strstr(url,"Falcon%20OS%20%26%20wifi"));
+    assert(!fh_search_url("   ",url,sizeof url));assert(!fh_search_url("text",url,8));
+    puts("PASS: 3 MiB browser framing, 4 GiB minus 512 stream length, safe search encoding");
     puts("PASS: HTTP exact framing, chunk decoding, binary bytes, secure redirects, authenticated browser EOF and truncation rejection");return 0;
 }

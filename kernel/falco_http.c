@@ -7,7 +7,7 @@ static bool urlchar(char c){return(u8)c>=33&&(u8)c<=126&&c!='\\';}
 static bool token(char c){return(c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_'||c=='!'||c=='#'||c=='$'||c=='%'||c=='&'||c==39||c=='*'||c=='+'||c=='.'||c=='^'||c==96||c=='|'||c=='~';}
 static i32 line(const char*d,u32 at,u32 n,u32 limit){for(u32 k=at;k+1<n&&k<limit;k++)if(d[k]=='\r'&&d[k+1]=='\n')return (i32)k;return -1;}
 static i32 hex(char c){c=low(c);return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:-1;}
-static bool num(const char*b,const char*e,u32*out){u32 v=0;if(b==e)return false;for(;b<e;b++){if(*b<'0'||*b>'9'||v>FH_STREAM_MAX/10u)return false;v=v*10u+(u32)(*b-'0');if(v>FH_STREAM_MAX)return false;}*out=v;return true;}
+static bool num(const char*b,const char*e,u32*out){u32 v=0;if(b==e)return false;for(;b<e;b++){if(*b<'0'||*b>'9'||v>(FH_STREAM_MAX-(u32)(*b-'0'))/10u)return false;v=v*10u+(u32)(*b-'0');if(v>FH_STREAM_MAX)return false;}*out=v;return true;}
 static i32 chunk(const char*d,u32 n,u32 at,u32*bytes,char*out,u32 max_body){
     u32 total=0;
     for(u32 budget=0;budget<32768u;budget++){
@@ -154,4 +154,19 @@ bool fh_resolve(const char*base,const char*ref,char*out,u32 cap){
     if(path[pos]=='?'&&!add(out,cap,&at,path+pos,(u32)k_strlen(path+pos)))return false;
     const char*frag=candidate;while(*frag&&*frag!='#')frag++;
     return !*frag||add(out,cap,&at,frag,(u32)k_strlen(frag));
+}
+
+/* Explicit HTTPS search destination; URL-encode every non-unreserved byte. */
+bool fh_search_url(const char*q,char*out,u32 cap){
+ const char*prefix="https://en.wikipedia.org/w/index.php?search=";
+ if(!q||!*q||!out||!cap)return false;u32 at=0;
+ while(*prefix){if(at+1>=cap)return false;out[at++]=*prefix++;}
+ const char*hexes="0123456789ABCDEF";bool nonspace=false;
+ while(*q){
+  u8 c=(u8)*q++;if(c<32u||c==127u)return false;if(c!=' ')nonspace=true;
+  bool safe=(c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='.'||c=='_'||c=='~';
+  if(at+(safe?1u:3u)>=cap)return false;
+  if(safe)out[at++]=(char)c;else{out[at++]='%';out[at++]=hexes[c>>4];out[at++]=hexes[c&15u];}
+ }
+ out[at]=0;return nonspace;
 }

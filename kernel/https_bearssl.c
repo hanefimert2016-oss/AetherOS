@@ -216,7 +216,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
     u32 at=0;
     const char*p=review?"POST ":"GET ";
     const char*middle=browser_mode||review?" HTTP/1.1\r\nHost: ":" HTTP/1.0\r\nHost: ";
-    const char*suffix=review?"\r\nUser-Agent: FalconOS-Codedium/1\r\nAccept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\nContent-Type: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\nAuthorization: Bearer ":browser_mode?"\r\nUser-Agent: FalconOS-Falco/13\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n":"\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
+    const char*suffix=review?"\r\nUser-Agent: FalconOS-Codedium/1\r\nAccept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\nContent-Type: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\nAuthorization: Bearer ":browser_mode?"\r\nUser-Agent: FalconOS-Falco/14\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n":"\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
     char len_header[64]="";
     if(review){char number[16];k_itoa(review->bytes,number,10);k_strcpy(len_header,"\r\nContent-Length: ");k_strcat(len_header,number);k_strcat(len_header,"\r\n\r\n");}
     const char*pieces[]={p,path,middle,host,suffix,review?review->token:"",len_header};
@@ -252,7 +252,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
                 else if(info.code==422)last_status="Publish: invalid submission (422)";
                 else if(info.code==429)last_status="Publish: API rate limited (429)";
                 else last_status="Publish: API rejected request or invalid response";
-            }else if(browser_mode&&info.length&&info.len>FH_BROWSER_BODY)last_status="Falco: HTTP body exceeds 2 MiB browser limit";
+            }else if(browser_mode&&info.length&&info.len>FH_BROWSER_BODY)last_status="Falco: HTTP body exceeds 4 MiB browser limit";
             else if(browser_mode&&!info.identity)last_status="Falco: unsupported compressed HTTP encoding";
             else last_status="HTTPS: invalid HTTP framing or body limit";
             break;

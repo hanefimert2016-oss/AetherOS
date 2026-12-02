@@ -2,11 +2,11 @@
 #define FALCO_HTTP_H
 #include "falcon.h"
 #define FH_BODY (128u*1024u)
-#define FH_STREAM_MAX 0x80000000u
+#define FH_STREAM_MAX 0xfffffe00u
 #define FH_RAW (160u*1024u)
 /* Larger limits are only for read-only browser navigation/resources.
  * Package, publish and OS update parsers retain FH_BODY/FH_RAW. */
-#define FH_BROWSER_BODY (2u*1024u*1024u)
+#define FH_BROWSER_BODY (4u*1024u*1024u)
 #define FH_BROWSER_OVERHEAD (256u*1024u)
 #define FH_BROWSER_RAW (FH_BROWSER_BODY+FH_BROWSER_OVERHEAD)
 #define FH_URL 2048u
@@ -26,4 +26,5 @@ bool fh_finish(char*,u32*,u32,const fh_info*);
 bool fh_finish_tls_close(char*,u32*,u32,bool);
 bool fh_split(const char*,char*,char*);
 bool fh_resolve(const char*,const char*,char*,u32);
+bool fh_search_url(const char*,char*,u32);
 #endif

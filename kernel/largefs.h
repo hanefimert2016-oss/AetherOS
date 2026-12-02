@@ -1,7 +1,7 @@
 #ifndef FALCON_LARGEFS_H
 #define FALCON_LARGEFS_H
 #include "falcon.h"
-#define LFS_MAX_BYTES 0x80000000u
+#define LFS_MAX_BYTES 0xfffffe00u
 #define LFS_SLOTS 64u
 #define LFS_START 32768u
 bool lfs_mount(void);

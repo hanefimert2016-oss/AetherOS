@@ -789,6 +789,7 @@ void long_start(u64 magic, u64 info_ptr)
 #endif
         g_tick++;
         audio_pcm_poll();
+        media_tick();
         native_net_poll(); /* poll current authenticated interface */
         network_center_tick(); /* recover lost station only outside blocking protocol callbacks */
         fvm_tick();        /* cooperative, bounded application scheduling */

@@ -5,13 +5,13 @@
 #include "falcon.h"
 #define FMW_NODES 1536
 #define FMW_STYLES 2048
-#define FMW_HTML_LIMIT (2u*1024u*1024u+1u)
-#define FMW_RESOURCE_LIMIT (2u*1024u*1024u)
-#define FMW_RESOURCE_TOTAL (8u*1024u*1024u)
+#define FMW_HTML_LIMIT (4u*1024u*1024u+1u)
+#define FMW_RESOURCE_LIMIT (4u*1024u*1024u)
+#define FMW_RESOURCE_TOTAL (16u*1024u*1024u)
 #define FMW_RESOURCES 32u
 #define FMW_SCRIPTS 32u
-#define FMW_SCRIPT_LIMIT (128u*1024u)
-#define FMW_JS_FUEL 8192u
+#define FMW_SCRIPT_LIMIT (256u*1024u)
+#define FMW_JS_FUEL 16384u
 #define FMW_ANIMS 16
 #define FMW_JS_VARS 32
 #define FMW_JS_FUNCS 16

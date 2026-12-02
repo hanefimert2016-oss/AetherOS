@@ -34,7 +34,7 @@ static u32 ink(void){return is_dark()?0xF0F5FFu:0x172E53u;}
 static u32 muted(void){return is_dark()?0xB1BCD0u:0x637794u;}
 static u32 surface(void){return is_dark()?0x29344Cu:0xFBFDFFu;}
 static void use_app(i32 id){if(id>=0&&id<apps_count())apps_open(id);}
-void mode_personal_reset(void){desktop_pins_reset();overview_set(false);}
+void mode_personal_reset(void){media_reset();desktop_pins_reset();overview_set(false);}
 void mode_personal_input(i32 key){
     if(desktop_menu_input(key))return;
     if(key==KEY_F3){overview_set(!window_overview);return;}

@@ -126,6 +126,7 @@ void gfx_gradient_v(u32 top, u32 bot)
  * upper-left.  Theme-aware: pulls colours from the runtime palette. */
 void gfx_wallpaper(void)
 {
+    if(lockscreen_is_unlocked()&&media_wallpaper_paint())return;
     u32 ctop = PAL_BG_TOP, cbot = PAL_BG_BOT, chnt = PAL_BG_HINT;
     /* Procedural user wallpaper: full FB resolution, no bitmap scaling.
      * Existing themes, windows, accents and glass stay independent. */
@@ -1009,4 +1010,22 @@ void gfx_web_text(i32 x,i32 y,const char*text,i32 size,u32 color,bool stroke,i32
         units+=(u64)adv[i]*(u32)size;
         x=origin+(i32)((units+denominator/2)/denominator);
     }
+}
+
+/* Native nearest-neighbor RGB565 scaling; no framebuffer outside the
+ * validated destination, no per-pixel function call or division in x. */
+void gfx_media_rgb565(const u8*src,u32 sw,u32 sh,i32 x,i32 y,i32 w,i32 h){
+ if(!src||!sw||sw>320u||!sh||sh>180u||w<=0||h<=0)return;
+ i64 right=(i64)x+w,bottom=(i64)y+h;
+ if(right<=0||bottom<=0||x>=BACK_W||y>=BACK_H)return;
+ i32 l=x<0?0:x,t=y<0?0:y,r=right>BACK_W?BACK_W:(i32)right,b=bottom>BACK_H?BACK_H:(i32)bottom;
+ u32 xstep=(u32)(((u64)sw<<16)/(u32)w),ystep=(u32)(((u64)sh<<16)/(u32)h);
+ u32 sy=(u32)((u64)(t-y)*ystep);
+ for(i32 yy=t;yy<b;yy++,sy+=ystep){
+  u32 sx=(u32)((u64)(l-x)*xstep);const u8*row=src+2u*sw*(sy>>16);u32*dst=BACK+yy*BACK_W;
+  for(i32 xx=l;xx<r;xx++,sx+=xstep){
+   u32 k=(sx>>16)*2u;u32 c=row[k]|((u32)row[k+1]<<8);
+   dst[xx]=(((c>>11)*255u/31u)<<16)|((((c>>5)&63u)*255u/63u)<<8)|((c&31u)*255u/31u);
+  }
+ }
 }

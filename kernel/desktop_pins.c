@@ -194,7 +194,7 @@ static void action(i32 i){
     i32 id=target;
     if(id>=0&&i==3){begin_rename(id);return;}
     desktop_menu_close();
-    if(id<0){if(i==0)launchpad_open();else if(i==1)apps_open(3);else if(i==2)apps_open(21);else if(i==3)apps_show_desktop();else{SET.wallpaper_style=(SET.wallpaper_style+1u)%8u;(void)diskdb_save();}return;}
+    if(id<0){if(i==0)launchpad_open();else if(i==1)apps_open(3);else if(i==2)apps_open(21);else if(i==3)apps_show_desktop();else{media_reset();SET.wallpaper_style=(SET.wallpaper_style+1u)%8u;(void)diskdb_save();}return;}
     if(i==0)apps_open(id);
     else if(i==1){if(!desktop_pin_toggle(id)&&selected==id)selected=-1;}
     else if(i==2)(void)taskbar_pin_toggle(id);

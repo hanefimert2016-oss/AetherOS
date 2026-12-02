@@ -147,7 +147,11 @@ static bool iso_begin(u32 n,void*ctx){
 static bool iso_write(const u8*p,u32 n,void*ctx){
     os_sink*s=ctx;int key;while((key=kbd_poll())!=-1)if(key==KEY_ESC)return false;
     if(n>s->info->bytes-s->received||!lfs_append(p,n))return false;
-    sha256_update(&s->hash,p,n);s->received+=n;return true;
+    sha256_update(&s->hash,p,n);s->received+=n;
+    static u32 last;u32 now=pit_ms();if(now-last>=250u||s->received==s->info->bytes){
+        last=now;i32 w=(i32)FB.width,h=(i32)FB.height;if(w>460&&h>160){char msg[96]="Verified ISO download: ",num[16];k_itoa((u32)((u64)s->received*100u/s->info->bytes),num,10);k_strcat(msg,num);k_strcat(msg,"% | Esc cancel");
+        gfx_round_rect(w/2-220,h/2-40,440,80,12,0x172d44u);gfx_text_centered(w/2,h/2-20,msg,0xffffffu);gfx_rect(w/2-190,h/2+10,380,8,0x52667du);gfx_rect(w/2-190,h/2+10,(i32)((u64)s->received*380u/s->info->bytes),8,0x26b9d8u);gfx_present();}}
+    return true;
 }
 static bool native_stage_iso(void){
     if(!lfs_ready()){status("OS download needs FalconFS","Choose an authorized data partition; no automatic formatting");return false;}

@@ -35,7 +35,7 @@ static i32 free_slot(void){for(u32 i=0;i<LFS_SLOTS;i++)if(!entries[i].present)re
 static bool io(u32 pos,u8*p,u32 n,bool write){
     return mounted_disk==SET.install_disk&&pos>=LFS_START&&n&&pos<capacity&&n<=capacity-pos&&diskdb_store_io(pos,p,n,write);
 }
-static u32 sectors(u32 n){return(n+511u)/512u;}
+static u32 sectors(u32 n){return n/512u+(n%512u!=0u);}
 static bool header_ok(void){
     u8 hash[32];sha256_hash(header,96,hash);
     return rd(header)==INTENT&&rd(header+4)!=0&&rd(header+8)<=LFS_MAX_BYTES&&
