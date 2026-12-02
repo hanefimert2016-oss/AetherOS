@@ -5,6 +5,7 @@
  */
 #include "falcon.h"
 #include "rtl8723be_native.h"
+#include "rtl8723be_efuse.h"
 #include "rtl8723be_boot_record.h"
 #include "rtl8723be_packet.h"
 #include "rtl8723be_rfcal.h"
@@ -98,42 +99,65 @@ static int mailbox(struct card*c,u8 id,const u8*args,unsigned n){
  c->mailbox++;return 1;
 }
 static int calibration_fw(void*p,int begin){u8 v=begin?1:0;struct card*c=p;if(!mailbox(c,0x6d,&v,1))return 0;delay(c,10000);return 1;}
-static int efuse_byte(struct card*c,unsigned addr,u8*v){
+static int efuse_byte(void*ctx,unsigned addr,u8*v){
+ struct card*c=ctx;
  if(addr>=256||!w8(c,0x31,(u8)addr)||!b8(c,0x32,3,0)||!w8(c,0x33,0x72))return 0;
  return wait8(c,0x33,0x80,0x80,50)&&r8(c,0x30,v);
 }
-static int board_read(struct card*c){
- u32 test;u8 clk,func,autoload,access;
- if(!r32(c,0x34,&test)||(test&0x800u)||!r8(c,0x0a,&autoload)||(autoload&0x30u)!=0x20u||
-    !r8(c,0xcf,&access)||access==0x69||!r8(c,3,&func)||!r8(c,8,&clk))return 0;
- /* eFuse programming enable remains clear; command 0x72 is read only. */
- int ok=w8(c,0xcf,0x69)&&w32(c,0x34,test&~0xb00u)&&w8(c,3,func|0x10)&&w8(c,8,clk|0x22);
- k_memset(c->rom,0xff,sizeof c->rom);unsigned pos=0,ended=0;
- while(ok&&pos<256){
-  u8 a;if(!efuse_byte(c,pos++,&a)){ok=0;break;}if(a==255){ended=1;break;}
-  unsigned section=a>>4,mask=a&15u;
-  if((a&31u)==15u){
-   u8 b;if(pos>=256||!efuse_byte(c,pos++,&b)){ok=0;break;}
-   section=((a>>5)&7u)|((b&0xf0u)>>1);mask=b&15u;
-  }
-  if(section>=64){ok=0;break;}
-  for(unsigned w=0;w<4;w++)if(!(mask&(1u<<w))){
-   if(pos+2>256||!efuse_byte(c,pos++,&c->rom[section*8+2*w])||!efuse_byte(c,pos++,&c->rom[section*8+2*w+1])){ok=0;break;}
-  }
- }
- int restored=w8(c,0xcf,0);
- restored=w32(c,0x34,test&~0x800u)&&restored;
- restored=w8(c,3,func)&&restored;restored=w8(c,8,clk)&&restored;
- if(!ok||!ended||!restored||c->rom[0]!=0x29||c->rom[1]!=0x81)return 0;
- /* S1 only, with actual nonblank crystal, channel plan and TX power. */
- u8 bt=c->rom[0xc3],plan=c->rom[0xb8];
- if(bt==255||(bt&0x40)||c->rom[0xb9]>63||c->rom[0xba]>63)return 0;
- /* Only known channel plans that include channels 1-11. */
- if(plan!=0x20&&plan!=0x21&&plan!=0x22&&plan!=0x25&&plan!=0x32&&plan!=0x41&&plan!=0x7f)return 0;
- for(unsigned j=0;j<5;j++)if(c->rom[0x10+j]>63||c->rom[0x16+j]>63)return 0;
- unsigned nz=0;for(unsigned j=0;j<6;j++){c->mac[j]=c->rom[0xd0+j];nz|=c->mac[j];}
- return nz&&!(c->mac[0]&1u);
+static char board_error[96];
+static const char*board_reason(const char*label,unsigned offset,unsigned val){
+ const char*hex="0123456789ABCDEF";unsigned n=0;
+ while(*label&&n<72)board_error[n++]=*label++;
+ board_error[n++]=' ';board_error[n++]='[';
+ board_error[n++]=hex[(offset>>8)&15];board_error[n++]=hex[(offset>>4)&15];board_error[n++]=hex[offset&15];
+ board_error[n++]=']';board_error[n++]='=';board_error[n++]=hex[(val>>8)&15];
+ board_error[n++]=hex[(val>>4)&15];board_error[n++]=hex[val&15];board_error[n]=0;
+ for(unsigned j=0;j<n;j++)outb(0xe9,(u8)board_error[j]);outb(0xe9,'\n');
+ return board_error;
 }
+static const char*board_read(struct card*c){
+ u8 bank,ldo,clk,func,autoload,access;
+ if(!r8(c,0x35,&bank)||!r8(c,0x37,&ldo)||!r8(c,0x0a,&autoload)||
+    !r8(c,0xcf,&access)||!r8(c,3,&func)||!r8(c,8,&clk))
+     return "eFuse controller register read failed";
+ /* LDOE25_EN is bit 31 of EFUSE_TEST, not bit 11. Never read while
+  * programming voltage or a previous owner's access session is active. */
+ if(ldo&0x80u)return board_reason("eFuse programming voltage active",0x37,ldo);
+ if(access==0x69||access==0xff)return board_reason("eFuse access already active/invalid",0xcf,access);
+ if(autoload&0x10u)return board_reason("External EEPROM boot unsupported",0x0a,autoload);
+ /* Autoload failure is not proof of unreadable eFuse. Read and verify
+  * the actual logical map even when the firmware did not autoload it.
+  * Only select Wi-Fi bank bits 9:8; preserve other test fields. Never
+  * enable the programming LDO. Restore every modified register. */
+ int ok=w8(c,0xcf,0x69)&&w8(c,0x35,bank&~3u)&&w8(c,3,func|0x10u)&&w8(c,8,clk|0x22u);
+ unsigned pos=0;int result=RE_IO;
+ if(ok){delay(c,1000);result=rtl_efuse_decode(efuse_byte,c,c->rom,&pos);}
+ int restored=w8(c,0xcf,0);
+ restored=w8(c,0x35,bank)&&restored;
+ restored=w8(c,3,func)&&restored;restored=w8(c,8,clk)&&restored;
+ if(!restored)return "eFuse controller restore failed";
+ if(!ok)return "eFuse read setup failed";
+ if(result!=RE_OK)return board_reason("eFuse read/decode failure at",pos,(unsigned)result);
+ if(c->rom[0]!=0x29||c->rom[1]!=0x81)
+    return board_reason("Invalid eFuse logical signature",0,c->rom[0]|((unsigned)c->rom[1]<<8));
+ /* A valid signature alone does not establish safe TX parameters.
+  * Continue only for the antenna path already calibrated by our driver. */
+ u8 bt=c->rom[0xc3],plan=c->rom[0xb8]&0x7fu;
+ if(bt==255)return board_reason("eFuse antenna option missing",0xc3,bt);
+ if(bt&0x40u)return board_reason("S0 antenna needs separate calibration",0xc3,bt);
+ if(c->rom[0xb9]==255)return board_reason("Crystal calibration missing",0xb9,c->rom[0xb9]);
+ if(c->rom[0xba]==255)return board_reason("Thermal calibration missing",0xba,c->rom[0xba]);
+ if(plan!=0x20&&plan!=0x21&&plan!=0x22&&plan!=0x25&&plan!=0x32&&plan!=0x41&&plan!=0x7f)
+    return board_reason("Unsupported eFuse channel plan",0xb8,c->rom[0xb8]);
+ for(unsigned j=0;j<4;j++){
+  if(c->rom[0x10+j]>63)return board_reason("Invalid CCK TX power",0x10+j,c->rom[0x10+j]);
+  if(c->rom[0x16+j]>63)return board_reason("Invalid OFDM base power",0x16+j,c->rom[0x16+j]);
+ }
+ unsigned nz=0;for(unsigned j=0;j<6;j++){c->mac[j]=c->rom[0xd0+j];nz|=c->mac[j];}
+ if(!nz||(c->mac[0]&1u))return "Invalid eFuse MAC address";
+ return 0;
+}
+
 static int chip_power(struct card*c){
  u8 cr;
  if(!r8(c,0x100,&cr)||(cr!=0&&cr!=0xea))return 0; /* don't reset a live owner */
@@ -284,7 +308,7 @@ int falcon_rtl_native_start(void){
  C.owns=true;
  if(!pci_read16(&C,b,4,&cmd)||(cmd&0x406)!=0x402)return stop_error("PCI command readback failed");
  u32 sys;if(!r32(&C,0xf0,&sys))return stop_error("MMIO SYS_CFG unavailable");
- if(!board_read(&C))return stop_error("eFuse / S1 antenna / power data unsupported");
+ const char*board=board_read(&C);if(board)return stop_error(board);
  if(!chip_power(&C))return stop_error("Chip MAC power failed");
  C.io=(struct falcon_rtl_io){&C,r8,w8,w32,delay,rf_read,1,1,0};
  if(!mac_init(&C))return stop_error("MAC packet buffer init failed");

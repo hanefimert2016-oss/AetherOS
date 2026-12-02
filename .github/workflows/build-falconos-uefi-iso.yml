@@ -127,6 +127,8 @@ jobs:
           /tmp/falcon-mouse-test
           cc -std=c11 -Wall -Wextra -Werror tests/falcon_dmar_test.c -o /tmp/falcon-dmar-test
           /tmp/falcon-dmar-test
+          cc -std=c11 -Wall -Wextra -Werror tests/rtl8723be_efuse_test.c -o /tmp/falcon-efuse-test
+          /tmp/falcon-efuse-test
 
       - name: Build FalconOS x86_64 UEFI ISO
         shell: bash
