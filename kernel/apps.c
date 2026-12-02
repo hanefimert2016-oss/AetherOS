@@ -4104,9 +4104,29 @@ static void browser_page_from_http(void){
         k_itoa(browser_dom.resources_loaded,v,10);for(u32 i=0;v[i];i++)outb(0xe9,(u8)v[i]);
         prefix=" background=";while(*prefix)outb(0xe9,(u8)*prefix++);
         k_itoa(browser_dom.page_bg,v,16);for(u32 i=0;v[i];i++)outb(0xe9,(u8)v[i]);
-        u32 title_px=0;for(u32 i=0;i<browser_dom.count;i++)if(!k_strcmp(browser_dom.nodes[i].tag,"h1")&&browser_dom.nodes[i].font_px>title_px)title_px=browser_dom.nodes[i].font_px;
+        u32 title_px=0,heading_bg=browser_dom.page_bg,opacity=0,box_valid=0,heading_y=0;
+        browser_doc_height=fmw_layout(&browser_dom,(i32)viewport,browser_boxes);browser_layout_width=(i32)viewport;
+        for(u32 i=0;i<browser_dom.count;i++){
+            fmw_node_t*n=&browser_dom.nodes[i];if(k_strcmp(n->tag,"h1")||!browser_boxes[i].valid)continue;
+            title_px=n->font_px;box_valid=1;heading_y=(u32)browser_boxes[i].y;opacity=255;
+            bool has_bg=false;
+            for(i32 j=(i32)i;j>=0;j=browser_dom.nodes[j].parent){
+                fmw_node_t*p=&browser_dom.nodes[j];
+                if(!has_bg&&p->bg!=0xffffffffu){heading_bg=p->bg;has_bg=true;}
+                opacity=opacity*p->opacity/255u;
+            }
+            break;
+        }
         prefix=" h1_px=";while(*prefix)outb(0xe9,(u8)*prefix++);
         k_itoa(title_px,v,10);for(u32 i=0;v[i];i++)outb(0xe9,(u8)v[i]);
+        prefix=" heading_bg=";while(*prefix)outb(0xe9,(u8)*prefix++);
+        k_itoa(heading_bg,v,16);for(u32 i=0;v[i];i++)outb(0xe9,(u8)v[i]);
+        prefix=" h1_opacity=";while(*prefix)outb(0xe9,(u8)*prefix++);
+        k_itoa(opacity,v,10);for(u32 i=0;v[i];i++)outb(0xe9,(u8)v[i]);
+        prefix=" h1_box=";while(*prefix)outb(0xe9,(u8)*prefix++);
+        k_itoa(box_valid,v,10);for(u32 i=0;v[i];i++)outb(0xe9,(u8)v[i]);
+        prefix=" h1_y=";while(*prefix)outb(0xe9,(u8)*prefix++);
+        k_itoa(heading_y,v,10);for(u32 i=0;v[i];i++)outb(0xe9,(u8)v[i]);
         outb(0xe9,'\n');
     }
 #endif
@@ -4118,7 +4138,7 @@ static void browser_page_from_http(void){
     browser_loaded=true;
     browser_scroll=0;browser_started=pit_ms();
     k_strcpy(browser_status,browser_miniweb?
-        "Authenticated HTML | MiniWeb/8 | Bounded CSS + JS":
+        "Authenticated HTML | MiniWeb/9 | Bounded CSS + JS":
         "Authenticated HTML | SemanticText/2 fallback");
 }
 /* Direct HTTPS .app.pkg download. CA and redirect policy are checked by
@@ -4380,7 +4400,7 @@ static void browser_load_inner(void){
             "HOST-verified HTTPS | local VM link plaintext | read-only");
     else if(browser_loaded){
         browser_tls_verified=true;
-        k_strcpy(browser_status,browser_miniweb?"NATIVE TLS verified | MiniWeb/8 CSS + JS subset":"NATIVE TLS verified | SemanticText/2 fallback (unsupported HTML)");
+        k_strcpy(browser_status,browser_miniweb?"NATIVE TLS verified | MiniWeb/9 CSS + JS subset":"NATIVE TLS verified | SemanticText/2 fallback (unsupported HTML)");
         const char *tag="FALCON_NATIVE_HTTPS_OK\n";
         while(*tag)outb(0xE9,(u8)*tag++);
     }
@@ -4649,7 +4669,7 @@ static i32 browser_miniweb_layout(i32 x,i32 y,i32 w,i32 h,bool paint){
             falco_image_paint(n->image_slot,bx+n->padding,by+n->padding,iw,ih,l,t,right,bottom,v.opacity);continue;
         }
         if(n->button&&bx>=x&&by>=y&&right==bx+b->w&&bottom==by+b->h)gfx_round_outline(bx,by,b->w,b->h,6,0x839ABDu);
-        i32 step=n->font_px*135/100;if(step<12)step=12;
+        i32 step=n->font_px*(i32)n->line_height_pct/100;if(step<8)step=8;
         u32 at=0;char line[224];
         for(i32 row=0;row<b->text_rows&&fmw_text_line(n->text,at,b->text_cols,line,sizeof line,&at);row++){
             i32 ty=top+b->text_y+v.dy+row*step;if(ty>=y+h||ty+step<y)continue;
@@ -4759,7 +4779,7 @@ static void render_browser(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
         gfx_text(sx+20,py+102,
             "Certificates validated by BearSSL, no HTTP fallback.",PAL_TEXT_DIM);
         gfx_text(sx+20,py+128,
-            "MiniWeb/8: Flex, Grid, responsive CSS and bounded DOM.",PAL_TEXT_DIM);
+            "MiniWeb/9: Flex, Grid, responsive CSS and bounded DOM.",PAL_TEXT_DIM);
     }else if(browser_miniweb){
         browser_miniweb_layout(sx+1,py+1,sw-2,height-2,true);
     }else{

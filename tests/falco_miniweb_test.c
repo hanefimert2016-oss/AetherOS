@@ -95,6 +95,23 @@ int main(void){
     assert(page.resources_loaded==1&&page.page_bg==0x081221&&node(&page,"large")->font_px==70);
     assert(fmw_layout(&page,1000,boxes)>0);
     puts("PASS: MiniWeb/8 CSS variables, responsive length units, gradients, rounded boxes, UTF-8 and stylesheet past the old 8 KiB limit");
+    /* Real-world regression pattern found in the public site CSS: the
+     * document canvas is light, its hero is a dark layered background,
+     * font sizing uses shorthand, and reveal content has reduced-motion
+     * fallback. No domain-specific rules are used by the renderer. */
+    const char *layered="<style>body{background:#f7f9fc} .shell{max-width:1280px}.hero{max-width:none;min-height:860px;background:radial-gradient(circle at 76% 32%,rgba(47,111,255,.3),transparent 30%),radial-gradient(circle at 20% 80%,rgba(30,86,180,.3),transparent 32%),linear-gradient(135deg,#050b1c 0%,#08142d 52%,#0b2551 100%);color:#eef7f7;display:grid;grid-template-columns:minmax(0, 1fr) minmax(540px, 1.05fr)} .hero h1{font:800 clamp(62px, 6.6vw, 108px)/.91 sans-serif} .reveal{opacity:0;transform:translateY(24px)} .hero a{color:inherit;display:inline-flex}@media(max-width:760px){.hero{grid-template-columns:1fr;min-height:1050px}.hero h1{font-size:55px}}@media(prefers-reduced-motion:reduce){.reveal{opacity:1;transform:none}}</style><body><section id='hero' class='shell hero'><div id='reveal' class='reveal'><h1 id='title'><span id='line'>Born to fly</span></h1><a id='link'>Try it</a></div><div>Other content</div></section></body>";
+    assert(falco_miniweb_parse_viewport(&page,layered,0,0,1000));
+    assert(page.page_bg==0xf7f9fcu);
+    assert(node(&page,"hero")->bg==0x050b1cu&&node(&page,"hero")->bg_end==0x0b2551u&&node(&page,"hero")->gradient);
+    assert(node(&page,"hero")->grid_cols==2&&node(&page,"hero")->max_width==0&&node(&page,"hero")->min_height==860);
+    assert(node(&page,"title")->font_px==66&&node(&page,"title")->line_height_pct==91&&node(&page,"title")->bold);
+    assert(node(&page,"line")->font_px==66&&node(&page,"line")->line_height_pct==91);
+    assert(node(&page,"reveal")->opacity==255&&node(&page,"reveal")->dy==0);
+    assert(node(&page,"link")->color==0xeef7f7u&&node(&page,"link")->display==FMW_FLEX);
+    assert(fmw_layout(&page,1000,boxes)>=860&&boxes[node(&page,"title")-page.nodes].valid);
+    assert(falco_miniweb_parse_viewport(&page,layered,0,0,700));
+    assert(node(&page,"title")->font_px==55&&node(&page,"hero")->grid_cols==1&&node(&page,"hero")->min_height==1050);
+    puts("PASS: real-world CSS shorthand fonts, layered base gradients, compact media, reduced motion, visible heading and inherited link color");
     work_calls=0;fmw_set_work_hook(stop_work);
     assert(!falco_miniweb_parse(&page,"<body><div><p>Cancel test</p></div><p>More</p></body>"));
     assert(work_calls>=5);fmw_set_work_hook(0);

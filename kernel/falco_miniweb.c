@@ -130,19 +130,76 @@ static i32 css_length(const char*s,u32 em,u32 limit,u32 depth){
 }
 static u32 length_or(const char*s,u32 em,u32 max,u32 old){i32 n=css_length(s,em,max,0);return n<0?old:(u32)n;}
 static void background(fmw_node_t*n,const char*v){
-    if(find_ci(v,"linear-gradient(")||find_ci(v,"radial-gradient(")){
+    /* Approximate a layered CSS background with its bottom linear layer,
+     * rather than treating a translucent upper glow as the opaque base.
+     * True radial geometry and alpha-compositing remain future work. */
+    const char*layer=0,*p=v;
+    while((p=find_ci(p,"linear-gradient("))!=0){layer=p;p++;}
+    if(!layer){p=v;while((p=find_ci(p,"radial-gradient("))!=0){layer=p;p++;}}
+    if(layer){
+        const char*end=layer;while(*end&&*end!='(')end++;
+        if(*end=='('){u32 depth=1;end++;while(*end&&depth){if(*end=='(')depth++;else if(*end==')')depth--;if(depth)end++;}}
         u32 found[2],count=0;
-        for(const char*p=v;*p;p++){
+        for(const char*p=layer;p<end;p++){
             if(*p=='#'){
-                const char*q=p+1;while(hex(*q)<16&&q-p<=8)q++;char c[12];slice(c,sizeof c,p,q);
+                const char*q=p+1;while(q<end&&hex(*q)<16&&q-p<=8)q++;char c[12];slice(c,sizeof c,p,q);
                 u32 value=color(c,0xffffffffu);if(value!=0xffffffffu){if(!count)found[0]=value;found[1]=value;count++;}
             }else if(starts(p,"rgb(")||starts(p,"rgba(")){
-                const char*q=p;while(*q&&*q!=')')q++;if(*q){char c[96];slice(c,sizeof c,p,q+1);u32 value=color(c,0xffffffffu);if(value!=0xffffffffu){if(!count)found[0]=value;found[1]=value;count++;}p=q;}
+                const char*q=p;while(q<end&&*q!=')')q++;if(q<end){char c[96];slice(c,sizeof c,p,q+1);u32 value=color(c,0xffffffffu);if(value!=0xffffffffu){if(!count)found[0]=value;found[1]=value;count++;}p=q;}
             }
         }
         if(count){n->bg=found[0];n->bg_end=found[1];n->gradient=count>1;return;}
     }
-    u32 c=color(v,0xfffffffeu);if(c!=0xfffffffeu){n->bg=c;n->gradient=0;}
+    u32 c=eq(v,"currentColor")?n->color:eq(v,"none")?0xffffffffu:color(v,0xfffffffeu);if(c!=0xfffffffeu){n->bg=c;n->gradient=0;}
+}
+/* Read a CSS shorthand component without splitting nested functions such
+ * as clamp(62px, 6.6vw, 108px). Slash separates font size and line height. */
+static const char*css_component(const char*p,char*out,u32 cap){
+    while(space(*p))p++;
+    const char*b=p;u32 nesting=0;char quote=0;
+    while(*p){
+        char c=*p;
+        if(quote){if(c==quote)quote=0;}
+        else if(c==39||c=='"')quote=c;
+        else if(c=='('){if(++nesting>12)break;}
+        else if(c==')'){if(!nesting)break;nesting--;}
+        else if(!nesting&&(space(c)||c=='/'))break;
+        p++;
+    }
+    if(p-b>=cap||nesting||quote)out[0]=0;else slice(out,cap,b,p);
+    return p;
+}
+static void line_height(fmw_node_t*n,const char*v){
+    if(eq(v,"normal")){n->line_height_pct=135;return;}
+    const char*p=v;u32 whole=0,frac=0,scale=1;bool digit=false;
+    while(*p>='0'&&*p<='9'){digit=true;whole=whole*10u+(u32)(*p++-'0');if(whole>10000)return;}
+    if(*p=='.'){p++;while(*p>='0'&&*p<='9'){digit=true;if(scale<1000u){frac=frac*10u+(u32)(*p-'0');scale*=10u;}p++;}}
+    if(!digit)return;
+    u32 pct;
+    if(!*p)pct=(whole*scale+frac)*100u/scale;
+    else if(eq(p,"%"))pct=(whole*scale+frac)/scale;
+    else {i32 px=css_length(v,n->font_px,600,0);if(px<0||!n->font_px)return;pct=(u32)px*100u/n->font_px;}
+    if(pct>=20&&pct<=400)n->line_height_pct=(u16)pct;
+}
+static void font_shorthand(fmw_node_t*n,const char*v){
+    if(eq(v,"inherit"))return;
+    const char*p=v;bool bold=false;
+    for(u32 i=0;i<8&&*p;i++){
+        char part[128];const char*q=css_component(p,part,sizeof part);
+        if(q<=p||!part[0])return;
+        p=q;while(space(*p))p++;
+        if(eq(part,"bold")||eq(part,"bolder")){bold=true;continue;}
+        if(eq(part,"normal")||eq(part,"italic")||eq(part,"oblique")||eq(part,"small-caps")||eq(part,"lighter"))continue;
+        if(k_strlen(part)==3&&part[0]>='1'&&part[0]<='9'&&part[1]=='0'&&part[2]=='0'){
+            bold=part[0]>='6';continue;
+        }
+        /* CSS requires a length (or size keyword), not a bare number. */
+        if(!find_ci(part,"px")&&!find_ci(part,"em")&&!find_ci(part,"vw")&&!find_ci(part,"%"))return;
+        i32 size=css_length(part,n->font_px,144,0);if(size<8)return;
+        n->font_px=(u16)size;n->bold=bold;n->line_height_pct=135;
+        if(*p=='/'){char height[80];css_component(p+1,height,sizeof height);line_height(n,height);}
+        return;
+    }
 }
 static u32 duration_ms(const char*s){
     u32 whole=number(s,120000u);while(*s>='0'&&*s<='9')s++;
@@ -158,7 +215,7 @@ static i16 signed_px(const char*s){
 static u8 columns(const char*s){
     if(starts(s,"repeat(")){u32 n=number(s+7,12);return n?(u8)n:1;}
     u8 n=0;const char*p=s;
-    while(*p){while(space(*p))p++;if(!*p)break;n++;while(*p&&!space(*p))p++;if(n>=12)return 12;}
+    while(*p){while(space(*p))p++;if(!*p)break;char part[160];const char*q=css_component(p,part,sizeof part);if(q<=p||!part[0])return n?n:1;n++;p=q;if(n>=12)return 12;}
     return n?n:1;
 }
 static u8 alignment(const char*s){return eq(s,"center")?FMW_CENTER:(eq(s,"end")||eq(s,"flex-end"))?FMW_END:eq(s,"space-between")?FMW_BETWEEN:FMW_START;}
@@ -183,14 +240,16 @@ static void declarations(fmw_node_t*n,const char*data,u32 len){
         if(starts(key,"--"))continue;
         if(!expand_vars(raw,value,sizeof value,0))continue;
         char*important=(char*)find_ci(value,"!important");if(important){*important=0;trim(value);}
-        if(eq(key,"color"))n->color=color(value,n->color);
+        if(eq(key,"color"))n->color=eq(value,"inherit")?n->inherited_color:color(value,n->color);
         else if(eq(key,"background")||eq(key,"background-color")||eq(key,"background-image"))background(n,value);
+        else if(eq(key,"font"))font_shorthand(n,value);
+        else if(eq(key,"line-height"))line_height(n,value);
         else if(eq(key,"font-size")){
             u32 px=length_or(value,n->font_px,144,n->font_px);if(px>=8)n->font_px=(u16)px;
         }else if(eq(key,"text-align"))n->align=eq(value,"center")?1:(eq(value,"right")?2:0);
         else if(eq(key,"font-weight"))n->bold=eq(value,"bold")||number(value,1000)>=600;
         else if(eq(key,"border-radius"))n->radius=(u16)length_or(value,n->font_px,256,n->radius);
-        else if(eq(key,"max-width"))n->max_width=(u16)length_or(value,css_viewport,2560,n->max_width);
+        else if(eq(key,"max-width"))n->max_width=eq(value,"none")?0:(u16)length_or(value,css_viewport,2560,n->max_width);
         else if(eq(key,"margin-top"))n->margin_top=(u16)length_or(value,n->font_px,512,n->margin_top);
         else if(eq(key,"margin-bottom"))n->margin_bottom=(u16)length_or(value,n->font_px,512,n->margin_bottom);
         else if(eq(key,"margin-inline")){if(eq(value,"auto"))n->auto_center=1;else n->margin_x=(u16)length_or(value,n->font_px,256,n->margin_x);}
@@ -199,16 +258,17 @@ static void declarations(fmw_node_t*n,const char*data,u32 len){
         else if(eq(key,"-webkit-text-stroke")){const char*v=value;while(*v&&!space(*v))v++;while(space(*v))v++;n->stroke=1;n->stroke_color=color(v,n->color);}
         else if(eq(key,"display")){
             n->hidden=eq(value,"none");
-            n->display=eq(value,"flex")?FMW_FLEX:eq(value,"grid")?FMW_GRID:FMW_BLOCK;
+            n->display=(eq(value,"flex")||eq(value,"inline-flex"))?FMW_FLEX:(eq(value,"grid")||eq(value,"inline-grid"))?FMW_GRID:FMW_BLOCK;
         }else if(eq(key,"flex-direction"))n->column=eq(value,"column");
         else if(eq(key,"flex-wrap"))n->wrap=eq(value,"wrap");
         else if(eq(key,"gap"))n->gap=(u16)length_or(value,n->font_px,256,n->gap);
         else if(eq(key,"padding")){char first[128];const char*v=value;u32 nest=0;while(*v&&(nest||!space(*v))){if(*v=='(')nest++;else if(*v==')'&&nest)nest--;v++;}slice(first,sizeof first,value,v);n->padding=(u16)length_or(first,n->font_px,256,n->padding);}
         else if(eq(key,"width")){
-            n->width=(u16)length_or(value,css_viewport,2560,n->width);
+            n->width=eq(value,"auto")?0:(u16)length_or(value,css_viewport,2560,n->width);
             u32 l=(u32)k_strlen(value);n->width_pct=l&&value[l-1]=='%';
             if(n->width_pct)n->width=(u16)number(value,100);
-        }else if(eq(key,"height")||eq(key,"min-height"))n->height=(u16)length_or(value,n->font_px,3000,n->height);
+        }else if(eq(key,"height"))n->height=eq(value,"auto")?0:(u16)length_or(value,n->font_px,3000,n->height);
+        else if(eq(key,"min-height"))n->min_height=(u16)length_or(value,n->font_px,3000,n->min_height);
         else if(eq(key,"flex-basis"))n->basis=(u16)number(value,2560);
         else if(eq(key,"flex-grow")||eq(key,"flex"))n->grow=(u8)number(value,16);
         else if(eq(key,"grid-template-columns"))n->grid_cols=columns(value);
@@ -219,6 +279,7 @@ static void declarations(fmw_node_t*n,const char*data,u32 len){
         else if(eq(key,"animation-duration"))n->duration=duration_ms(value);
         else if(eq(key,"animation-iteration-count"))n->repeat=eq(value,"infinite");
         else if(eq(key,"transform")){
+            if(eq(value,"none"))n->dx=n->dy=0;
             if(starts(value,"translateX("))n->dx=signed_px(value+11);
             if(starts(value,"translateY("))n->dy=signed_px(value+11);
         }else if(eq(key,"opacity")){
@@ -242,8 +303,8 @@ static const char *block_end(const char*p,const char*end){
     }return end;
 }
 static void node_defaults(fmw_node_t*n,i16 parent,u32 fg){
-    k_memset(n,0,sizeof *n);n->parent=parent;n->color=fg;n->bg=0xffffffffu;
-    n->font_px=16;n->gap=8;n->padding=6;n->grid_cols=2;n->opacity=255;n->image_slot=-1;
+    k_memset(n,0,sizeof *n);n->parent=parent;n->color=fg;n->inherited_color=fg;n->bg=0xffffffffu;
+    n->font_px=16;n->line_height_pct=135;n->gap=8;n->padding=6;n->grid_cols=2;n->opacity=255;n->image_slot=-1;
 }
 static u8 anim_mask(const fmw_node_t*n){
     return (n->color!=0xffffffffu?1:0)|(n->bg!=0xffffffffu?2:0)|
@@ -280,12 +341,21 @@ static bool media_matches(const char*q,u32 width){
     for(u32 conditions=0;conditions<4;conditions++){
         if(*q++!='(')return false;while(space(*q))q++;
         bool minimum=starts(q,"min-width"),maximum=starts(q,"max-width");
-        if(!minimum&&!maximum)return false;q+=9;while(space(*q))q++;
+        /* Falco currently advertises reduced motion: no dependency on
+         * IntersectionObserver/transition callbacks for readable content. */
+        bool motion=starts(q,"prefers-reduced-motion");
+        if(!minimum&&!maximum&&!motion)return false;
+        q+=motion?22:9;while(space(*q))q++;
         if(*q++!=':')return false;while(space(*q))q++;
-        if(*q<'0'||*q>'9')return false;
-        u32 n=0;while(*q>='0'&&*q<='9'){n=n*10u+(u32)(*q++-'0');if(n>10000)return false;}
-        if(!starts(q,"px"))return false;q+=2;while(space(*q))q++;
-        if(*q++!=')'||(minimum&&width<n)||(maximum&&width>n))return false;
+        if(motion){
+            if(!starts(q,"reduce"))return false;q+=6;while(space(*q))q++;
+            if(*q++!=')')return false;
+        }else{
+            if(*q<'0'||*q>'9')return false;
+            u32 n=0;while(*q>='0'&&*q<='9'){n=n*10u+(u32)(*q++-'0');if(n>10000)return false;}
+            if(!starts(q,"px"))return false;q+=2;while(space(*q))q++;
+            if(*q++!=')'||(minimum&&width<n)||(maximum&&width>n))return false;
+        }
         while(space(*q))q++;if(!*q)return true;
         if(!starts(q,"and "))return false;q+=4;while(space(*q))q++;
     }return false;
@@ -303,8 +373,8 @@ static void parse_css(fmw_page_t*page,const char*begin,const char*end,u32 viewpo
         const char*e=block_end(p,end);if(e==end)break;
         if(starts(selector,"@keyframes ")){
             char name[32];strcopy(name,sizeof name,selector+11);trim(name);parse_keyframes(page,name,p,e);
-        }else if(starts(selector,"@media ")){
-            if(depth<4&&media_matches(selector+7,viewport))parse_css(page,p,e,viewport,depth+1);
+        }else if(starts(selector,"@media")&&(space(selector[6])||selector[6]=='(')){
+            if(depth<4&&media_matches(selector+6,viewport))parse_css(page,p,e,viewport,depth+1);
         }else if(selector[0]!='@'){
             /* Handle comma-separated simple selectors independently. */
             const char*s=selector;
@@ -422,7 +492,7 @@ static void attr(const char*b,const char*end,const char*key,char*out,u32 cap){
 static bool is_node(const char*t){
     return eq(t,"span")||eq(t,"strong")||eq(t,"em")||eq(t,"b")||eq(t,"i")||eq(t,"small")||eq(t,"h5")||eq(t,"h6")||eq(t,"figure")||eq(t,"figcaption")||eq(t,"details")||eq(t,"summary")||eq(t,"img")||eq(t,"h1")||eq(t,"h2")||eq(t,"h3")||eq(t,"p")||eq(t,"div")||
            eq(t,"section")||eq(t,"article")||eq(t,"li")||eq(t,"button")||
-           eq(t,"a")||eq(t,"blockquote")||eq(t,"label")||eq(t,"h4")||eq(t,"pre")||eq(t,"code")||eq(t,"main")||eq(t,"header")||eq(t,"footer")||eq(t,"nav")||eq(t,"aside")||eq(t,"ul")||eq(t,"ol")||eq(t,"form");
+           eq(t,"a")||eq(t,"blockquote")||eq(t,"label")||eq(t,"h4")||eq(t,"pre")||eq(t,"code")||eq(t,"main")||eq(t,"header")||eq(t,"footer")||eq(t,"nav")||eq(t,"aside")||eq(t,"ul")||eq(t,"ol")||eq(t,"dl")||eq(t,"dt")||eq(t,"dd")||eq(t,"form");
 }
 static void push_text(fmw_node_t*n,const char*p,const char*end){
     u32 used=(u32)k_strlen(n->text);
@@ -556,6 +626,7 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         strcopy(n->tag,sizeof n->tag,node_tag);
         strcopy(n->id,sizeof n->id,"");
         if(eq(node_tag,"a"))n->color=0x1767C2u;
+        n->line_height_pct=parent>=0?page->nodes[parent].line_height_pct:page->root.line_height_pct;
         if(eq(node_tag,"button"))n->bg=0xE2EDFFu;
         n->font_px=eq(node_tag,"h1")?34:eq(node_tag,"h2")?26:eq(node_tag,"h3")?22:(parent>=0?page->nodes[parent].font_px:page->root.font_px);
         if(eq(node_tag,"span")||eq(node_tag,"strong")||eq(node_tag,"em")||eq(node_tag,"small")||eq(node_tag,"b")||eq(node_tag,"i")){n->padding=0;n->gap=0;}

@@ -238,12 +238,16 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
             else:raise TimeoutError("No native browser result: "+debug.read_bytes()[offset:][-2000:].decode("ascii",errors="replace"))
             time.sleep(2)
             raw=debug.read_bytes()[offset:].decode("ascii",errors="replace")
-            match=re.search(r"FALCO:CSS rules=(\d+) resources=(\d+) background=([0-9a-fA-F]+) h1_px=(\d+)",raw)
+            match=re.search(r"FALCO:CSS rules=(\d+) resources=(\d+) background=([0-9a-fA-F]+) h1_px=(\d+) heading_bg=([0-9a-fA-F]+) h1_opacity=(\d+) h1_box=(\d+) h1_y=(\d+)",raw)
             if not match:raise AssertionError("No actual computed style report")
             rules,resources,bg,title=int(match[1]),int(match[2]),int(match[3],16),int(match[4])
-            result.update(rules=rules,resources=resources,background=f"#{bg:06x}",h1_px=title)
-            if rules<1 or max((bg>>16)&255,(bg>>8)&255,bg&255)>90 or title<32:
-                raise AssertionError("Live site did not compute a dark theme and large headline")
+            heading_bg,opacity,valid,y=int(match[5],16),int(match[6]),int(match[7]),int(match[8])
+            result.update(rules=rules,resources=resources,document_background=f"#{bg:06x}",heading_background=f"#{heading_bg:06x}",h1_px=title,h1_opacity=opacity,h1_box=valid,h1_y=y)
+            # The live page has a LIGHT document canvas and a DARK hero.
+            # Validate the real first laid-out heading and its own painted
+            # ancestor background, not the unrelated body color.
+            if rules<1 or resources<1 or max((heading_bg>>16)&255,(heading_bg>>8)&255,heading_bg&255)>90 or title<48 or opacity<200 or not valid:
+                raise AssertionError("Live hero failed: dark heading background, responsive font, non-hidden layout required")
             result["status"]="PASS"
         except Exception as error:
             result["error"]=str(error)

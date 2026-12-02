@@ -18,7 +18,7 @@ static i32 node(const fmw_page_t*p,fmw_box_t*b,i32 id,i32 x,i32 y,i32 w,u32 dept
     const fmw_node_t*n=&p->nodes[id];if(n->hidden||depth>16)return 0;
     w=max(1,w);i32 pad=min(n->padding,max(0,(w-1)/2)),inside=max(1,w-2*pad);
     fmw_box_t*q=&b[id];q->x=x;q->y=y;q->w=w;q->valid=1;
-    i32 size=max(4,n->font_px*55/100),step=max(12,n->font_px*135/100);
+    i32 size=max(4,n->font_px*55/100),step=max(8,n->font_px*(i32)n->line_height_pct/100);
     q->text_cols=max(1,min(160,inside/size));
     if(n->image_slot>=0&&n->image_width&&n->image_height){
         i32 iw=n->width?inside:min(inside,n->image_width);
@@ -30,8 +30,8 @@ static i32 node(const fmw_page_t*p,fmw_box_t*b,i32 id,i32 x,i32 y,i32 w,u32 dept
     i32 used=q->text_rows*step+(n->button?10:0);
     i32 ch=children(p,b,id,n,x+pad,y+pad+used+(used?n->gap:0),inside,depth+1);
     if(ch&&used)used+=n->gap;
-    q->h=max((i32)n->height,2*pad+used+ch);
-    if(!used&&!ch&&!n->height&&n->bg==0xffffffffu){q->valid=0;return 0;}
+    q->h=max(max((i32)n->height,(i32)n->min_height),2*pad+used+ch);
+    if(!used&&!ch&&!n->height&&!n->min_height&&n->bg==0xffffffffu){q->valid=0;return 0;}
     return max(1,q->h);
 }
 static i32 children(const fmw_page_t*p,fmw_box_t*b,i32 parent,const fmw_node_t*style,i32 x,i32 y,i32 w,u32 depth){

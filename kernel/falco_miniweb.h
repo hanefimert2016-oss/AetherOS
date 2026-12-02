@@ -22,10 +22,10 @@ typedef struct {
     char animation[32],listener[32],image_src[224];
     u16 image_width,image_height;
     i16 image_slot;
-    u32 color,bg,duration,bg_end,stroke_color;
+    u32 color,bg,duration,bg_end,stroke_color,inherited_color;
     u16 max_width,radius,margin_top,margin_bottom,margin_x;
     u8 gradient,stroke,auto_center;
-    u16 font_px,width,height,basis,gap,padding;
+    u16 font_px,line_height_pct,width,height,min_height,basis,gap,padding;
     i16 parent;
     u8 align,hidden,button,bold,display,column,wrap,grid_cols,justify,items;
     u8 width_pct,grow,repeat,opacity;
