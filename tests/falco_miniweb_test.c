@@ -112,6 +112,26 @@ int main(void){
     assert(falco_miniweb_parse_viewport(&page,layered,0,0,700));
     assert(node(&page,"title")->font_px==55&&node(&page,"hero")->grid_cols==1&&node(&page,"hero")->min_height==1050);
     puts("PASS: real-world CSS shorthand fonts, layered base gradients, compact media, reduced motion, visible heading and inherited link color");
+    /* Positioned header and decorative overlays must not become grid
+     * children or push the real hero headline out of the first viewport. */
+    const char *positioned="<style>body{margin:0}.header{position:absolute;top:0;left:0;z-index:20;width:100%;height:70px;padding:0 max(32px,calc((100vw - 1280px)/2 + 40px));display:flex;gap:10px;align-items:center}.logo{width:80px}.nav{margin-left:auto}.hero{position:relative;min-height:640px;padding:100px 24px 40px;display:grid;grid-template-columns:1fr 1fr;align-items:center;background:#091326;color:#ffffff}.copy h1{font-size:50px;line-height:1.1;margin:16px 0}.visual{position:relative;height:400px;overflow:hidden}.orb{position:absolute;width:300px;height:300px;right:10%;top:5%;background:#223355}.card{width:200px;aspect-ratio:1.25;background:#112244}.fixed{position:fixed;right:8px;bottom:8px;width:20px;height:20px;background:#aabbcc;z-index:99}</style><body><header class='header' id='header'><a class='logo'>Brand</a><nav class='nav'>Navigation</nav></header><main><section class='hero' id='hero'><div class='copy'><h1 id='title'><span id='filled'>Visible title</span><br><em>Subtitle</em></h1><p id='lede'>Readable page content.</p></div><div class='visual' id='visual'><div id='orb' class='orb'></div><div id='card' class='card'>Preview</div></div></section></main><div id='fixed' class='fixed'></div></body>";
+    assert(falco_miniweb_parse_viewport(&page,positioned,0,0,1100));
+    assert(node(&page,"header")->pad[0]==0&&node(&page,"header")->pad[1]==32&&node(&page,"header")->pos==FMW_ABSOLUTE);
+    assert(node(&page,"hero")->pad[0]==100&&node(&page,"hero")->pad[1]==24&&node(&page,"hero")->pad[2]==40);
+    assert(fmw_layout_viewport(&page,1100,600,boxes)>=640);
+    i32 header=(i32)(node(&page,"header")-page.nodes),hero=(i32)(node(&page,"hero")-page.nodes),title=(i32)(node(&page,"filled")-page.nodes),orb=(i32)(node(&page,"orb")-page.nodes),card=(i32)(node(&page,"card")-page.nodes),fixed=(i32)(node(&page,"fixed")-page.nodes),visual=(i32)(node(&page,"visual")-page.nodes);
+    assert(boxes[header].y==0&&boxes[hero].y==0&&boxes[hero].h==640);
+    assert(boxes[title].valid&&boxes[title].y<400&&boxes[title].y>=100);
+    assert(boxes[card].h==160&&boxes[card].y==boxes[visual].y);
+    assert(boxes[orb].x==boxes[visual].x+boxes[visual].w-300-boxes[visual].w/10);
+    assert(boxes[orb].y==boxes[visual].y+20);
+    assert(boxes[fixed].x==1072&&boxes[fixed].y==572);
+    static u16 order[FMW_NODES];fmw_paint_order(&page,order);i32 hi=-1,he=-1;
+    for(u32 k=0;k<page.count;k++){if(order[k]==header)hi=(i32)k;if(order[k]==hero)he=(i32)k;}
+    assert(hi>he&&order[page.count-1]==fixed);
+    assert(fmw_corner_inset(0,80,40)>0&&fmw_corner_inset(40,80,40)==0);
+    next=0;assert(fmw_text_line_px("Visible title",0,100,20,wrapped,sizeof wrapped,&next)&&!strcmp(wrapped,"Visible"));
+    puts("PASS: absolute/fixed layout, containing blocks, layering, asymmetric padding, calc, intrinsic flex, visible heading and pixel-width wrapping");
     work_calls=0;fmw_set_work_hook(stop_work);
     assert(!falco_miniweb_parse(&page,"<body><div><p>Cancel test</p></div><p>More</p></body>"));
     assert(work_calls>=5);fmw_set_work_hook(0);

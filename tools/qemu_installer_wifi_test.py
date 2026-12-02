@@ -248,6 +248,33 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
             # ancestor background, not the unrelated body color.
             if rules<1 or resources<1 or max((heading_bg>>16)&255,(heading_bg>>8)&255,heading_bg&255)>90 or title<48 or opacity<200 or not valid:
                 raise AssertionError("Live hero failed: dark heading background, responsive font, non-hidden layout required")
+            # A computed CSS box alone is not a rendered heading. Verify
+            # the real guest framebuffer in its first visible browser frame.
+            painted=re.search(r"FALCO:HEADING-PAINT (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)",raw)
+            if not painted:raise AssertionError("No visible first-viewport heading paint run")
+            x1,y1,x2,y2,fg,vx,vy,vw,vh=map(int,painted.groups())
+            capture(monitor,shot)
+            with Image.open(shot) as im:
+                im=im.convert("RGB")
+                if not (vx<=x1<x2<=vx+vw and vy<=y1<y2<=vy+vh and x2<=im.width and y2<=im.height):
+                    raise AssertionError("Heading paint box outside the real viewport")
+                crop=im.crop((x1,y1,x2,y2))
+                color=((fg>>16)&255,(fg>>8)&255,fg&255)
+                pixels=crop.load()
+                matches=[];dark=0
+                for yy in range(crop.height):
+                    for xx in range(crop.width):
+                        c=pixels[xx,yy]
+                        if max(c)<105:dark+=1
+                        if max(abs(c[k]-color[k]) for k in range(3))<=38:matches.append((xx,yy))
+                area=crop.width*crop.height
+                coverage=len(matches)/area
+                span=(max(p[0] for p in matches)-min(p[0] for p in matches)) if matches else 0
+                rows=len({p[1] for p in matches})
+                result.update(heading_paint_box=[x1,y1,x2,y2],heading_pixels=len(matches),heading_pixel_coverage=round(coverage,4),heading_dark_pixels=dark,heading_pixel_span=span)
+                crop.save("dist/FalconOS-Falco-Heading-Crop.png")
+                if len(matches)<100 or coverage<.008 or coverage>.85 or dark<area*.20 or span<crop.width*.40 or rows<8:
+                    raise AssertionError("Computed heading did not produce sufficient visible high-contrast glyph pixels")
             result["status"]="PASS"
         except Exception as error:
             result["error"]=str(error)

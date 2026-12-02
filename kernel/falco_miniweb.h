@@ -17,6 +17,8 @@ typedef struct {char name[32];fmw_js_value_t value;u8 constant;} fmw_js_var_t;
 typedef struct {char name[32],body[FMW_JS_CODE];u16 length;} fmw_js_func_t;
 enum {FMW_BLOCK,FMW_FLEX,FMW_GRID};
 enum {FMW_START,FMW_CENTER,FMW_END,FMW_BETWEEN};
+enum {FMW_STATIC,FMW_RELATIVE,FMW_ABSOLUTE,FMW_FIXED};
+enum {FMW_TOP,FMW_RIGHT,FMW_BOTTOM,FMW_LEFT};
 typedef struct {
     char id[32],klass[128],tag[12],text[224],onclick[192],href[224];
     char animation[32],listener[32],image_src[224];
@@ -29,6 +31,9 @@ typedef struct {
     i16 parent;
     u8 align,hidden,button,bold,display,column,wrap,grid_cols,justify,items;
     u8 width_pct,grow,repeat,opacity;
+    u16 pad[4],margin_left,margin_right,aspect_milli;
+    u8 pos,offset_set,offset_pct,height_unit,clip,ignore_pointer,margin_auto_left,margin_auto_right,radius_pct;
+    i16 offset[4],z_index;
     i16 dx,dy;
 } fmw_node_t;
 typedef struct {
@@ -62,6 +67,12 @@ bool fmw_js_click(fmw_page_t*,u32);
 bool fmw_dom_set(fmw_page_t*,u32,const char*,const char*);
 i32 fmw_selector_score(const fmw_page_t*,i32,const char*);
 i32 fmw_layout(const fmw_page_t*,i32,fmw_box_t*);
+i32 fmw_layout_viewport(const fmw_page_t*,i32,i32,fmw_box_t*);
+void fmw_paint_order(const fmw_page_t*,u16*);
+void fmw_set_text_measure(i32 (*measure)(const char*,i32));
+i32 fmw_measure_text(const char*,i32);
+i32 fmw_text_line_px(const char*,u32,i32,i32,char*,u32,u32*);
+i32 fmw_corner_inset(i32,i32,i32);
 fmw_visual_t fmw_visual(const fmw_page_t*,u32,u32);
 u32 fmw_bg_color(u32,u32,u32,u32);
 i32 fmw_text_line(const char*,u32,i32,char*,u32,u32*);

@@ -4036,7 +4036,11 @@ static u32 browser_started;
 static i32 browser_doc_height,browser_view_height;
 static fmw_box_t browser_boxes[FMW_NODES];
 static bool browser_loaded;
-static i32 browser_layout_width=-1;
+static i32 browser_layout_width=-1,browser_layout_height=-1;
+static u16 browser_paint_order[FMW_NODES];
+#ifdef FALCON_QEMU_BROWSER_TEST
+static bool browser_pixel_reported;
+#endif
 static bool browser_busy,browser_cancelled,browser_timed_out,browser_resource_limited;
 static u32 browser_work_start,browser_resource_start,browser_last_paint;
 static const char*browser_phase;
@@ -4092,6 +4096,10 @@ static void browser_page_from_http(void){
     i32 x,y,w,h;u32 viewport=FB.width;
     if(wm_window_rect(&x,&y,&w,&h)&&w>40)viewport=(u32)(w-38);
     browser_phase="Parsing HTML and CSS";browser_layout_width=-1;
+#ifdef FALCON_QEMU_BROWSER_TEST
+    browser_pixel_reported=false;
+#endif
+    fmw_set_text_measure(gfx_web_text_width);
     browser_miniweb=falco_miniweb_parse_viewport(&browser_dom,p,browser_host_gateway?0:browser_resource,browser_base,viewport);
     if(browser_cancelled||browser_timed_out)return;
     if(browser_miniweb)browser_load_images();
@@ -4105,7 +4113,7 @@ static void browser_page_from_http(void){
         prefix=" background=";while(*prefix)outb(0xe9,(u8)*prefix++);
         k_itoa(browser_dom.page_bg,v,16);for(u32 i=0;v[i];i++)outb(0xe9,(u8)v[i]);
         u32 title_px=0,heading_bg=browser_dom.page_bg,opacity=0,box_valid=0,heading_y=0;
-        browser_doc_height=fmw_layout(&browser_dom,(i32)viewport,browser_boxes);browser_layout_width=(i32)viewport;
+        browser_doc_height=fmw_layout_viewport(&browser_dom,(i32)viewport,(i32)FB.height,browser_boxes);browser_layout_width=-1;
         for(u32 i=0;i<browser_dom.count;i++){
             fmw_node_t*n=&browser_dom.nodes[i];if(k_strcmp(n->tag,"h1")||!browser_boxes[i].valid)continue;
             title_px=n->font_px;box_valid=1;heading_y=(u32)browser_boxes[i].y;opacity=255;
@@ -4138,7 +4146,7 @@ static void browser_page_from_http(void){
     browser_loaded=true;
     browser_scroll=0;browser_started=pit_ms();
     k_strcpy(browser_status,browser_miniweb?
-        "Authenticated HTML | MiniWeb/9 | Bounded CSS + JS":
+        "Authenticated HTML | MiniWeb/10 | Bounded CSS + JS":
         "Authenticated HTML | SemanticText/2 fallback");
 }
 /* Direct HTTPS .app.pkg download. CA and redirect policy are checked by
@@ -4400,7 +4408,7 @@ static void browser_load_inner(void){
             "HOST-verified HTTPS | local VM link plaintext | read-only");
     else if(browser_loaded){
         browser_tls_verified=true;
-        k_strcpy(browser_status,browser_miniweb?"NATIVE TLS verified | MiniWeb/9 CSS + JS subset":"NATIVE TLS verified | SemanticText/2 fallback (unsupported HTML)");
+        k_strcpy(browser_status,browser_miniweb?"NATIVE TLS verified | MiniWeb/10 CSS + JS subset":"NATIVE TLS verified | SemanticText/2 fallback (unsupported HTML)");
         const char *tag="FALCON_NATIVE_HTTPS_OK\n";
         while(*tag)outb(0xE9,(u8)*tag++);
     }
@@ -4639,7 +4647,7 @@ static u32 web_blend(u32 fg,u32 bg,u8 a){
 }
 static i32 browser_miniweb_layout(i32 x,i32 y,i32 w,i32 h,bool paint){
     if(w<1||h<1)return 0;
-    if(browser_layout_width!=w){browser_doc_height=fmw_layout(&browser_dom,w,browser_boxes);browser_layout_width=w;}
+    if(browser_layout_width!=w||browser_layout_height!=h){browser_doc_height=fmw_layout_viewport(&browser_dom,w,h,browser_boxes);fmw_paint_order(&browser_dom,browser_paint_order);browser_layout_width=w;browser_layout_height=h;}
     browser_view_height=h;
     i32 maxscroll=(browser_doc_height>h?(browser_doc_height-h+25)/26:0);
     if(browser_scroll>maxscroll)browser_scroll=maxscroll;
@@ -4648,43 +4656,85 @@ static i32 browser_miniweb_layout(i32 x,i32 y,i32 w,i32 h,bool paint){
     if(bg==0xffffffffu)bg=0xffffffu;
     if(!paint)return browser_doc_height;
     if(browser_dom.root.gradient){for(i32 row=0;row<h;row++)gfx_rect(x,y+row,w,1,fmw_bg_color(bg,browser_dom.root.bg_end,(u32)row,(u32)h));}else gfx_rect(x,y,w,h,bg);
-    /* Paint parents before descendants; every draw stays in viewport. */
-    for(u32 i=0;i<browser_dom.count;i++){
-        fmw_node_t*n=&browser_dom.nodes[i];fmw_box_t*b=&browser_boxes[i];if(!b->valid)continue;
+    /* Paint positioned sibling layers and their descendants in stable
+     * stacking order. The same order is reversed for hit testing. */
+#ifdef FALCON_QEMU_BROWSER_TEST
+    bool emitted_heading=false;
+#endif
+    for(u32 order=0;order<browser_dom.count;order++){
+        u32 i=browser_paint_order[order];fmw_node_t*n=&browser_dom.nodes[i];fmw_box_t*b=&browser_boxes[i];if(!b->valid)continue;
         fmw_visual_t v=fmw_visual(&browser_dom,i,elapsed);
         for(i32 parent=n->parent;parent>=0;parent=browser_dom.nodes[parent].parent){
             fmw_visual_t pv=fmw_visual(&browser_dom,(u32)parent,elapsed);v.dx+=pv.dx;v.dy+=pv.dy;v.opacity=(u8)((u32)v.opacity*pv.opacity/255u);
         }
-        i32 bx=x+b->x+v.dx,by=top+b->y+v.dy,l=bx<x?x:bx,t=by<y?y:by;
+        bool fixed=false;for(i32 p=(i32)i;p>=0;p=browser_dom.nodes[p].parent)if(browser_dom.nodes[p].pos==FMW_FIXED){fixed=true;break;}
+        i32 origin_y=fixed?y:top;
+        i32 bx=x+b->x+v.dx,by=origin_y+b->y+v.dy,l=bx<x?x:bx,t=by<y?y:by;
         i32 right=bx+b->w>x+w?x+w:bx+b->w,bottom=by+b->h>y+h?y+h:by+b->h;
+        for(i32 p=n->parent;p>=0;p=browser_dom.nodes[p].parent)if(browser_dom.nodes[p].clip&&browser_boxes[p].valid){
+            fmw_box_t*pb=&browser_boxes[p];i32 px=x+pb->x,py=origin_y+pb->y;
+            for(i32 j=p;j>=0;j=browser_dom.nodes[j].parent){fmw_visual_t pv=fmw_visual(&browser_dom,(u32)j,elapsed);px+=pv.dx;py+=pv.dy;}
+            if(l<px)l=px;if(t<py)t=py;if(right>px+pb->w)right=px+pb->w;if(bottom>py+pb->h)bottom=py+pb->h;
+        }
         if(right<=l||bottom<=t||!v.opacity)continue;
         if(v.bg!=0xffffffffu){
-            if(n->gradient){for(i32 row=t;row<bottom;row++)gfx_rect_a(l,row,right-l,1,fmw_bg_color(v.bg,n->bg_end,(u32)(row-by),(u32)b->h),v.opacity);}
-            else if(n->radius&&l==bx&&t==by&&right==bx+b->w&&bottom==by+b->h)gfx_round_rect_a(l,t,right-l,bottom-t,n->radius,v.bg,v.opacity);
-            else gfx_rect_a(l,t,right-l,bottom-t,v.bg,v.opacity);
+            i32 edge=b->w<b->h?b->w:b->h;
+            i32 radius=n->radius_pct?edge*n->radius/100:n->radius;if(radius>edge/2)radius=edge/2;
+            if(n->gradient||radius){
+                for(i32 row=t;row<bottom;row++){
+                    i32 inset=fmw_corner_inset(row-by,b->h,radius),left=bx+inset,rr=bx+b->w-inset;
+                    if(left<l)left=l;if(rr>right)rr=right;
+                    u32 c=n->gradient?fmw_bg_color(v.bg,n->bg_end,(u32)(row-by),(u32)b->h):v.bg;
+                    if(rr>left)gfx_rect_a(left,row,rr-left,1,c,v.opacity);
+                }
+            }else gfx_rect_a(l,t,right-l,bottom-t,v.bg,v.opacity);
         }
         if(n->image_slot>=0&&n->image_width&&n->image_height){
-            i32 iw=b->w-2*n->padding;if(!n->width&&iw>n->image_width)iw=n->image_width;
-            i32 ih=b->h-2*n->padding;
-            falco_image_paint(n->image_slot,bx+n->padding,by+n->padding,iw,ih,l,t,right,bottom,v.opacity);continue;
+            i32 iw=b->w-n->pad[1]-n->pad[3];if(!n->width&&iw>n->image_width)iw=n->image_width;
+            i32 ih=b->h-n->pad[0]-n->pad[2];
+            falco_image_paint(n->image_slot,bx+n->pad[3],by+n->pad[0],iw,ih,l,t,right,bottom,v.opacity);continue;
         }
         if(n->button&&bx>=x&&by>=y&&right==bx+b->w&&bottom==by+b->h)gfx_round_outline(bx,by,b->w,b->h,6,0x839ABDu);
         i32 step=n->font_px*(i32)n->line_height_pct/100;if(step<8)step=8;
         u32 at=0;char line[224];
-        for(i32 row=0;row<b->text_rows&&fmw_text_line(n->text,at,b->text_cols,line,sizeof line,&at);row++){
-            i32 ty=top+b->text_y+v.dy+row*step;if(ty>=y+h||ty+step<y)continue;
-            i32 tw=gfx_web_text_width(line,n->font_px),tx=bx+n->padding;
-            if(n->align==1)tx=bx+(b->w-tw)/2;else if(n->align==2)tx=bx+b->w-n->padding-tw;
-            u32 fg=web_blend(n->stroke?n->stroke_color:v.fg,v.bg==0xffffffffu?bg:v.bg,v.opacity);
+        for(i32 row=0;row<b->text_rows&&fmw_text_line_px(n->text,at,b->text_cols,n->font_px,line,sizeof line,&at);row++){
+            i32 ty=origin_y+b->text_y+v.dy+row*step;if(ty>=y+h||ty+step<y)continue;
+            i32 tw=gfx_web_text_width(line,n->font_px),tx=bx+n->pad[3];
+            if(n->align==1)tx=bx+(b->w-tw)/2;else if(n->align==2)tx=bx+b->w-n->pad[1]-tw;
+            u32 backdrop=bg;
+            for(i32 p=(i32)i;p>=0;p=browser_dom.nodes[p].parent){if(browser_dom.nodes[p].bg!=0xffffffffu){backdrop=browser_dom.nodes[p].bg;break;}}
+            if(v.fg==0xffffffffu&&!n->stroke)continue; /* transparent text */
+            u32 fg=web_blend(n->stroke?n->stroke_color:v.fg,backdrop,v.opacity);
             gfx_web_text(tx,ty,line,n->font_px,fg,n->stroke!=0,l,t,right,bottom);
+#ifdef FALCON_QEMU_BROWSER_TEST
+            /* Log only an actual, clipped, non-outline heading paint run.
+             * The VM test inspects these real framebuffer pixels afterward. */
+            if(!browser_pixel_reported&&!emitted_heading&&!n->stroke&&tw>0&&n->font_px>=40&&v.opacity>=200){
+                bool heading=false;for(i32 p=(i32)i;p>=0;p=browser_dom.nodes[p].parent)if(!k_strcmp(browser_dom.nodes[p].tag,"h1")){heading=true;break;}
+                i32 x1=tx>l?tx:l,y1=ty>t?ty:t,x2=tx+tw<right?tx+tw:right,y2=ty+n->font_px*3/2<bottom?ty+n->font_px*3/2:bottom;
+                if(heading&&x2-x1>=40&&y2-y1>=n->font_px/2){
+                    const char*tag="\nFALCO:HEADING-PAINT ";while(*tag)outb(0xe9,(u8)*tag++);
+                    u32 vals[]={(u32)x1,(u32)y1,(u32)x2,(u32)y2,fg,(u32)x,(u32)y,(u32)w,(u32)h};
+                    for(u32 k=0;k<9;k++){char num[16];k_itoa(vals[k],num,10);for(u32 j=0;num[j];j++)outb(0xe9,(u8)num[j]);outb(0xe9,k==8?'\n':' ');}
+                    emitted_heading=true;
+                }
+            }
+#endif
         }
     }
-    if(wm_click_enabled()&&mx>=x&&mx<x+w&&my>=y&&my<y+h)for(i32 i=(i32)browser_dom.count-1;i>=0;i--){
-        fmw_node_t*n=&browser_dom.nodes[i];fmw_box_t*b=&browser_boxes[i];if(!b->valid||(!n->href[0]&&!n->button&&!n->onclick[0]&&!n->listener[0]))continue;
+#ifdef FALCON_QEMU_BROWSER_TEST
+    if(emitted_heading)browser_pixel_reported=true;
+#endif
+    if(wm_click_enabled()&&mx>=x&&mx<x+w&&my>=y&&my<y+h)for(i32 order=(i32)browser_dom.count-1;order>=0;order--){
+        i32 i=browser_paint_order[order];fmw_node_t*n=&browser_dom.nodes[i];fmw_box_t*b=&browser_boxes[i];if(!b->valid||n->ignore_pointer||(!n->href[0]&&!n->button&&!n->onclick[0]&&!n->listener[0]))continue;
         fmw_visual_t v=fmw_visual(&browser_dom,(u32)i,elapsed);
         for(i32 parent=n->parent;parent>=0;parent=browser_dom.nodes[parent].parent){fmw_visual_t pv=fmw_visual(&browser_dom,(u32)parent,elapsed);v.dx+=pv.dx;v.dy+=pv.dy;v.opacity=(u8)((u32)v.opacity*pv.opacity/255u);}
-        i32 bx=x+b->x+v.dx,by=top+b->y+v.dy;
-        if(!v.opacity||mx<bx||mx>=bx+b->w||my<by||my>=by+b->h)continue;
+        bool fixed=false,clipped=false;
+        for(i32 p=i;p>=0;p=browser_dom.nodes[p].parent){if(browser_dom.nodes[p].pos==FMW_FIXED)fixed=true;if(browser_dom.nodes[p].ignore_pointer)clipped=true;}
+        i32 origin_y=fixed?y:top;
+        for(i32 p=n->parent;p>=0;p=browser_dom.nodes[p].parent)if(browser_dom.nodes[p].clip&&browser_boxes[p].valid){fmw_box_t*pb=&browser_boxes[p];if(mx<x+pb->x||mx>=x+pb->x+pb->w||my<origin_y+pb->y||my>=origin_y+pb->y+pb->h)clipped=true;}
+        i32 bx=x+b->x+v.dx,by=origin_y+b->y+v.dy;
+        if(clipped||!v.opacity||mx<bx||mx>=bx+b->w||my<by||my>=by+b->h)continue;
         (void)mouse_consume_click();
         if(n->onclick[0]||n->listener[0])browser_layout_width=-1;
         if((n->onclick[0]||n->listener[0])&&falco_miniweb_action(&browser_dom,(u32)i)){
@@ -4779,7 +4829,7 @@ static void render_browser(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
         gfx_text(sx+20,py+102,
             "Certificates validated by BearSSL, no HTTP fallback.",PAL_TEXT_DIM);
         gfx_text(sx+20,py+128,
-            "MiniWeb/9: Flex, Grid, responsive CSS and bounded DOM.",PAL_TEXT_DIM);
+            "MiniWeb/10: Flex, Grid, responsive CSS and bounded DOM.",PAL_TEXT_DIM);
     }else if(browser_miniweb){
         browser_miniweb_layout(sx+1,py+1,sw-2,height-2,true);
     }else{
