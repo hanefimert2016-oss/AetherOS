@@ -389,6 +389,8 @@ const char *market_publish_status(void);
 bool market_line_allowed(const char *line, i32 size);
 /* .app.pkg runs only FAPP/1 scripts using existing allowlisted commands. */
 bool market_validate_app_pkg(const char *bytes,u32 length);
+i32 market_install_local(const char*,u32);
+bool market_installed_path(i32,char*);
 
 /* Native System Updater: read-only host HTTPS bridge on COM2.
  * Staging only replaces the QEMU guest's virtual ISO, not ATA partitions. */
@@ -411,6 +413,7 @@ bool os_update_auto_stage(void);
 
 /* ---- application framework (Personal kernel) ------------------------------ */
 i32          apps_count(void);
+bool apps_shortcut_key(i32,char*);
 /* Filtered launcher catalog; IDs remain the real app registry indexes. */
 i32          apps_launcher_count(i32 section);
 i32          apps_launcher_id(i32 section,i32 slot);
@@ -473,6 +476,10 @@ void desktop_pins_render(u32 frame);
 bool desktop_pins_input_click(i32 mx, i32 my);     /* returns true if launched */
 bool desktop_pin_toggle(i32 app_id);                /* returns new pinned state */
 bool desktop_pin_is_pinned(i32 app_id);
+bool desktop_pin_rename(i32,const char*);
+const char *desktop_pin_label(i32);
+bool taskbar_pin_toggle(i32);
+bool taskbar_pin_is_pinned(i32);
 
 /* ---- v5 boot screens ------------------------------------------------------ */
 typedef enum {

@@ -23,6 +23,7 @@ static char rx_id[33];
 static char rx_digest[65];
 static char pending_id[33];
 static void market_rebuild_cached(void);
+static bool manifest_field(const char*,const char*,char*,i32);
 static const char *status_text = "Bridge offline. Press R to refresh.";
 static bool publish_busy;
 static const char *publish_status="P: prepare upload, F10: confirm";
@@ -361,6 +362,12 @@ static bool publish_header(const char *p,u32 bytes,char *id,char *version)
 bool market_publish_package(const char *payload,u32 len)
 {
     if(publish_busy){publish_status="Upload already in progress";return false;}
+#ifdef FALCON_NATIVE_MARKET
+    if(native_net_is_wifi()){
+        publish_status=status_text="Export package; submit source via FalconOS-Marketplace GitHub PR (no token stored)";
+        return false;
+    }
+#endif
     char id[33],version[25];
     if(!publish_header(payload,len,id,version)){
         publish_status="Invalid FAPP/1 package or metadata";return false;
@@ -407,6 +414,9 @@ void market_init(void) {
 }
 void market_consume_byte(char c);
 void market_poll(void) {
+#ifdef FALCON_NATIVE_MARKET
+    if(native_net_is_wifi())return; /* physical Wi-Fi never accepts host serial messages */
+#endif
     i32 budget = 256;
     while (budget-- > 0 && (inb(PORT + 5) & 1)) {
         char c = (char)inb(PORT);
@@ -438,7 +448,8 @@ void market_consume_byte(char c) {
 #endif
 #define DIRECT_HOST "raw.githubusercontent.com"
 #define DIRECT_ROOT "/hanefimert2016-oss/FalconOS-Marketplace/main/site/native/"
-static char direct_http[4096];
+static char direct_http[16384];
+static market_app_t direct_pending[MARKET_MAX];
 static const char *direct_http_body(char *data){
     if(!data || k_strncmp(data,"HTTP/1.",7)!=0 || data[9]!='2' ||
        data[10]!='0' || data[11]!='0') return NULL;
@@ -471,20 +482,31 @@ static bool direct_https_refresh(void){
            k_strlen(fields[3])<2 || k_strlen(fields[3])>40 ||
            k_strlen(fields[4])!=64)return false;
         for(i32 k=0;k<64;k++)if(hexn(fields[4][k])<0)return false;
-        i32 idx=-1;
-        for(i32 i=0;i<N_APP;i++)if(k_strcmp(APP[i].id,fields[1])==0){idx=i;break;}
-        if(idx<0 && N_APP<MARKET_MAX)idx=N_APP++;
-        if(idx<0)return false;
-        market_app_t *app=&APP[idx];
+        if(accepted>=MARKET_MAX)return false;
+        for(i32 i=0;i<accepted;i++)if(k_strcmp(direct_pending[i].id,fields[1])==0)return false;
+        market_app_t *app=&direct_pending[accepted++];
         copy_small(app->id,sizeof app->id,fields[1]);
         copy_small(app->name,sizeof app->name,fields[3]);
         copy_small(app->version,sizeof app->version,fields[2]);
         copy_small(app->sha256,sizeof app->sha256,fields[4]);
         copy_small(app->filename,sizeof app->filename,fields[5]);
-        accepted++;
         line=end+1;
     }
-    return accepted>0;
+    if(!accepted)return false;
+    i32 new_count=0;
+    for(i32 j=0;j<accepted;j++){
+        bool found=false;for(i32 i=0;i<N_APP;i++)if(k_strcmp(APP[i].id,direct_pending[j].id)==0)found=true;
+        if(!found)new_count++;
+    }
+    if(N_APP+new_count>MARKET_MAX)return false;
+    /* Commit the catalog only after every record has been checked. Keep
+     * existing registry indices stable for open apps and pinned shortcuts. */
+    for(i32 j=0;j<accepted;j++){
+        i32 idx=-1;for(i32 i=0;i<N_APP;i++)if(k_strcmp(APP[i].id,direct_pending[j].id)==0){idx=i;break;}
+        if(idx<0)idx=N_APP++;
+        APP[idx]=direct_pending[j];
+    }
+    return true;
 }
 static bool direct_https_download(i32 i){
     market_app_t *app=&APP[i];
@@ -501,7 +523,9 @@ static bool direct_https_download(i32 i){
     copy_small(rx_digest,sizeof rx_digest,app->sha256);
     k_memcpy(rx_data,payload,n);rx_data[n]=0;
     rx_used=rx_expected=(i32)n;
-    if(!check_package())return false;
+    if(!check_package()||!market_validate_app_pkg(rx_data,n))return false;
+    char version[25];
+    if(!manifest_field(rx_data,"version",version,sizeof version)||k_strcmp(version,app->version)!=0)return false;
     char path[SHFS_PATH];
     k_strcpy(path,"/home/falcon/apps/");k_strcat(path,app->id);
     k_strcat(path,".pkg");
@@ -613,10 +637,10 @@ static bool manifest_field(const char *pkg, const char *field,
 static void cached_package(const char *path, bool is_dir, u32 length, void *ignored)
 {
     (void)ignored;
-    if (is_dir || length < 75u || N_APP >= MARKET_MAX ||
+    if (is_dir || length < 70u || N_APP >= MARKET_MAX ||
         k_strncmp(path, "/home/falcon/apps/", 18) != 0) return;
     shfs_ent_t *f = shfs_lookup(path);
-    if (!f || !f->data[0]) return;
+    if (!f || !market_validate_app_pkg(f->data,f->len)) return;
     char id[33], name[41], version[25];
     if (!manifest_field(f->data, "id", id, sizeof id) ||
         !manifest_field(f->data, "name", name, sizeof name) ||
@@ -640,4 +664,40 @@ bool market_has_update(i32 i)
     char installed_version[25];
     return manifest_field(f->data, "version", installed_version, sizeof installed_version) &&
            market_version_compare(APP[i].version, installed_version) > 0;
+}
+
+/* Explicit local installer: validated FAPP only; no machine code or admin
+ * privileges. Install/update by stable ID, reject downgrades. */
+i32 market_install_local(const char *payload,u32 n){
+    if(!market_validate_app_pkg(payload,n)){status_text="Invalid or unsafe local FAPP package";return -1;}
+    char id[33],version[25],name[41];
+    if(!manifest_field(payload,"id",id,sizeof id)||!manifest_field(payload,"version",version,sizeof version)||
+       !manifest_field(payload,"name",name,sizeof name))return -1;
+    i32 idx=-1;for(i32 i=0;i<N_APP;i++)if(k_strcmp(APP[i].id,id)==0){idx=i;break;}
+    if(idx<0&&N_APP>=MARKET_MAX){status_text="App registry full";return -1;}
+    char path[SHFS_PATH];k_strcpy(path,"/home/falcon/apps/");k_strcat(path,id);k_strcat(path,".pkg");
+    shfs_ent_t *old=shfs_lookup(path);
+    char prev[25];
+    if(old&&manifest_field(old->data,"version",prev,sizeof prev)&&market_version_compare(version,prev)<0){
+        status_text="Package downgrade refused";return -1;
+    }
+    /* Copy before opening output: source may already be the installed path. */
+    k_memcpy(rx_data,payload,n);rx_data[n]=0;
+    (void)shfs_mkdir_abs("/home/falcon/apps");
+    shfs_ent_t *file=shfs_open_w_abs(path,false);
+    if(!file){status_text="App installation storage full";return -1;}
+    k_memcpy(file->data,rx_data,n+1);file->len=n;
+    create_download_copy(id,rx_data,n);
+    bool saved=market_disk_save(id,rx_data,n);
+    if(idx<0){idx=N_APP++;k_memset(&APP[idx],0,sizeof APP[idx]);copy_small(APP[idx].id,sizeof APP[idx].id,id);}
+    if(!APP[idx].filename[0]){
+        copy_small(APP[idx].version,sizeof APP[idx].version,version);
+        copy_small(APP[idx].name,sizeof APP[idx].name,name);
+    }
+    status_text=saved?"Local FAPP installed; permission-limited, publisher unverified":"Local FAPP installed in RAM; publisher unverified";
+    return idx;
+}
+bool market_installed_path(i32 i,char *dest){
+    if(!dest||!market_installed(i))return false;
+    k_strcpy(dest,"/home/falcon/apps/");k_strcat(dest,APP[i].id);k_strcat(dest,".pkg");return true;
 }

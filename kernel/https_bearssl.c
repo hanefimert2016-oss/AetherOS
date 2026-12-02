@@ -105,40 +105,46 @@ static bool valid_path(const char *path) {
     return true;
 }
 static bool secure_response_complete(const char *response,u32 n){
-    /* Require Content-Length to prevent accepting a truncated TLS stream. */
-    if(n<20 || response[0]!='H'||response[1]!='T'||
-       response[2]!='T'||response[3]!='P'||response[8]!=' '||
-       response[9]!='2')return false;
-    u32 header=0;
-    for(u32 i=0;i+3<n;i++){
-        if(response[i]=='\r' && response[i+1]=='\n' &&
-           response[i+2]=='\r' && response[i+3]=='\n'){
-            header=i+4;break;
-        }
+    /* Strict 200 response, exact single Content-Length. No transfer coding,
+     * ambiguous framing, embedded NUL in headers or partial downloads. */
+    if(n<20||(k_strncmp(response,"HTTP/1.0 200 ",13)!=0&&
+              k_strncmp(response,"HTTP/1.1 200 ",13)!=0))return false;
+    u32 at=0,header=0,expected=0;bool found=false;
+    while(at+1<n&&!(response[at]=='\r'&&response[at+1]=='\n')){
+        if(!response[at]||at>=4096u)return false;at++;
     }
-    if(!header)return false;
-    u32 expected=0;
-    bool found=false;
-    for(u32 i=0;i+16<header;i++){
-        const char *key="content-length:";
-        bool equal=true;
-        for(u32 k=0;k<15;k++){
-            char c=response[i+k];
-            if(c>='A'&&c<='Z')c=(char)(c+32);
-            if(c!=key[k]){equal=false;break;}
+    if(at+1>=n)return false;
+    at+=2;
+    while(at+1<n&&at<8192u){
+        if(response[at]=='\r'&&response[at+1]=='\n'){header=at+2;break;}
+        u32 start=at;
+        while(at+1<n&&!(response[at]=='\r'&&response[at+1]=='\n')){
+            if((u8)response[at]<32u&&response[at]!='\t')return false;
+            if(at>=8192u)return false;at++;
         }
-        if(!equal)continue;
-        u32 j=i+15;
-        while(j<header && response[j]==' ')j++;
+        if(at+1>=n)return false;
+        u32 end=at;at+=2;
+        if(response[start]==' '||response[start]=='\t')return false;
+        u32 colon=start;while(colon<end&&response[colon]!=':')colon++;
+        if(colon==end||colon==start)return false;
+        char name[32];u32 len=colon-start;
+        if(len>=sizeof name)continue;
+        for(u32 j=0;j<len;j++){char c=response[start+j];name[j]=(c>='A'&&c<='Z')?c+32:c;}
+        name[len]=0;
+        if(k_strcmp(name,"transfer-encoding")==0)return false;
+        if(k_strcmp(name,"content-length")!=0)continue;
+        if(found)return false;
+        u32 j=colon+1;while(j<end&&(response[j]==' '||response[j]=='\t'))j++;
         u32 digits=0;
-        while(j<header && response[j]>='0'&&response[j]<='9'){
-            if(++digits>8)return false;
+        while(j<end&&response[j]>='0'&&response[j]<='9'){
+            if(++digits>5)return false;
             expected=expected*10u+(u32)(response[j++]-'0');
         }
-        if(digits)found=true;
+        while(j<end&&(response[j]==' '||response[j]=='\t'))j++;
+        if(!digits||j!=end)return false;
+        found=true;
     }
-    if(!found || expected>4096u || (u64)header+expected!=(u64)n)return false;
-    return true;
+    return found&&header&&expected<=65535u&&header+expected==n;
 }
 /* Browser-only bounded snippet. This does NOT prove HTTP entity completeness.
  * TLS records and certificate/hostname have already been verified by BearSSL,
@@ -149,7 +155,7 @@ static bool secure_response_preview(const char *response,u32 n){
        response[2]!='T'||response[3]!='P'||response[8]!=' '||
        response[9]!='2'||response[10]!='0'||response[11]!='0')
        return false;
-    for(u32 i=12;i+4<n && i<2048;i++){
+    for(u32 i=12;i+4<n && i<8192;i++){
         if(response[i]=='\r'&&response[i+1]=='\n'&&
            response[i+2]=='\r'&&response[i+3]=='\n'){
             return n>i+4u+16u;
@@ -161,7 +167,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
                           const u8 *override_addr,u16 dest_port,bool allow_preview){
     last_tls_error=0;last_status="HTTPS: invalid request or missing CA roots";
     if(result && cap)result[0]=0;
-    if(!result||cap<128||cap>4096||!valid_host(host)||!valid_path(path) ||
+    if(!result||cap<128||cap>65536u||!valid_host(host)||!valid_path(path) ||
        falcon_tls_anchor_count==0){
 #ifdef FALCON_QEMU_TLS_PUBLIC_TEST
         outb(0xE9,'v');
@@ -251,7 +257,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
     outb(0xE9,'X'); /* TLS write+flush succeeded */
 #endif
     last_status="HTTPS: authenticated HTTP response missing or unsupported";
-    for(u32 i=0;i<24 && received+1<cap;i++){
+    for(u32 i=0;i<128 && received+1<cap;i++){
         int n=br_sslio_read(&SSLIO,result+received,cap-received-1u);
         if(n<1)break;
         received+=(u32)n;

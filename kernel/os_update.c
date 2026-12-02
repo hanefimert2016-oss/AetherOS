@@ -5,6 +5,10 @@
  */
 #include "falcon.h"
 #include "version.h"
+#include "shfs.h"
+static char feed[8192];
+static i32 app_updates;
+static bool owner_can_apply(void){return SET.active_user>=0&&SET.active_user==SET.default_user;}
 #define UPDATE_PORT 0x2F8
 #define UPDATE_LINE 136
 static char line[UPDATE_LINE],label[48],details[120];
@@ -100,12 +104,34 @@ void os_update_init(void){
     last_check=launch_ms=pit_ms();
     status("System Updates","Checking automatically after desktop opens. Manual check: C.");
 }
+static void native_update_check(void){
+    checking=true;last_check=pit_ms();has_update=false;app_updates=0;next_version[0]=0;
+    market_refresh();
+    for(i32 i=0;i<market_count();i++)if(market_has_update(i))app_updates++;
+    const char *paths[]={"/hanefimert2016-oss/FalconOS-Marketplace/updates/os/stable/latest.fosup",
+        "/hanefimert2016-oss/FalconOS-Marketplace/updates/os/latest.fosup",
+        "/hanefimert2016-oss/FalconOS-Marketplace/updates/os/alpha/latest.fosup"};
+    bool ok=native_https_get("raw.githubusercontent.com",paths[channel],feed,sizeof feed);
+    checking=false;
+    if(!ok){status("Native update feed unavailable",app_updates?"App updates available: open Discover":"No verified OS feed; open Discover for apps");return;}
+    const char *p=feed;while(*p&&!(p[0]=='\r'&&p[1]=='\n'&&p[2]=='\r'&&p[3]=='\n'))p++;
+    if(!*p||k_strncmp(p+4,"FOSUP/1\nversion=",16)!=0){status("Invalid update manifest","No update installed");return;}
+    p+=20;char version[25];i32 n=0;
+    while(*p&&*p!='\n'&&n<24)version[n++]=*p++;version[n]=0;
+    if(*p!='\n'||!market_version_valid(version)){status("Invalid update version","No update installed");return;}
+    copy(next_version,sizeof next_version,version);
+    has_update=market_version_compare(version,FALCON_RELEASE_SEMVER)>0;
+    status(has_update?"New OS version advertised":"OS feed checked",
+        app_updates?"App updates available: Install applies apps only":"Native HTTPS feed; OS image replacement not implemented");
+    if(app_updates)has_update=true;
+}
 void os_update_check(void){
     if(installing)return;
     /* A manual check may refresh an in-flight automatic check. The timer
      * only auto-dispatches when idle, so this cannot create background
      * polling floods. Keep staged media unchanged until reboot. */
     if(staged||installing)return;
+    if(native_net_is_wifi()){native_update_check();return;}
     send("CHECK|" FALCON_RELEASE_SEMVER "|");
     send(channel==0?"stable":channel==2?"alpha":"beta");
     send("\n");
@@ -116,12 +142,20 @@ void os_update_check(void){
 }
 void os_update_apply(void){
     if(!has_update||installing||staged)return;
+    if(!owner_can_apply()){status("Owner approval required","Sign in to the primary account to install updates");return;}
+    if(native_net_is_wifi()){
+        i32 attempted=0,done=0;for(i32 i=0;i<market_count();i++)if(market_has_update(i)){attempted++;market_download(i);if(!market_has_update(i))done++;}
+        status(attempted&&done==attempted?"Application updates installed":"No OS image installed",
+            attempted&&done!=attempted?"Some app updates failed; retry Discover":"System boot media replacement requires a separate verified installer");
+        has_update=false;app_updates=0;return;
+    }
     send("INSTALL|");send(next_version);send("\n");
     installing=true;status("Update downloading",
        "New ISO will be verified on host and loaded into virtual CD-ROM.");
     outb(0xE9,'u');outb(0xE9,'I');
 }
 void os_update_poll(void){
+    if(native_net_is_wifi())return; /* user-driven HTTPS check, no blocking boot or COM2 */
     i32 budget=192;
     while(budget-- >0 && (inb(UPDATE_PORT+5)&1)){
         u8 c=inb(UPDATE_PORT);
@@ -157,6 +191,8 @@ bool os_update_checking(void){return checking;}
 bool os_update_installing(void){return installing;}
 bool os_update_auto_stage(void){return auto_stage;}
 void os_update_toggle_auto(void){
+    if(native_net_is_wifi()){status("Manual updates on physical Wi-Fi","No automatic OS image writes");return;}
+    if(!owner_can_apply()){status("Owner approval required","Only primary account may change update mode");return;}
     auto_stage=!auto_stage;
     SET.update_auto_install=auto_stage;
     (void)diskdb_save();

@@ -4,8 +4,9 @@
 #ifndef FALCO_MINIWEB_H
 #define FALCO_MINIWEB_H
 #include "falcon.h"
-#define FMW_NODES 64
-#define FMW_STYLES 32
+#define FMW_NODES 192
+#define FMW_STYLES 128
+#define FMW_HTML_LIMIT 65535u
 typedef struct {
     char id[32],klass[32],tag[12],text[224],onclick[192];
     u32 color,bg;

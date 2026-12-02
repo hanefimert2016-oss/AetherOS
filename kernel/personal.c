@@ -14,13 +14,13 @@ static i32 shelf_ids[15];
 static i32 shelf_count;
 static void shelf_collect(void){
     shelf_count=0;
-    for(i32 i=0;i<SHELF_SLOTS;i++)shelf_ids[shelf_count++]=SHELF_APPS[i];
+    for(i32 id=0;id<apps_count()&&shelf_count<15;id++)if(taskbar_pin_is_pinned(id))shelf_ids[shelf_count++]=id;
     for(i32 j=0;j<apps_window_count()&&shelf_count<15;j++){
         i32 id=apps_window_id(j);bool present=false;
         for(i32 i=0;i<shelf_count;i++)if(shelf_ids[i]==id)present=true;
         if(!present&&id>=0)shelf_ids[shelf_count++]=id;
     }
-    if(shelf_cursor>=shelf_count)shelf_cursor=shelf_count-1;
+    if(shelf_cursor>=shelf_count)shelf_cursor=shelf_count?shelf_count-1:0;
 }
 static bool window_overview;
 static i32 window_selected;
@@ -53,7 +53,7 @@ void mode_personal_input(i32 key){
     shelf_collect();
     if(key==KEY_LEFT&&shelf_cursor>0)shelf_cursor--;
     if(key==KEY_RIGHT&&shelf_cursor<shelf_count-1)shelf_cursor++;
-    if(key==KEY_ENTER||key==' ')use_app(shelf_ids[shelf_cursor]);
+    if((key==KEY_ENTER||key==' ')&&shelf_count)use_app(shelf_ids[shelf_cursor]);
 }
 /* AeroFlow desktop header; real activity and clock only. */
 static void backdrop(void){
@@ -201,8 +201,8 @@ static void shelf(void){
     const i32 ideal=128+shelf_count*(tile+gap)+154;
     i32 w=ideal;
     if(w>W-24)w=W-24;
-    const i32 x=(W-w)/2,y=H-97;
-    aero_panel(x,y,w,76,23);
+    w=W;const i32 x=0,y=H-82;
+    aero_panel(x,y,w,82,8);
     i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
     bool click=!window_overview&&!launchpad_is_open()&&mouse_peek_click();
     const bool hot=within(mx,my,x+11,y+11,54,54);
@@ -231,6 +231,7 @@ static void shelf(void){
         if(running)
             gfx_round_rect(bx+tile/2-11,y+65,22,4,2,
                 apps_active()==id?aero_accent():aero_dim());
+        if(hover&&!window_overview&&!launchpad_is_open()&&mouse_consume_right()){taskbar_pin_toggle(id);return;}
         if(hover&&click){
             (void)mouse_consume_click();
             if(apps_active()==id)apps_window_minimize();else use_app(id);
@@ -292,7 +293,7 @@ void mode_personal_render(u32 frame){
     backdrop();
     quick_cards();
     /* Persistent shortcuts are user-controlled and never auto-filled. */
-    if(!window_overview&&apps_active()<0)desktop_pins_render(frame);
+    if(!window_overview)desktop_pins_render(frame);
     {
         static bool previous_held;
         i32 mx,my;bool held;mouse_get(&mx,&my,&held);

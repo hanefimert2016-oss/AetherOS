@@ -16,6 +16,9 @@ static bool is_open;
 static i32 section_id,selected,page;
 static char search_term[40];
 static i32 search_length;
+static bool renaming;
+static char rename_text[48];
+static i32 rename_len;
 static u32 opened_at;
 
 static bool hit(i32 mx,i32 my,i32 x,i32 y,i32 w,i32 h){
@@ -66,7 +69,7 @@ static void refresh(void){
 }
 bool launchpad_is_open(void){return is_open;}
 void launchpad_open(void){
-    is_open=true;opened_at=pit_ms();
+    is_open=true;opened_at=pit_ms();renaming=false;
     /* Every fresh launcher session must start with an empty search.
      * Previously the old 'Falco' term remained when searching Settings,
      * leaving zero matching apps despite a correct real keyboard input. */
@@ -80,6 +83,12 @@ void launchpad_open(void){
 void launchpad_close(void){is_open=false;}
 i32 launchpad_cursor(void){return selected;}
 void launchpad_input(i32 key){
+    if(renaming){
+        if(key==KEY_ESC){renaming=false;return;}
+        if(key==KEY_ENTER){if(visible_count&&rename_len)desktop_pin_rename(visible[selected],rename_text);renaming=false;return;}
+        if(key==KEY_BACKSPACE){if(rename_len>0)rename_text[--rename_len]=0;return;}
+        char b[4];i32 n=key_to_utf8(key,b);if(n>0&&rename_len+n<48){for(i32 j=0;j<n;j++)rename_text[rename_len++]=b[j];rename_text[rename_len]=0;}return;
+    }
     if(key==KEY_ESC||key==KEY_F2){launchpad_close();return;}
     if(key==KEY_TAB){
         section_id=(section_id+1)%3;
@@ -99,6 +108,9 @@ void launchpad_input(i32 key){
         return;
     }else if(key==KEY_F3&&visible_count){
         desktop_pin_toggle(visible[selected]);return;
+    }else if(key==KEY_F6&&visible_count){taskbar_pin_toggle(visible[selected]);return;
+    }else if(key==KEY_F4&&visible_count){
+        renaming=true;rename_len=0;rename_text[0]=0;return;
     }else{
         char bytes[4];i32 count=key_to_utf8(key,bytes);
         if(count>0&&search_length+count<(i32)sizeof search_term){
@@ -140,7 +152,7 @@ void launchpad_render(u32 frame){
     const char *tab_hints[3]={"01","02","03"};
     const i32 nav_y=y+119;
     i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
-    bool click=mouse_peek_click();
+    bool click=mouse_peek_click()&&!renaming;
     if(click&&!hit(mx,my,x,y,panel_w,panel_h)){
         (void)mouse_consume_click();launchpad_close();return;
     }
@@ -159,8 +171,9 @@ void launchpad_render(u32 frame){
     gfx_rect(x+31,y+315,164,1,aero_line());
     gfx_text(x+34,y+330,T("SHORTCUTS","KISAYOLLAR"),aero_dim());
     gfx_text(x+34,y+361,T("Tab  -  switch section","Tab  -  kategori"),aero_dim());
-    gfx_text(x+34,y+387,T("F3   -  pin selected","F3   -  sabitle"),aero_dim());
-    gfx_text(x+34,y+413,T("Enter - open app","Enter - uygulamayi ac"),aero_dim());
+    gfx_text(x+34,y+387,T("F3  Desktop pin","F3  Masaustu"),aero_dim());
+    gfx_text(x+34,y+413,T("F6  Taskbar pin","F6  Gorev cubugu"),aero_dim());
+    gfx_text(x+34,y+439,T("F4  Rename shortcut","F4  Kisayol adi"),aero_dim());
 
     const i32 foot=y+panel_h-80;
     gfx_round_rect(x+24,foot,178,56,14,aero_tile());
@@ -237,8 +250,9 @@ void launchpad_render(u32 frame){
                 gfx_text_centered(cx,ty+94,shortsub,aero_dim());
             }
         }
-        if(desktop_pin_is_pinned(id))
-            gfx_circle(cx+30,ty+15,5,0x16B88Fu);
+        if(desktop_pin_is_pinned(id))gfx_circle(cx+30,ty+15,5,0x16B88Fu);
+        if(taskbar_pin_is_pinned(id))gfx_circle(cx-30,ty+15,5,aero_accent());
+        if(hover&&mouse_consume_right()){selected=k;renaming=true;rename_len=0;rename_text[0]=0;}
         if(hover&&click){
             (void)mouse_consume_click();
             apps_open(id);launchpad_close();return;
@@ -267,6 +281,15 @@ void launchpad_render(u32 frame){
         (void)mouse_consume_click();selected=(page-1)*DRAW_PAGE;refresh();
     }else if(click&&hit(mx,my,right,foot+7,bw,36)&&can_next){
         (void)mouse_consume_click();selected=(page+1)*DRAW_PAGE;refresh();
+    }
+    if(renaming){
+        i32 dw=460,dx=(W-dw)/2,dy=H/2-90;
+        gfx_rect_a(0,30,W,H-30,0x000000u,100);aero_panel(dx,dy,dw,180,15);
+        gfx_text_lg(dx+20,dy+20,T("Name desktop shortcut","Masaustu kisayol adi"),aero_text());
+        gfx_round_rect(dx+20,dy+66,dw-40,52,8,aero_soft());
+        gfx_text(dx+32,dy+84,rename_len?rename_text:"_",aero_text());
+        gfx_text(dx+20,dy+142,T("Enter: Save   Esc: Cancel","Enter: Kaydet   Esc: Iptal"),aero_dim());
+        if(mouse_peek_click())(void)mouse_consume_click();
     }
 #ifdef FALCON_QEMU_UI_GALLERY
     /* Visual QA marker: real full launcher UI was painted by the guest. */

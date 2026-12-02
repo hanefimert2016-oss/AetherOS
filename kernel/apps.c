@@ -40,6 +40,8 @@ static void chrome_input_key(i32 key);
 static void chrome_focus_url(void);
 static void render_browser(i32 x,i32 y,i32 w,i32 h,u32 frame);
 static void market_launch(i32 i);
+static void files_launch_pkg_for(const char*,i32);
+static void apps_open_window(i32);
 static i32 builtin_app_count(void);
 
 /* ---- Contour native window stack (up to 4 simultaneous application windows).
@@ -134,16 +136,21 @@ bool apps_is_open(i32 app) {
 }
 void apps_open(i32 app) {
     if(app<0||app>=apps_count())return;
+    if(app>=builtin_app_count()){
+        i32 idx=app-builtin_app_count();
+        if(apps_is_open(app)){apps_open_window(app);return;}
+        if(market_installed(idx))market_launch(idx);
+        else {apps_open(2);market_download(idx);}
+        return;
+    }
+    apps_open_window(app);
+}
+static void apps_open_window(i32 app) {
+    if(app<0||app>=apps_count())return;
     /* Never allow a translucent help sheet to consume the next click
      * intended for the opened window's titlebar traffic lights. */
     if(helppanel_is_open())helppanel_close();
     if(app==2) market_refresh(); /* Discover requests real releases on open */
-    if(app>=builtin_app_count()) {
-        i32 idx=app-builtin_app_count();
-        if(market_installed(idx))market_launch(idx);
-        else { apps_open(2); market_download(idx); }
-        return;
-    }
     wm_store_top();
     for(i32 j=0;j<wm_slot_count;j++) {
         if(wm_slots[j].app==app) {
@@ -429,19 +436,37 @@ static void render_home(i32 wx, i32 wy, i32 ww, i32 wh, u32 frame)
 static i32 files_scroll, files_scope;
 static char files_selected[SHFS_PATH],files_last_click_path[SHFS_PATH];
 static u32 files_last_click_ms;
-static const char *files_action_status="Double click .app.pkg to run in FalconOS";
+static const char *files_action_status="Double click .app.pkg to review setup";
+static char setup_path[SHFS_PATH];
+static void files_prepare_pkg(const char*);
 #define FAPP_RUNNER_APP_ID 19  /* appended after original 19 builtin apps */
-static char fapp_running_title[48]="FalconOS application";
-static char fapp_running_source[SHFS_PATH];
-static bool fapp_running_valid;
-static char fapp_running_output[12][80];
-static bool fapp_running_output_frozen;
 #define FAPP_GUI_BUTTONS 4
-typedef struct { char caption[30]; char command[181]; } fapp_gui_button_t;
-static fapp_gui_button_t fapp_buttons[FAPP_GUI_BUTTONS];
-static i32 fapp_button_count,fapp_button_selected;
-static char fapp_gui_heading[70],fapp_gui_description[164];
-static bool fapp_gui_custom;
+typedef struct {char caption[30];char command[181];} fapp_gui_button_t;
+typedef struct {
+    char title[48],source[SHFS_PATH],output[12][80];
+    bool valid,frozen,custom;
+    fapp_gui_button_t buttons[FAPP_GUI_BUTTONS];
+    i32 button_count,button_selected;
+    char heading[70],description[164];
+} fapp_context_t;
+static fapp_context_t FAPP_CONTEXTS[49];
+static fapp_context_t *FAPP_CTX=&FAPP_CONTEXTS[0];
+static void fapp_select_context(i32 app){
+    i32 idx=app>=builtin_app_count()?app-builtin_app_count()+1:0;
+    if(idx<0||idx>=49)idx=0;
+    FAPP_CTX=&FAPP_CONTEXTS[idx];
+}
+#define fapp_running_title (FAPP_CTX->title)
+#define fapp_running_source (FAPP_CTX->source)
+#define fapp_running_output (FAPP_CTX->output)
+#define fapp_running_valid (FAPP_CTX->valid)
+#define fapp_running_output_frozen (FAPP_CTX->frozen)
+#define fapp_gui_custom (FAPP_CTX->custom)
+#define fapp_buttons (FAPP_CTX->buttons)
+#define fapp_button_count (FAPP_CTX->button_count)
+#define fapp_button_selected (FAPP_CTX->button_selected)
+#define fapp_gui_heading (FAPP_CTX->heading)
+#define fapp_gui_description (FAPP_CTX->description)
 static void fapp_gui_run_action(i32 index);
 static void fapp_gui_input(i32 key);
 static void files_launch_pkg(const char *path);
@@ -478,6 +503,16 @@ static bool files_matches(const char *path) {
     return false;
 }
 static void files_input_key(i32 key) {
+    if(setup_path[0]){
+        if(key==KEY_F7){setup_path[0]=0;files_action_status="Setup canceled";return;}
+        if(key==KEY_F8){
+            shfs_ent_t *file=shfs_lookup(setup_path);
+            i32 idx=file?market_install_local(file->data,file->len):-1;
+            files_action_status=market_status();setup_path[0]=0;
+            if(idx>=0)apps_open(builtin_app_count()+idx);
+        }else if(key==KEY_F9){char path[SHFS_PATH];k_strcpy(path,setup_path);setup_path[0]=0;files_launch_pkg(path);}
+        return;
+    }
     if(key==KEY_F4){files_search_mode=!files_search_mode;return;}
     if(files_search_mode){
         if(key==KEY_BACKSPACE){
@@ -494,7 +529,7 @@ static void files_input_key(i32 key) {
     }
     if(key==KEY_LEFT){files_scope=(files_scope+4)%5;files_scroll=0;files_selected[0]=0;}
     if(key==KEY_RIGHT){files_scope=(files_scope+1)%5;files_scroll=0;files_selected[0]=0;}
-    if(key==KEY_ENTER&&!files_search_mode){files_launch_pkg(files_selected);return;}
+    if(key==KEY_ENTER&&!files_search_mode){files_prepare_pkg(files_selected);return;}
     if(key==KEY_UP&&files_scroll>0)files_scroll--;
     if(key==KEY_DOWN&&files_scroll<SHFS_MAX_ENTRIES-1)files_scroll++;
 }
@@ -593,7 +628,7 @@ static void render_files(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
     shfs_foreach_path(files_row,&ctx);
     /* Run OUTSIDE the SHFS enumeration callback. Never trust the file
      * extension alone: market_validate_app_pkg checks all manifest/body. */
-    if(ctx.open_path[0])files_launch_pkg(ctx.open_path);
+    if(ctx.open_path[0])files_prepare_pkg(ctx.open_path);
     if(ctx.seen==0)
         gfx_text(main_x+16,wy+top+89,
             files_filter_len?"No matching files":"No files in this location",PAL_TEXT_DIM);
@@ -601,7 +636,7 @@ static void render_files(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
     gfx_rect(sx,wy+wh-36,ww-2*margin,1,PAL_HAIRLINE);
     char count[16];k_itoa(ctx.files,count,10);
     gfx_text(sx+4,wy+wh-26,count,PAL_ACCENT);
-    gfx_text(sx+35,wy+wh-26,"files | Downloads | double click .app.pkg / Enter to run | F4 search",
+    gfx_text(sx+35,wy+wh-26,"files | Downloads | double click .app.pkg / Enter for setup | F4 search",
         PAL_TEXT_DIM);
 }
 
@@ -792,8 +827,8 @@ static void render_updates(i32 wx, i32 wy, i32 ww, i32 wh, u32 frame){
     gfx_text_lg_centered(x+47,wy+45,"U",0xFFFFFFu);
     gfx_text_lg(x+97,wy+28,T("System Updates","Sistem Guncellemeleri"),aero_text());
     gfx_text(x+97,wy+67,
-        T("Built into FalconOS, not a Marketplace app",
-          "FalconOS'a gomulu, Marketplace'ten bagimsiz"),aero_dim());
+        T("Marketplace / updates branch and installed apps",
+          "Marketplace / updates dali ve kurulu uygulamalar"),aero_dim());
 
     aero_panel(x,wy+132,w,162,18);
     gfx_text(x+21,wy+152,T("INSTALLED SYSTEM","YUKLU SISTEM"),aero_dim());
@@ -855,11 +890,11 @@ static void render_updates(i32 wx, i32 wy, i32 ww, i32 wh, u32 frame){
         T("1 Stable  2 Beta  3 Alpha  |  C Check  I Install  A Auto",
           "1 Stable  2 Beta  3 Alpha  |  C Denetle  I Kur  A Otomatik"),aero_dim());
     gfx_text(x+4,by+94,
-        T("HTTPS verified by host, SHA-256 checked, ISO switch is atomic.",
-          "Host HTTPS, SHA-256 dogrulama, ISO gecisi atomik."),aero_dim());
+        native_net_is_wifi()?T("Native HTTPS | app SHA-256 | OS feed read-only","Yerel HTTPS | paket SHA-256 | OS salt okunur"):
+          T("VM host verifies ISO and SHA-256","VM host ISO ve SHA-256 dogrular"),aero_dim());
     gfx_text(x+4,by+115,
-        T("Reboot manually to activate. Original ISO remains untouched.",
-          "Etkinlestirmek icin yeniden baslat. Eski ISO korunur."),aero_dim());
+        native_net_is_wifi()?T("System ISO install is not yet supported on physical PC.","Fiziksel PC sistem ISO kurulumu henuz yok."):
+          T("Restart manually; original ISO remains untouched.","Elle yeniden baslat; eski ISO korunur."),aero_dim());
 #ifdef FALCON_QEMU_UI_GALLERY
     outb(0xE9,'u');outb(0xE9,'W');
 #endif
@@ -1558,7 +1593,7 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
         }
         if(k_strcmp(argv[1],"check")==0){
             os_update_check();
-            sh_copy_bounded(out,cap,"Checking Marketplace/updates via COM2 host bridge");return 0;
+            sh_copy_bounded(out,cap,os_update_status());return 0;
         }
         if(k_strcmp(argv[1],"install")==0||k_strcmp(argv[1],"apply")==0){
             if(!os_update_available()){
@@ -1566,7 +1601,7 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
                 return 1;
             }
             os_update_apply();
-            sh_copy_bounded(out,cap,"Verifying and staging new bootable ISO. See System Updates.");return 0;
+            sh_copy_bounded(out,cap,os_update_status());return 0;
         }
         if(k_strcmp(argv[1],"channel")==0){
             if(argc<3){
@@ -3908,8 +3943,8 @@ static bool browser_host_gateway=false;
 static bool browser_host_gateway=true;
 #endif
 static bool browser_dhcp_attempted=false;
-static char browser_result[4096];
-static char browser_text[4096];
+static char browser_result[65536];
+static char browser_text[16384];
 static fmw_page_t browser_dom;
 static bool browser_miniweb;
 static char browser_status[120]="Type an HTTPS address, then press Enter to load.";
@@ -3941,12 +3976,8 @@ static void browser_page_from_http(void){
  * the opt-in 18444 host HTTPS companion; the package is transferred through
  * guest VM NAT, then validated as an inert FAPP/1 script BEFORE saving.
  * Download NEVER runs the package; user must double-click it in Files. */
-static char app_download_http[8192];
+static char app_download_http[16384];
 static bool falco_pkg_download(const char *host,const char *path){
-    if(native_net_is_wifi()){
-        k_strcpy(browser_status,"Native .app.pkg download not implemented; no plaintext gateway on Wi-Fi");
-        return false;
-    }
     u32 plen=(u32)k_strlen(path);
     if(plen<8||k_strcmp(path+plen-8,".app.pkg")!=0 ||
        plen>150 || k_strlen(host)>130){
@@ -3971,14 +4002,16 @@ static bool falco_pkg_download(const char *host,const char *path){
     k_strcpy(request,"/download/");
     k_strcat(request,host);
     k_strcat(request,path);
-    if(!native_http_get_port(net_gateway(),18444u,request,
-                             app_download_http,sizeof app_download_http)){
-        k_strcpy(browser_status,"HTTPS app.pkg download failed or truncated");
-        return false;
-    }
-    if(!sh_contains_ci(app_download_http,"X-Falcon-Pkg-TLS: host-ca-verified")){
-        k_strcpy(browser_status,"No TLS verification header: download rejected");
-        return false;
+    bool native=!browser_host_gateway||native_net_is_wifi();
+    if(native){
+        if(!native_https_get(host,path,app_download_http,sizeof app_download_http)){
+            k_strcpy(browser_status,native_https_status());return false;
+        }
+    }else{
+        if(!native_http_get_port(net_gateway(),18444u,request,app_download_http,8192u)||
+           !sh_contains_ci(app_download_http,"X-Falcon-Pkg-TLS: host-ca-verified")){
+            k_strcpy(browser_status,"Host package HTTPS failed");return false;
+        }
     }
     char *start=app_download_http;
     if(k_strncmp(start,"HTTP/1.0 200",12)!=0 &&
@@ -3993,7 +4026,7 @@ static bool falco_pkg_download(const char *host,const char *path){
     k_strcpy(length_field,"Content-Length: ");
     k_strcat(length_field,digits);
     k_strcat(length_field,"\r\n"); /* exact length, not a 209/2090 prefix */
-    if(!sh_contains_ci(app_download_http,length_field) ||
+    if((!native&&!sh_contains_ci(app_download_http,length_field)) ||
        !market_validate_app_pkg(body,length)){
         k_strcpy(browser_status,"Downloaded package unsafe or incomplete");
 #ifdef FALCON_QEMU_UI_GALLERY
@@ -4009,8 +4042,7 @@ static bool falco_pkg_download(const char *host,const char *path){
     if(!file){k_strcpy(browser_status,"Downloads storage unavailable");return false;}
     k_memcpy(file->data,body,length+1);
     file->len=length;
-    k_strcpy(browser_status,
-        "HOST CA-verified HTTPS: FAPP/1 saved in Downloads. Double-click in Files.");
+    k_strcpy(browser_status,native?"Native TLS: package saved in Downloads. Open Files to install.":"Host TLS: package saved in Downloads. Open Files to install.");
 #ifdef FALCON_QEMU_UI_GALLERY
     outb(0xE9,'f');outb(0xE9,'D');
 #endif
@@ -4104,8 +4136,7 @@ static void browser_load(void){
     if(urllen>=8&&k_strcmp(path+urllen-8,".app.pkg")==0){
         /* Display the real transport security model, even when the user
          * selected native TLS for ordinary HTML page navigation. */
-        browser_host_gateway=!native_net_is_wifi();
-        /* Explicit FAPP file download, never interpret it as HTML. */
+        /* Keep native TLS selected; explicit FAPP file download, never interpret it as HTML. */
         (void)falco_pkg_download(hostname,path);
         return;
     }
@@ -4123,7 +4154,7 @@ static void browser_load(void){
             local_path[used++]=path[i];
         local_path[used]=0;
         verified=native_http_get_port(net_gateway(),18444u,local_path,
-                                      browser_result,sizeof browser_result);
+                                      browser_result,4096u);
         if(!verified || !sh_contains_ci(browser_result,"X-Falcon-Host-HTTPS-Verified: yes")){
             if(k_strcmp(hostname,"falconos.tech")==0)
                 k_strcpy(browser_status,
@@ -4672,9 +4703,8 @@ static void market_launch(i32 i)
      * Never bypass manifest / allowlist checks with ad-hoc shell execution. */
     if(!market_installed(i))return;
     char path[SHFS_PATH];
-    if(!market_download_path(i,path))return;
-    if(!shfs_lookup(path))return; /* the package must be truly installed */
-    files_launch_pkg(path);
+    if(!market_installed_path(i,path))return;
+    files_launch_pkg_for(path,builtin_app_count()+i);
 #ifdef FALCON_QEMU_UI_GALLERY
     outb(0xE9,'R');
 #endif
@@ -4755,7 +4785,8 @@ static void fapp_gui_run_action(i32 index){
     if(!market_line_allowed(command,(i32)k_strlen(command)))return;
     term_init();
     term_push("FalconOS FAPP/1: user-initiated button");
-    sh_run_line(command);
+    if(k_strncmp(command,"update ",7)==0&&k_strcmp(command,"update status")!=0){apps_open(4);term_push("Use trusted Updater UI; package cannot authorize system changes.");}
+    else sh_run_line(command);
     for(i32 i=0;i<TERM_LINES;i++)
         k_strcpy(fapp_running_output[i],term_buf[i]);
     fapp_running_output_frozen=true;
@@ -4774,10 +4805,21 @@ static void fapp_gui_input(i32 key){
         fapp_gui_run_action(fapp_button_selected);
     }
 }
-static void files_launch_pkg(const char *path){
+static void files_prepare_pkg(const char *path){
+    shfs_ent_t *file=path&&path[0]?shfs_lookup(path):NULL;
+    if(!file||file->is_dir||!market_validate_app_pkg(file->data,file->len)){
+        files_action_status="Not a valid FAPP/1 installer";return;
+    }
+    k_strcpy(setup_path,path);
+    files_action_status="Setup: F8 Install/Update | F9 Run once | F7 Cancel (limited rights)";
+}
+static void files_launch_pkg(const char *path){files_launch_pkg_for(path,FAPP_RUNNER_APP_ID);}
+static void files_launch_pkg_for(const char *path,i32 app){
+    fapp_select_context(app);
     if(!path||!path[0]){files_action_status="Select a .app.pkg file first";return;}
     u32 n=(u32)k_strlen(path);
-    if(n<8u||(k_strcmp(path+n-8u,".app.pkg")!=0&&k_strcmp(path+n-8u,".app.kkg")!=0)){
+    bool installed=app>=builtin_app_count()&&k_strncmp(path,"/home/falcon/apps/",18)==0;
+    if(!installed&&(n<8u||(k_strcmp(path+n-8u,".app.pkg")!=0&&k_strcmp(path+n-8u,".app.kkg")!=0))){
         files_action_status="No runnable .app.pkg selected";return;
     }
     shfs_ent_t *file=shfs_lookup(path);
@@ -4834,7 +4876,10 @@ static void files_launch_pkg(const char *path){
             term_push("Package rejected: line too long");return;
         }
         k_memcpy(line,script,(u32)used);line[used]=0;
-        if(used&&line[0]!='#')sh_run_line(line);
+        if(used&&line[0]!='#'){
+            if(k_strncmp(line,"update ",7)==0&&k_strcmp(line,"update status")!=0)term_push("System change denied to package; use Updater");
+            else sh_run_line(line);
+        }
         script+=used;
         if(*script=='\n')script++;
     }
@@ -4847,7 +4892,7 @@ static void files_launch_pkg(const char *path){
 #ifdef FALCON_QEMU_UI_GALLERY
     outb(0xE9,'f');outb(0xE9,'R');
 #endif
-    apps_open(FAPP_RUNNER_APP_ID); /* native app window; real interpreter output */
+    apps_open_window(app); /* independent native app window */
 }
 static void market_input_key(i32 key)
 {
@@ -5445,7 +5490,7 @@ static app_def_t APPS[] = {
     { "Files",      "live guest RAM files", 0xF59F1A, render_files,    files_input_key,  icon_files    },
     { "Store",      "GitHub Releases apps",  0x2BB673, render_market,   market_input_key, icon_store    },
     { "Settings",   "system + theme",      0x6E7884, render_settings, set_input_key,    icon_settings },
-    { "Sistem Güncellemeleri", "prg + FalconFS özeti", 0x05B897, render_updates,
+    { "Updater", "System and application updates", 0x05B897, render_updates,
       updates_input_key, icon_updates },
     { "Terminal",   "POSIX shell + prg",   0x14181F, render_term,     term_input_key,   icon_term     },
     { "Calculator", "+ - * /",             0xA45EE5, render_calc,     calc_input_key,   icon_calc     },
@@ -5472,7 +5517,7 @@ static i32 builtin_app_count(void) { return (i32)(sizeof APPS / sizeof *APPS); }
  * connected AI) are deliberately absent rather than mislabeled as working.
  * USB UVC camera is not yet implemented and is never faked.
  */
-static const i32 LAUNCH_FAVORITES[] = {1,14,13,20,6,7,3,5,2,8};
+static const i32 LAUNCH_FAVORITES[] = {1,14,2,4,13,18,7,3,5,20};
 static const i32 LAUNCH_SYSTEM[] = {3,9,4,17,18,20,5};
 static const i32 LAUNCH_ALL[] = {1,14,13,20,6,7,3,5,2,8,9,4,17,18,10};
 i32 apps_launcher_count(i32 group) {
@@ -5499,6 +5544,12 @@ i32 apps_launcher_id(i32 group,i32 index) {
 }
 
 i32 apps_count(void) { return builtin_app_count() + market_count(); }
+bool apps_shortcut_key(i32 i,char *out){
+    if(i<0||i>=apps_count()||!out||i==FAPP_RUNNER_APP_ID)return false;
+    if(i<builtin_app_count()){k_strcpy(out,"b:");char num[16];k_itoa(i,num,10);k_strcat(out,num);}
+    else {k_strcpy(out,"p:");k_strcat(out,market_id(i-builtin_app_count()));}
+    return true;
+}
 const char *apps_name(i32 i) {
     if (i < 0 || i >= apps_count()) return "?";
     return i < builtin_app_count() ? APPS[i].name : market_name(i - builtin_app_count());
@@ -5512,8 +5563,8 @@ const char *apps_subtitle(i32 i) {
 const char *apps_display_name(i32 i)
 {
     if (i < 0 || i >= apps_count()) return "?";
-    if(i==FAPP_RUNNER_APP_ID&&fapp_running_valid)
-        return fapp_running_title;
+    if(i==FAPP_RUNNER_APP_ID&&FAPP_CONTEXTS[0].valid)
+        return FAPP_CONTEXTS[0].title;
     if (i >= builtin_app_count()) return market_name(i - builtin_app_count());
     /* User-facing brand: Keşfet / Discover; stable internal ID remains Store. */
     if (i == 2) return T("Discover","Keşfet");
@@ -5546,7 +5597,7 @@ const char *apps_display_name(i32 i)
 const char *apps_display_subtitle(i32 i)
 {
     if (i < 0 || i >= apps_count()) return "";
-    if(i==FAPP_RUNNER_APP_ID&&fapp_running_valid)
+    if(i==FAPP_RUNNER_APP_ID&&FAPP_CONTEXTS[0].valid)
         return "FalconOS .app.pkg";
     if (i >= builtin_app_count())
         return market_installed(i - builtin_app_count())
@@ -5707,6 +5758,7 @@ void apps_input_active(i32 key)
         return;
     }
     if (key == KEY_ESC) { apps_close(); return; }
+    if(active_app>=builtin_app_count()||active_app==FAPP_RUNNER_APP_ID){fapp_select_context(active_app);fapp_gui_input(key);return;}
     if (APPS[active_app].input) APPS[active_app].input(key);
 }
 
@@ -5799,7 +5851,13 @@ bool apps_wm_handle_mouse(i32 mx, i32 my, bool left_held, bool click_edge)
 
     /* Continue an in-flight gesture first.                              */
     if (wm_dragging) {
-        if (!left_held) { wm_dragging = false; return true; }
+        if (!left_held) {
+            wm_dragging=false;
+            if(my<40)wm_max=true;
+            else if(mx<20)apps_window_snap(-1);
+            else if(mx>(i32)FB.width-20)apps_window_snap(1);
+            return true;
+        }
         wm_set_rect(wx+mx-wm_drag_grab_x,wy+my-wm_drag_grab_y,ww,wh);
         wm_drag_grab_x = mx; wm_drag_grab_y = my;
         return true;
@@ -5868,7 +5926,12 @@ bool apps_wm_handle_mouse(i32 mx, i32 my, bool left_held, bool click_edge)
     if(in_title&&mouse_consume_double()){
         wm_max=!wm_max;return true;
     }
-    if ((in_title || alt_drag) && left_held && !wm_max) {
+    if ((in_title || alt_drag) && left_held) {
+        if(wm_max){
+            wm_max=false;
+            i32 x,y,w,h;wm_window_rect(&x,&y,&w,&h);
+            wm_set_rect(mx-w/2,my-20,w,h);
+        }
         wm_dragging=true;
         wm_drag_grab_x=mx;wm_drag_grab_y=my;
         return true;
@@ -5882,7 +5945,9 @@ bool apps_wm_handle_mouse(i32 mx, i32 my, bool left_held, bool click_edge)
  * focused window is rendered. */
 static void wm_paint_window(u32 frame,bool focused) {
     if(active_app<0)return;
-    const app_def_t *a=&APPS[active_app];
+    bool package=active_app>=builtin_app_count()||active_app==FAPP_RUNNER_APP_ID;
+    if(package)fapp_select_context(active_app);
+    const app_def_t *a=&APPS[package?FAPP_RUNNER_APP_ID:active_app];
     i32 wx,wy,ww,wh;
     if(!wm_window_rect(&wx,&wy,&ww,&wh))return;
     /* Geometry must match the WM's hit-test on every frame. Animated
@@ -5890,7 +5955,7 @@ static void wm_paint_window(u32 frame,bool focused) {
      * during the first 200ms after focusing or opening a window. */
     /* AeroFlow top-level chrome. WM targets stay byte-for-byte aligned with
      * the original 40px hit rectangles; native application ABI unchanged. */
-    aero_panel(wx,wy,ww,wh,22);
+    aero_panel(wx,wy,ww,wh,12);
     gfx_round_rect_a(wx+8,wy+5,ww-16,36,16,PAL_PANEL_HI,
                      focused?(aero_dark()?154:165):95);
     gfx_rect(wx+13,wy+42,ww-26,1,aero_line());

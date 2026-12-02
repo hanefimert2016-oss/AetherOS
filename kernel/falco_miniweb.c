@@ -128,7 +128,7 @@ static void attr(const char*b,const char*end,const char*key,char*out,u32 cap){
 static bool is_node(const char*t){
     return eq(t,"h1")||eq(t,"h2")||eq(t,"h3")||eq(t,"p")||eq(t,"div")||
            eq(t,"section")||eq(t,"article")||eq(t,"li")||eq(t,"button")||
-           eq(t,"a")||eq(t,"blockquote")||eq(t,"label");
+           eq(t,"a")||eq(t,"blockquote")||eq(t,"label")||eq(t,"h4")||eq(t,"pre")||eq(t,"code");
 }
 static void push_text(fmw_node_t*n,const char*p,const char*end){
     u32 used=(u32)k_strlen(n->text);
@@ -190,7 +190,7 @@ bool falco_miniweb_parse(fmw_page_t*page,const char*html){
     const char*p=html;
     /* First pass CSS. Limit all scans to input already bounded by host
      * bridge (browser_result has 4096 bytes). Scripts are never executed. */
-    for(u32 i=0;p[i]&&i<4094;i++)if(p[i]=='<'&&starts(p+i,"<style")){
+    for(u32 i=0;p[i]&&i<FMW_HTML_LIMIT-1u;i++)if(p[i]=='<'&&starts(p+i,"<style")){
         const char*open=p+i;while(*open&&*open!='>')open++;
         if(!*open)break;
         open++;
@@ -200,9 +200,9 @@ bool falco_miniweb_parse(fmw_page_t*page,const char*html){
         i=(u32)(end-p)+7u;
     }
     char embedded_js[768]={0};u32 jslen=0;u32 cur=FMW_NODES;
-    for(u32 i=0;p[i]&&i<4094;){
+    for(u32 i=0;p[i]&&i<FMW_HTML_LIMIT-1u;){
         if(p[i]!='<'){
-            const char*b=p+i;while(p[i]&&p[i]!='<'&&i<4094)i++;
+            const char*b=p+i;while(p[i]&&p[i]!='<'&&i<FMW_HTML_LIMIT-1u)i++;
             if(cur<page->count)push_text(&page->nodes[cur],b,p+i);
             continue;
         }
@@ -214,7 +214,7 @@ bool falco_miniweb_parse(fmw_page_t*page,const char*html){
         const char*name=tag;while(alpha(*tag)||(*tag>='0'&&*tag<='9'))tag++;
         char node_tag[16];slice(node_tag,sizeof node_tag,name,tag);
         const char*gt=tag;char q=0;
-        while(*gt&&gt-p<4095){
+        while(*gt&&(u32)(gt-p)<FMW_HTML_LIMIT){
             if(q){if(*gt==q)q=0;}
             else if(*gt==39||*gt=='"')q=*gt;
             else if(*gt=='>')break;
@@ -244,7 +244,9 @@ bool falco_miniweb_parse(fmw_page_t*page,const char*html){
         }
         if(eq(node_tag,"body")){
             char style[160];attr(tag,gt,"style",style,sizeof style);
-            fmw_node_t body={0};body.bg=page->page_bg;
+            fmw_node_t body={0};body.bg=page->page_bg;strcopy(body.tag,sizeof body.tag,"body");
+            attr(tag,gt,"class",body.klass,sizeof body.klass);
+            apply_rules(&body);
             declarations(&body,style,(u32)k_strlen(style));
             page->page_bg=body.bg;continue;
         }
@@ -252,8 +254,9 @@ bool falco_miniweb_parse(fmw_page_t*page,const char*html){
         cur=page->count++;
         fmw_node_t*n=&page->nodes[cur];strcopy(n->tag,sizeof n->tag,node_tag);
         strcopy(n->id,sizeof n->id,"");
-        n->color=0x273346u;n->bg=0xFFFFFFFFu;
-        n->font_px=eq(node_tag,"h1")?34:eq(node_tag,"h2")?26:16;
+        n->color=eq(node_tag,"a")?0x1767C2u:0x273346u;n->bg=0xFFFFFFFFu;
+        if(eq(node_tag,"button"))n->bg=0xE2EDFFu;
+        n->font_px=eq(node_tag,"h1")?34:eq(node_tag,"h2")?26:eq(node_tag,"h3")?22:16;
         n->bold=eq(node_tag,"h1")||eq(node_tag,"h2")||eq(node_tag,"h3");
         n->button=eq(node_tag,"button");
         attr(tag,gt,"id",n->id,sizeof n->id);

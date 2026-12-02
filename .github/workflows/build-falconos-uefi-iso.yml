@@ -146,7 +146,7 @@ jobs:
           mkdir -p build
           find /usr/share/ca-certificates/mozilla -type f -name '*.crt' -print0 | sort -z | xargs -0 cat > build/mozilla-roots.pem
           test -s build/mozilla-roots.pem
-          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=1 TLS_CA_BUNDLE="$PWD/build/mozilla-roots.pem" 2>&1 | tee actions-compile.log
+          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=1 ENABLE_NATIVE_MARKET=1 TLS_CA_BUNDLE="$PWD/build/mozilla-roots.pem" 2>&1 | tee actions-compile.log
           test -s build/tls_roots.o
           nm build/falcon.elf | grep -E ' [Tt] native_https_get_preview$' > build/native-https-symbol.txt
           test -s build/native-https-symbol.txt
@@ -164,7 +164,7 @@ jobs:
           xorriso -indev build/FalconOS.iso -report_el_torito plain | tee dist/eltorito.txt
           cp build/FalconOS.iso dist/FalconOS-UEFI-x86_64.iso
           cp build/BOOTX64.EFI dist/BOOTX64.EFI
-          printf 'commit=%s\nintro=%s\nbearssl=1\n' "$GITHUB_SHA" "$WITH_INTRO" > dist/BUILDINFO.txt
+          printf 'commit=%s\nintro=%s\nbearssl=1\nnative_market=1\n' "$GITHUB_SHA" "$WITH_INTRO" > dist/BUILDINFO.txt
           sha256sum build/mozilla-roots.pem >> dist/BUILDINFO.txt
           sha256sum dist/FalconOS-UEFI-x86_64.iso dist/BOOTX64.EFI > dist/SHA256SUMS.txt
 
