@@ -117,6 +117,8 @@ jobs:
           set -Eeuo pipefail
           . .falcon-ci-venv/bin/activate
           bash tools/test_falcon_wifi.sh
+          cc -std=gnu11 -Ikernel tests/falco_miniweb_test.c kernel/falco_miniweb.c -o /tmp/falco-miniweb-test
+          /tmp/falco-miniweb-test
           cc -std=c11 -Wall -Wextra -Werror tests/falcon_boot_abi_test.c -o /tmp/falcon-boot-abi-test
           /tmp/falcon-boot-abi-test
           cc -std=c11 -Wall -Wextra -Werror tests/falcon_paging64_test.c -o /tmp/falcon-paging64-test

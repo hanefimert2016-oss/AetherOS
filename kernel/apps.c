@@ -1431,7 +1431,8 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
             "FalconOS V2 Beta | help man doctor ver uname date cal\n"
             "Files: ls cd pwd cat cp mv rm mkdir touch grep find\n"
             "Apps: open falco search prg pkg\n"
-            "System: lspci hwcheck hwinfo wifiinfo lsblk df free update check\n"
+            "System: lspci hwcheck hwinfo wifiinfo audioinfo netcards soundtest\n"
+            "Storage: lsblk df free update check\n"
             "Tip: man <command> | F2 Apps | F12 Power");
         return 0;
     }
@@ -1856,6 +1857,30 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
         k_strcpy(out,"xfile: stat | fsck | fill | rm | inspect | elfcheck");
         return 1;
     }
+    if(k_strcmp(cmd,"audioinfo")==0||k_strcmp(cmd,"netcards")==0){
+        bool audio=k_strcmp(cmd,"audioinfo")==0;
+        sh_copy_bounded(out,cap,audio?"PCI audio controllers (detection only)\n":"PCI network controllers\n");
+        u32 count=0;
+        for(u32 i=0;i<pci_inventory_count();i++){
+            u32 cls=pci_inventory_field(i,1),id=pci_inventory_field(i,0);
+            if((cls>>16)!=(audio?4u:2u))continue;
+            count++;if(k_strlen(out)>cap-110)break;
+            char number[16];k_itoa(id&65535u,number,16);k_strcat(out,number);k_strcat(out,":");k_itoa(id>>16,number,16);k_strcat(out,number);k_strcat(out," ");
+            const char *kind=audio?((cls>>8)==0x0403u?"HDA (driver needed)":(cls>>8)==0x0401u?"AC97/multimedia audio (driver needed)":"multimedia (probe)"):
+                (id==0xb72310ecu?(native_net_is_wifi()?"RTL8723BE associated":"RTL8723BE supported"):(id==0x813910ecu?"RTL8139 supported":((cls>>8)==0x0200u?"Ethernet (driver needed)":"Network (driver needed)")));
+            k_strcat(out,kind);k_strcat(out,"\n");
+        }
+        if(!count)sh_copy_bounded(out,cap,audio?"No PCI audio controller found":"No PCI network controller found");
+        return 0;
+    }
+    if(k_strcmp(cmd,"soundtest")==0){
+        /* Explicit legacy PIT2 speaker test, no PCI MMIO or DMA. It does not
+         * imply HDA codec or headphone playback is functional. */
+        u8 old=inb(0x61);u16 divisor=(u16)(1193182u/523u);
+        outb(0x61,old&~3u);outb(0x43,0xB6);outb(0x42,(u8)divisor);outb(0x42,(u8)(divisor>>8));outb(0x61,(old&~3u)|3u);
+        pit_sleep(150);outb(0x61,old&~3u);
+        sh_copy_bounded(out,cap,"Legacy PC speaker tone requested. HDA/headphones not supported yet.");return 0;
+    }
     if(k_strcmp(cmd,"lspci")==0){
         if(cap<220){
             sh_copy_bounded(out,cap,"lspci: output buffer too small");
@@ -1880,6 +1905,7 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
             const char *class_name=cls==0x010802u?"NVMe (probe only)":
                 cls==0x010601u?"AHCI (probe only)":
                 cls==0x0C0330u?"xHCI (probe only)":
+                (cls>>8)==0x0403u?"HD Audio (probe only)":(cls>>8)==0x0401u?"AC97/multimedia audio (probe only)":
                 group==1?"Storage":group==2?"Network":
                 group==3?"Display/GPU (GOP only)":group==6?"Bridge":
                 group==12?"Bus/USB":"Other";
@@ -1895,7 +1921,7 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
             u32 bound=pci_inventory_field(i,6);
             k_strcat(out,bound==2?") [RTL8139 ACTIVE]":
                              bound==1?") [RTL8139 pending]":
-                             id==0xb72310ecu?") [driver incomplete]":") [probe only]");
+                             id==0xb72310ecu?(native_net_is_wifi()?") [Wi-Fi associated]":") [RTL8723BE supported]"):") [probe only]");
             if(verbose){
                 u32 caps=pci_inventory_field(i,5);
                 if(caps){
@@ -3977,6 +4003,28 @@ static void browser_page_from_http(void){
  * guest VM NAT, then validated as an inert FAPP/1 script BEFORE saving.
  * Download NEVER runs the package; user must double-click it in Files. */
 static char app_download_http[16384];
+static bool browser_download_requested;
+/* Current PFS is text-only: refuse binary and CR rather than corrupt bytes. */
+static bool browser_download_text(const char *host,const char *path){
+    const char *name=path;for(const char*p=path;*p;p++)if(*p=='/')name=p+1;
+    u32 n=(u32)k_strlen(name);
+    if(!n||n>30||k_strcmp(name,".")==0||k_strcmp(name,"..")==0){k_strcpy(browser_status,"Use a direct file URL with a short filename");return false;}
+    for(u32 i=0;i<n;i++){char c=name[i];if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='-'||c=='_')){k_strcpy(browser_status,"Unsafe or unsupported filename");return false;}}
+    if(!native_https_get(host,path,app_download_http,sizeof app_download_http)){k_strcpy(browser_status,native_https_status());return false;}
+    u32 total=native_https_response_size(),at=0;
+    while(at+3<total && !(app_download_http[at]=='\r'&&app_download_http[at+1]=='\n'&&app_download_http[at+2]=='\r'&&app_download_http[at+3]=='\n'))at++;
+    if(at+3>=total){k_strcpy(browser_status,"Incomplete file response");return false;}
+    at+=4;u32 bytes=total-at;
+    if(bytes>=SHFS_FBYTES){k_strcpy(browser_status,"File exceeds current 4 KiB limit");return false;}
+    for(u32 i=0;i<bytes;i++){u8 c=(u8)app_download_http[at+i];if(c==0||c==127||(c<32&&c!='\n'&&c!='\t')){k_strcpy(browser_status,"Binary/CR files not supported by current filesystem");return false;}}
+    char dest[SHFS_PATH];k_strcpy(dest,"/home/falcon/Downloads/");k_strcat(dest,name);
+    if(shfs_lookup(dest)){k_strcpy(browser_status,"File already exists; rename or remove it first");return false;}
+    (void)shfs_mkdir_abs("/home/falcon/Downloads");
+    shfs_ent_t *file=shfs_open_w_abs(dest,false);
+    if(!file){k_strcpy(browser_status,"Downloads storage unavailable");return false;}
+    k_memcpy(file->data,app_download_http+at,bytes);file->data[bytes]=0;file->len=bytes;
+    k_strcpy(browser_status,"Native TLS: complete file saved in Downloads");return true;
+}
 static bool falco_pkg_download(const char *host,const char *path){
     u32 plen=(u32)k_strlen(path);
     if(plen<8||k_strcmp(path+plen-8,".app.pkg")!=0 ||
@@ -4026,7 +4074,7 @@ static bool falco_pkg_download(const char *host,const char *path){
     k_strcpy(length_field,"Content-Length: ");
     k_strcat(length_field,digits);
     k_strcat(length_field,"\r\n"); /* exact length, not a 209/2090 prefix */
-    if((!native&&!sh_contains_ci(app_download_http,length_field)) ||
+    if((native&&(u32)(body-app_download_http)+length!=native_https_response_size()) || (!native&&!sh_contains_ci(app_download_http,length_field)) ||
        !market_validate_app_pkg(body,length)){
         k_strcpy(browser_status,"Downloaded package unsafe or incomplete");
 #ifdef FALCON_QEMU_UI_GALLERY
@@ -4049,6 +4097,7 @@ static bool falco_pkg_download(const char *host,const char *path){
     return true;
 }
 static void browser_load(void){
+    bool save_file=browser_download_requested;browser_download_requested=false;
 #ifdef FALCON_QEMU_BROWSER_TEST
     outb(0xE9,'b'); /* user pressed Enter inside the real GUI */
 #endif
@@ -4140,6 +4189,7 @@ static void browser_load(void){
         (void)falco_pkg_download(hostname,path);
         return;
     }
+    if(save_file){(void)browser_download_text(hostname,path);return;}
     k_strcpy(browser_status,"Connecting: DNS / TCP / TLS / CA certificate...");
     /* User-triggered and synchronous; slow networks can delay this UI.
      * Never execute a network operation while rendering each frame. */
@@ -4312,6 +4362,7 @@ static void chrome_input_key(i32 key){
     if(key==KEY_DOWN){if(browser_scroll<190)browser_scroll++;return;}
     if(key==KEY_TAB){browser_address_focus=!browser_address_focus;return;}
     if(key==KEY_F5){browser_load();return;}
+    if(key==KEY_F7){browser_download_requested=true;browser_load();return;}
     if(key==KEY_ENTER){browser_load();browser_address_focus=false;return;}
     if(!browser_address_focus)return;
     if(key==KEY_BACKSPACE){
@@ -4327,6 +4378,19 @@ static void chrome_input_key(i32 key){
  * Rendering is in C, in the guest framebuffer; no browser host pixels.
  * Only supported DOM nodes and declarations from falco_miniweb.c.
  * Element bounds remain clipped to the actual browser content area. */
+static bool browser_follow_link(const char *href){
+    char next[224];u32 n=(u32)k_strlen(href);
+    if(!n||n>=sizeof next-1)return false;
+    if(k_strncmp(href,"https://",8)==0)k_strcpy(next,href);
+    else if(href[0]=='/'&&href[1]!='/'&&k_strncmp(browser_address,"https://",8)==0){
+        u32 end=8;while(browser_address[end]&&browser_address[end]!='/'&&browser_address[end]!='?'&&browser_address[end]!='#')end++;
+        if(end+n>=sizeof next)return false;
+        k_memcpy(next,browser_address,end);next[end]=0;k_strcat(next,href);
+    }else return false;
+    for(u32 i=0;next[i];i++)if((u8)next[i]<33u||next[i]=='\\'||(u8)next[i]>126u)return false;
+    k_strcpy(browser_address,next);browser_address_len=k_strlen(next);browser_address_focus=false;
+    browser_load();return true;
+}
 static i32 browser_miniweb_layout(i32 x,i32 y,i32 w,i32 h,bool paint){
     const i32 top=y-((browser_scroll>0)?browser_scroll*26:0);
     i32 cursor=top;
@@ -4356,6 +4420,11 @@ static i32 browser_miniweb_layout(i32 x,i32 y,i32 w,i32 h,bool paint){
             if(n->bg!=0xFFFFFFFFu)gfx_round_rect(x+8,row_top,w-16,hh,10,n->bg);
             else if(n->button)gfx_round_rect(x+8,row_top,w-16,hh,10,0xE1EAF4u);
             if(n->button)gfx_round_outline(x+8,row_top,w-16,hh,10,0x839ABD);
+            if(n->href[0]&&click&&mx>=x+8&&mx<x+w-8&&my>=row_top&&my<row_top+hh){
+                (void)mouse_consume_click();
+                if(!browser_follow_link(n->href))k_strcpy(browser_status,"Only HTTPS or same-origin root links supported");
+                return cursor;
+            }
             if(n->button&&click &&mx>=x+8&&mx<x+w-8&&my>=row_top&&my<row_top+hh){
                 if(falco_miniweb_action(&browser_dom,i)){
 #ifdef FALCON_QEMU_UI_GALLERY
@@ -4476,7 +4545,7 @@ static void render_browser(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
         }
     }
     gfx_text(wx+margin,wy+wh-26,
-        "Ctrl+L URL | Enter load | F5 reload | Esc exit URL | Up/Down scroll",
+        "Ctrl+L URL | Enter load | F5 reload | F7 save file | Up/Down scroll",
         PAL_TEXT_FAINT);
 }
 
@@ -5200,7 +5269,7 @@ static void code_run(void)
                 if(pass==0 && !market_line_allowed(line,n)){
                     code_status="Unsafe command denied before execution";return;
                 }
-                if(pass==1)sh_run_line(line);
+                if(pass==1){if(k_strncmp(line,"update ",7)==0&&k_strcmp(line,"update status")!=0)term_push("System change denied; use trusted Updater");else sh_run_line(line);}
             }
             at+=n;
             if(at<code_len && code_text[at]=='\n')at++;

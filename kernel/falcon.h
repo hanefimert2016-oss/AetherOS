@@ -793,6 +793,8 @@ bool native_https_get(const char *hostname,const char *path,char *result,u32 cap
 bool native_https_get_preview(const char *hostname,const char *path,char *result,u32 cap);
 const char *native_https_status(void);
 u32 native_https_tls_error(void);
+/* Exact strict HTTP response bytes, zero for preview-only/failure. */
+u32 native_https_response_size(void);
 
 bool native_net_ping(const u8 ip[4]);
 bool native_net_parse_ipv4(const char *text, u8 out[4]);

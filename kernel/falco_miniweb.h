@@ -8,7 +8,7 @@
 #define FMW_STYLES 128
 #define FMW_HTML_LIMIT 65535u
 typedef struct {
-    char id[32],klass[32],tag[12],text[224],onclick[192];
+    char id[32],klass[32],tag[12],text[224],onclick[192],href[224];
     u32 color,bg;
     u16 font_px;
     u8 align,hidden,button,bold;
@@ -16,7 +16,7 @@ typedef struct {
 typedef struct {
     fmw_node_t nodes[FMW_NODES];
     u32 count,css_rules,js_mutations,buttons;
-    u32 page_bg;
+    u32 page_bg,page_fg;
     char title[96];
 } fmw_page_t;
 bool falco_miniweb_parse(fmw_page_t *page,const char *html);

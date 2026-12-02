@@ -468,7 +468,7 @@ static bool direct_https_refresh(void){
     if(!native_https_get(DIRECT_HOST,DIRECT_ROOT "catalog.fcat",
                          direct_http,sizeof direct_http))return false;
     const char *start=direct_http_body(direct_http);
-    if(!start || k_strncmp(start,"FCAT/1\n",7)!=0)return false;
+    if(!start || k_strncmp(start,"FCAT/1\n",7)!=0 || (u32)(start-direct_http)+(u32)k_strlen(start)!=native_https_response_size())return false;
     char *line=(char *)start+7;
     i32 accepted=0;
     while(*line){
@@ -518,7 +518,7 @@ static bool direct_https_download(i32 i){
     const char *payload=direct_http_body(direct_http);
     if(!payload)return false;
     u32 n=(u32)k_strlen(payload);
-    if(n<70 || n>=PKG_MAX || n>=SHFS_FBYTES)return false;
+    if((u32)(payload-direct_http)+n!=native_https_response_size() || n<70 || n>=PKG_MAX || n>=SHFS_FBYTES)return false;
     copy_small(rx_id,sizeof rx_id,app->id);
     copy_small(rx_digest,sizeof rx_digest,app->sha256);
     k_memcpy(rx_data,payload,n);rx_data[n]=0;
@@ -529,6 +529,8 @@ static bool direct_https_download(i32 i){
     char path[SHFS_PATH];
     k_strcpy(path,"/home/falcon/apps/");k_strcat(path,app->id);
     k_strcat(path,".pkg");
+    shfs_ent_t *old=shfs_lookup(path);char previous[25];
+    if(old&&manifest_field(old->data,"version",previous,sizeof previous)&&market_version_compare(version,previous)<0)return false;
     (void)shfs_mkdir_abs("/home/falcon/apps");
     shfs_ent_t *file=shfs_open_w_abs(path,false);
     if(!file)return false;

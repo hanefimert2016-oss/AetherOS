@@ -26,7 +26,8 @@ static br_x509_minimal_context X509;
 static br_sslio_context SSLIO;
 static unsigned char IO_BUFFER[BR_SSL_BUFSIZE_BIDI];
 static const char *last_status="Native TLS not attempted";
-static u32 last_tls_error;
+static u32 last_tls_error, last_complete_bytes;
+u32 native_https_response_size(void){return last_complete_bytes;}
 const char *native_https_status(void){return last_status;}
 u32 native_https_tls_error(void){return last_tls_error;}
 
@@ -165,7 +166,7 @@ static bool secure_response_preview(const char *response,u32 n){
 }
 static bool https_request(const char *host,const char *path,char *result,u32 cap,
                           const u8 *override_addr,u16 dest_port,bool allow_preview){
-    last_tls_error=0;last_status="HTTPS: invalid request or missing CA roots";
+    last_tls_error=0;last_complete_bytes=0;last_status="HTTPS: invalid request or missing CA roots";
     if(result && cap)result[0]=0;
     if(!result||cap<128||cap>65536u||!valid_host(host)||!valid_path(path) ||
        falcon_tls_anchor_count==0){
@@ -263,7 +264,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
         received+=(u32)n;
         result[received]=0;
         if(secure_response_complete(result,received)){
-            result_ok=true;break;
+            last_complete_bytes=received;result_ok=true;break;
         }
     }
     /* Preview is a separate API: do not turn an unframed/partial body into

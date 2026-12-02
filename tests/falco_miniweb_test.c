@@ -38,6 +38,9 @@ int main(void){
     assert(strcmp(node(&page,"a")->text,"safe")==0);
     assert(page.js_mutations==0);
     assert(!falco_miniweb_parse(&page,"<script>alert(1)</script>"));
-    puts("PASS: MiniWeb/3 CSS id/class + safe JS literal DOM + native buttons");
+    assert(falco_miniweb_parse(&page,"<body style=\"color:#ddeeff;background-color:#112233\"><p id=\"bodytext\">Text</p><a id=\"link\" href=\"/docs\">Docs</a></body>"));
+    assert(page.page_bg==0x112233 && node(&page,"bodytext")->color==0xddeeff);
+    assert(strcmp(node(&page,"link")->href,"/docs")==0);
+    puts("PASS: MiniWeb/3 CSS id/class + body color + links + safe JS literal DOM + native buttons");
     return 0;
 }

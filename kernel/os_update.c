@@ -108,6 +108,7 @@ static void native_update_check(void){
     checking=true;last_check=pit_ms();has_update=false;app_updates=0;next_version[0]=0;
     market_refresh();
     for(i32 i=0;i<market_count();i++)if(market_has_update(i))app_updates++;
+    has_update=app_updates>0;
     const char *paths[]={"/hanefimert2016-oss/FalconOS-Marketplace/updates/os/stable/latest.fosup",
         "/hanefimert2016-oss/FalconOS-Marketplace/updates/os/latest.fosup",
         "/hanefimert2016-oss/FalconOS-Marketplace/updates/os/alpha/latest.fosup"};
@@ -120,8 +121,8 @@ static void native_update_check(void){
     while(*p&&*p!='\n'&&n<24)version[n++]=*p++;version[n]=0;
     if(*p!='\n'||!market_version_valid(version)){status("Invalid update version","No update installed");return;}
     copy(next_version,sizeof next_version,version);
-    has_update=market_version_compare(version,FALCON_RELEASE_SEMVER)>0;
-    status(has_update?"New OS version advertised":"OS feed checked",
+    bool newer=market_version_compare(version,FALCON_RELEASE_SEMVER)>0;
+    status(newer?"New OS version advertised":"OS feed checked",
         app_updates?"App updates available: Install applies apps only":"Native HTTPS feed; OS image replacement not implemented");
     if(app_updates)has_update=true;
 }

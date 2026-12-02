@@ -185,7 +185,7 @@ static u32 mutate(fmw_page_t*page,const char*js,u32 length){
 }
 bool falco_miniweb_parse(fmw_page_t*page,const char*html){
     if(!page||!html)return false;
-    k_memset(page,0,sizeof *page);page->page_bg=0xFFFFFFu;
+    k_memset(page,0,sizeof *page);page->page_bg=0xFFFFFFu;page->page_fg=0x273346u;
     rule_count=0;
     const char*p=html;
     /* First pass CSS. Limit all scans to input already bounded by host
@@ -244,17 +244,17 @@ bool falco_miniweb_parse(fmw_page_t*page,const char*html){
         }
         if(eq(node_tag,"body")){
             char style[160];attr(tag,gt,"style",style,sizeof style);
-            fmw_node_t body={0};body.bg=page->page_bg;strcopy(body.tag,sizeof body.tag,"body");
+            fmw_node_t body={0};body.bg=page->page_bg;body.color=page->page_fg;strcopy(body.tag,sizeof body.tag,"body");
             attr(tag,gt,"class",body.klass,sizeof body.klass);
             apply_rules(&body);
             declarations(&body,style,(u32)k_strlen(style));
-            page->page_bg=body.bg;continue;
+            page->page_bg=body.bg;page->page_fg=body.color;continue;
         }
         if(!is_node(node_tag)||page->count>=FMW_NODES)continue;
         cur=page->count++;
         fmw_node_t*n=&page->nodes[cur];strcopy(n->tag,sizeof n->tag,node_tag);
         strcopy(n->id,sizeof n->id,"");
-        n->color=eq(node_tag,"a")?0x1767C2u:0x273346u;n->bg=0xFFFFFFFFu;
+        n->color=eq(node_tag,"a")?0x1767C2u:page->page_fg;n->bg=0xFFFFFFFFu;
         if(eq(node_tag,"button"))n->bg=0xE2EDFFu;
         n->font_px=eq(node_tag,"h1")?34:eq(node_tag,"h2")?26:eq(node_tag,"h3")?22:16;
         n->bold=eq(node_tag,"h1")||eq(node_tag,"h2")||eq(node_tag,"h3");
@@ -262,6 +262,7 @@ bool falco_miniweb_parse(fmw_page_t*page,const char*html){
         attr(tag,gt,"id",n->id,sizeof n->id);
         attr(tag,gt,"class",n->klass,sizeof n->klass);
         attr(tag,gt,"onclick",n->onclick,sizeof n->onclick);
+        if(eq(node_tag,"a"))attr(tag,gt,"href",n->href,sizeof n->href);
         apply_rules(n);
         char inline_style[160];attr(tag,gt,"style",inline_style,sizeof inline_style);
         declarations(n,inline_style,(u32)k_strlen(inline_style));

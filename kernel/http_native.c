@@ -61,6 +61,7 @@ bool native_http_get(const char *hostname,const char *path,
 #ifndef FALCON_BEARSSL
 const char *native_https_status(void){return "Native TLS not included in this build";}
 u32 native_https_tls_error(void){return 0;}
+u32 native_https_response_size(void){return 0;}
 bool native_https_get(const char *hostname,const char *path,
                       char *response,u32 capacity){
     (void)hostname;(void)path;
