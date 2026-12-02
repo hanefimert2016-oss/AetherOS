@@ -202,14 +202,13 @@ static void kbd_push(i32 k)
     g_kbd_keys++;
 }
 
-void kbd_irq(void)
+void kbd_receive_byte(u8 sc)
 {
     static bool extended = false;
-    u8 sc = inb(PS2_DATA);
     g_kbd_seen++;
 
     /* PS/2 packet sentinels we never want to treat as keys */
-    if (sc == 0x00 || sc == 0xFA || sc == 0xFE || sc == 0xAA || sc == 0xEE) return;
+    if (sc == 0x00 || sc == 0xFA || sc == 0xFE || sc == 0xEE) return;
 
     if (sc == 0xE0) { extended = true; return; }
     if (sc & 0x80)  {
@@ -249,6 +248,8 @@ void kbd_irq(void)
     }
     if (k) kbd_push(k);
 }
+
+void kbd_irq(void){ps2_poll();}
 
 i32 kbd_poll(void)
 {

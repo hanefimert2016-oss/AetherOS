@@ -451,6 +451,7 @@ void long_start(u64 magic, u64 info_ptr)
     pit_init();
     kernel_boot_stage("11 PS2 INPUT");
     mouse_init();
+    kernel_boot_stage(ps2_status());
     /* Probe ATA controller BEFORE settings_init so its diskdb_load() can
      * see attached disks and try to restore SET from LBA0 superblock.     */
     kernel_boot_stage("12 STORAGE AND PCI");

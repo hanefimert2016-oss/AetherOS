@@ -22,7 +22,7 @@ void pit_init(void)
     outb(PIT_DAT0, (PIT_DIV >> 8) & 0xFF);
 }
 
-void pit_irq(void) { g_ticks++; }
+void pit_irq(void) { g_ticks++; ps2_poll(); }
 
 u32 pit_ms(void)   { return g_ticks * (1000u / PIT_HZ); }
 

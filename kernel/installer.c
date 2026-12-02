@@ -607,6 +607,16 @@ void installer_render(u32 frame)
     gfx_text_centered(cx,H-32,
         "FalconOS  |  No automatic partition formatting  |  QEMU first",
         0x516D93u);
+    /* Live diagnostic is visible even when neither input device works. */
+    {
+        u32 kb,aux,err;char line[160],num[16];
+        ps2_counts(&kb,&aux,&err);
+        k_strcpy(line,"PS/2: ");k_strcat(line,ps2_status());
+        k_strcat(line," | KBD ");k_itoa(kb,num,10);k_strcat(line,num);
+        k_strcat(line," | AUX ");k_itoa(aux,num,10);k_strcat(line,num);
+        k_strcat(line," | ERR ");k_itoa(err,num,10);k_strcat(line,num);
+        gfx_text_centered(cx,H-52,line,0x516D93u);
+    }
     /* Mouse input works alongside the existing keyboard setup flow. */
     if(mouse_peek_click()){
         i32 mx,my;bool pressed;mouse_get(&mx,&my,&pressed);(void)pressed;

@@ -57,43 +57,11 @@ static i32 mouse_scale(i32 d)
 
 #define DOUBLE_CLICK_MS  350
 
-static void wait_send(void)  { for (i32 i = 0; i < 100000; i++) if (!(inb(PS2_STAT) & 2)) return; }
-static void wait_recv(void)  { for (i32 i = 0; i < 100000; i++) if   (inb(PS2_STAT) & 1)  return; }
-
-static void mw(u8 v)
+/* Controller setup is shared with the keyboard in ps2.c. */
+void mouse_init(void){ps2_init();}
+void mouse_irq(void){ps2_poll();}
+void mouse_receive_byte(u8 b)
 {
-    wait_send(); outb(PS2_STAT, 0xD4);
-    wait_send(); outb(PS2_DATA, v);
-}
-
-static u8 mr(void)
-{
-    wait_recv(); return inb(PS2_DATA);
-}
-
-void mouse_init(void)
-{
-    /* enable aux device */
-    wait_send(); outb(PS2_STAT, 0xA8);
-
-    /* enable IRQ12 in the controller config byte */
-    wait_send(); outb(PS2_STAT, 0x20);
-    u8 cfg = mr();
-    cfg |= (1 << 1);     /* enable IRQ12 */
-    cfg &= ~(1 << 5);    /* enable mouse clock */
-    wait_send(); outb(PS2_STAT, 0x60);
-    wait_send(); outb(PS2_DATA, cfg);
-
-    mw(0xF6); mr();      /* set defaults */
-    mw(0xF4); mr();      /* enable streaming */
-}
-
-void mouse_irq(void)
-{
-    u8 status = inb(PS2_STAT);
-    if (!(status & 1) || !(status & 0x20)) return;    /* not mouse data */
-    u8 b = inb(PS2_DATA);
-
     if (cyc == 0 && !(b & 0x08)) {                     /* desync — drop */
         m_pkt_dropped++;
         return;

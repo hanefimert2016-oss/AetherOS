@@ -95,6 +95,8 @@ jobs:
           /tmp/falcon-boot-abi-test
           cc -std=c11 -Wall -Wextra -Werror tests/falcon_paging64_test.c -o /tmp/falcon-paging64-test
           /tmp/falcon-paging64-test
+          cc -std=gnu11 -Wall -Wextra -Wno-misleading-indentation -Ikernel tests/ps2_controller_test.c kernel/ps2.c -o /tmp/falcon-ps2-test
+          /tmp/falcon-ps2-test
 
       - name: Build FalconOS x86_64 UEFI ISO
         shell: bash

@@ -261,6 +261,12 @@ void kbd_stats(u32 *seen, u32 *keys, u32 *drops);
 
 /* ---- mouse ---------------------------------------------------------------- */
 void mouse_init(void);
+void ps2_init(void);
+void ps2_poll(void);
+const char *ps2_status(void);
+void ps2_counts(u32 *keyboard,u32 *mouse,u32 *errors);
+void kbd_receive_byte(u8 sc);
+void mouse_receive_byte(u8 b);
 void mouse_get(i32 *x, i32 *y, bool *left);
 bool mouse_consume_click(void);
 bool mouse_peek_click(void);
