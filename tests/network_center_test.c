@@ -40,7 +40,7 @@ bool net_dhcp(void){dhcps++;return leased=dhcp_ok&&native_net_ready();}
 static void ap(u32 i,const char*name,i32 signal){
     struct falcon_station_ap*a=&station.aps[i];memset(a,0,sizeof *a);
     a->ap.ssid_len=(u8)strlen(name);memcpy(a->ap.ssid,name,a->ap.ssid_len);
-    a->ap.rssi=(falcon_i16)signal;a->ap.privacy=a->ap.psk=a->ap.ccmp=a->ap.rsn=1;a->rsn_len=22;
+    a->ap.rssi_dbm=(falcon_i16)signal;a->ap.privacy=a->ap.psk=a->ap.ccmp=a->ap.rsn=1;a->rsn_len=22;
     if(station.count<=i)station.count=i+1;
 }
 static void finish_scan(void){station.state=FWS_SCAN_DONE;network_center_tick();}

@@ -104,7 +104,7 @@ void network_center_tick(void){
         i32 best=-1;
         for(u32 i=0;i<s->count;i++){struct falcon_station_ap*a=&s->aps[i];
             if(a->ap.ssid_len==ssid_len&&same(a->ap.ssid,ssid,ssid_len)&&a->ap.privacy&&a->ap.rsn&&a->ap.psk&&a->ap.ccmp&&a->rsn_len){
-                if(best<0||a->ap.rssi>s->aps[best].ap.rssi)best=(i32)i;
+                if(best<0||a->ap.rssi_dbm>s->aps[best].ap.rssi_dbm)best=(i32)i;
             }
         }
         if(best>=0&&falcon_rtl_native_connect_pmk((u32)best,pmk)){state=NC_CONNECT;status="Reconnecting WPA2";return;}

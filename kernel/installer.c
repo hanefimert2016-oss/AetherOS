@@ -741,6 +741,7 @@ void installer_input(i32 key)
         }
         if(key==KEY_F6){network_center_disconnect();wifi_attempted=false;wifi_dhcp=false;wifi_notice=network_center_status();return;}
         if(!wifi_dhcp&&key==KEY_F7){
+            wifi_attempted=false;wifi_dhcp=false;
             bool ok=network_center_wired();wifi_notice=network_center_status();
             u8 gw[4];bool reply=ok&&native_net_parse_ipv4(net_gateway(),gw)&&native_net_ping(gw);
             const char*d=wifi_notice;for(;*d;d++)outb(0xe9,(u8)*d);outb(0xe9,10);
