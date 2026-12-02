@@ -15,7 +15,7 @@ static void io_wait(void) { outb(0x80, 0); }
 
 void pic_remap(void)
 {
-    u8 m1 = inb(PIC1_DAT), m2 = inb(PIC2_DAT);
+    /* Do not inherit firmware interrupt masks. */
 
     outb(PIC1_CMD, 0x11); io_wait();   /* ICW1: init + ICW4 */
     outb(PIC2_CMD, 0x11); io_wait();
@@ -26,8 +26,8 @@ void pic_remap(void)
     outb(PIC1_DAT, 0x01); io_wait();   /* ICW4: 8086 mode */
     outb(PIC2_DAT, 0x01); io_wait();
 
-    outb(PIC1_DAT, m1);                 /* mask all back to original */
-    outb(PIC2_DAT, m2);
+    outb(PIC1_DAT, 0xff);
+    outb(PIC2_DAT, 0xff);
 }
 
 void pic_unmask(u8 irq)

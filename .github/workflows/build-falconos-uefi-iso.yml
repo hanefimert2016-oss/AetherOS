@@ -106,7 +106,10 @@ jobs:
           mkdir -p dist
           test ! -e boot/multiboot2.asm
           if readelf -SW build/falcon.elf | grep -q '\.multiboot'; then exit 1; fi
-          if nm build/falcon.elf | grep -Eq ' [Tt] _start          mcopy -n -i dist/verified-esp.img ::/FALCONOS/KERNEL.BIN dist/verified-kernel.bin
+          if nm build/falcon.elf | grep -Eq ' [Tt] _start$'; then exit 1; fi
+          xorriso -osirrox on -indev build/FalconOS.iso -extract /falcon-esp.img dist/verified-esp.img
+          cmp build/iso/falcon-esp.img dist/verified-esp.img
+          mcopy -n -i dist/verified-esp.img ::/FALCONOS/KERNEL.BIN dist/verified-kernel.bin
           cmp build/FALCON-KERNEL.BIN dist/verified-kernel.bin
           mcopy -n -i dist/verified-esp.img ::/EFI/BOOT/BOOTX64.EFI dist/verified-efi.bin
           cmp build/BOOTX64.EFI dist/verified-efi.bin
@@ -229,7 +232,9 @@ jobs:
                   deadline=time.monotonic()+120
                   while time.monotonic()<deadline:
                       if proc.poll() is not None:raise RuntimeError('QEMU exited early')
-                      if debug.is_file() and b'FALCONBOOT/1 HANDOFF' in debug.read_bytes():break
+                      if debug.is_file():
+                          raw=debug.read_bytes()
+                          if all(m in raw for m in (b'FALCONBOOT/1 KERNEL CRC32 OK',b'FALCONBOOT/1 HANDOFF',b'FALCONBOOT NATIVE ABI ACCEPTED')):break
                       time.sleep(.5)
                   else:raise RuntimeError('No UEFI kernel handoff in debug output')
                   print('PASS: genuine FalconBoot UEFI handoff')

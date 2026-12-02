@@ -71,6 +71,14 @@ static const uint8_t FONT[][6]={
 {50,0x62,0x51,0x49,0x49,0x46},{89,0x03,0x04,0x78,0x04,0x03},
 {46,0,0x40,0x40,0,0},
 {45,0x08,0x08,0x08,0x08,0x08},{47,0x20,0x10,0x08,0x04,0x02},
+{74,0x20,0x40,0x41,0x3f,1},{75,0x7f,8,0x14,0x22,0x41},
+{81,0x3e,0x41,0x51,0x21,0x5e},{87,0x3f,0x40,0x38,0x40,0x3f},
+{88,0x63,0x14,8,0x14,0x63},{90,0x61,0x51,0x49,0x45,0x43},
+{48,0x3e,0x45,0x49,0x51,0x3e},{49,0,0x42,0x7f,0x40,0},
+{51,0x22,0x41,0x49,0x49,0x36},{52,0x18,0x14,0x12,0x7f,0x10},
+{53,0x27,0x45,0x45,0x45,0x39},{54,0x3e,0x49,0x49,0x49,0x32},
+{55,1,0x71,9,5,3},{56,0x36,0x49,0x49,0x49,0x36},
+{57,0x26,0x49,0x49,0x49,0x3e},{58,0,0x36,0x36,0,0},
 {32,0,0,0,0,0}
 };
 static void box(uint32_t x,uint32_t y,uint32_t w,uint32_t h,uint32_t c){
@@ -106,8 +114,39 @@ static void paint_loader(void){
     label(cx-7*6*3/2,cy-20,"V2 BETA",3,0x70dffa);
     label(cx-21*6*2/2,cy+60,"FALCONBOOT UEFI LOADER",2,0xb0cce7);
     box(cx-205,cy+115,410,4,0x315e8a);
-    box(cx-205,cy+115,325,4,0x60d5f5);
-    label(cx-14*6*2/2,cy+145,"BOOTING SYSTEM",2,0xd7e7fa);
+    box(cx-205,cy+115,1,4,0x60d5f5);
+}
+/* Direct framebuffer stage markers: independent of firmware console and PIT. */
+static void stage(unsigned step,const char*name,int error){
+    trace("FALCONBOOT STAGE ");trace(name);trace("\n");
+    uint32_t cx=width/2,cy=height/2;
+    box(cx-205,cy+115,410,5,0x315e8a);
+    box(cx-205,cy+115,step>10?410:step*41,5,error?0xf16d6d:0x60d5f5);
+    box(0,cy+133,width,57,0x102742);
+    uint32_t len=0;while(name[len])len++;
+    label(cx-len*6u,cy+148,name,2,error?0xffb0a0:0xd7e7fa);
+}
+typedef struct {uint16_t scan,unicode;} INPUT_KEY;
+typedef struct {void*reset,*read,*wait;} TEXT_INPUT;
+typedef STATUS (*READ_KEY)(TEXT_INPUT*,INPUT_KEY*);
+static int wifi_opt_in(void){
+    TEXT_INPUT*in=(TEXT_INPUT*)st->in;
+    if(!in||!in->read)return 0;
+    stage(5,"PRESS W FOR WIFI PROBE",0);
+    for(unsigned i=0;i<30;i++){
+        INPUT_KEY k={0,0};
+        if(!((READ_KEY)in->read)(in,&k)){
+            if(k.unicode=='w'||k.unicode=='W')return 1;
+            if(k.unicode==13||k.scan==0x17)return 0;
+        }
+        ((STALL)bs->f[28])(100000u);
+    }
+    return 0;
+}
+static STATUS fail_screen(unsigned step,const char*message){
+    stage(step,message,1);
+    ((STALL)bs->f[28])(10000000u);
+    return 0x8000000000000001ULL;
 }
 static int select_video(void){
     LOCATE_PROTOCOL locate=EFI_FN(bs,37,LOCATE_PROTOCOL);
@@ -139,6 +178,7 @@ static uint32_t crc32(const uint8_t*p,uint64_t n){
  return ~c;
 }
 static int load_image(HANDLE image){
+    stage(1,"01 OPEN KERNEL",0);
     HANDLE_PROTOCOL hp=EFI_FN(bs,16,HANDLE_PROTOCOL);
     LOADED *li=0;FS*fs=0;FILEP*root=0,*file=0;
     if(hp(image,&ID_LOADED,(void**)&li)||!li)return 0;
@@ -151,13 +191,15 @@ static int load_image(HANDLE image){
         ((CLOSE_FILE)root->close)(root);return 0;
     }
     int ok=0;
+    stage(2,"02 RESERVE RAM",0);
     if(FALCON_KERNEL_BYTES>0&&FALCON_KERNEL_BYTES<=KSIZE&&
        FALCON_KERNEL_ENTRY>=KBASE&&FALCON_KERNEL_ENTRY-KBASE<FALCON_KERNEL_BYTES&&pages(KBASE,KSIZE,0)==KBASE){
         clear((void*)(uintptr_t)KBASE,KSIZE);
+        stage(3,"03 READ KERNEL",0);
         uint64_t n=FALCON_KERNEL_BYTES;
         ok=(((READ_FILE)file->read)(file,&n,(void*)(uintptr_t)KBASE)==0 &&
             n==FALCON_KERNEL_BYTES);
-        if(ok){uint8_t extra;uint64_t tail=1;ok=(((READ_FILE)file->read)(file,&tail,&extra)==0&&tail==0&&
+        if(ok){stage(4,"04 VERIFY KERNEL",0);uint8_t extra;uint64_t tail=1;ok=(((READ_FILE)file->read)(file,&tail,&extra)==0&&tail==0&&
             crc32((const uint8_t*)(uintptr_t)KBASE,n)==FALCON_KERNEL_CRC32);}
     }
     ((CLOSE_FILE)file->close)(file);
@@ -224,30 +266,40 @@ STATUS EfiMain(HANDLE image,ST*system){
     if(!select_video()){trace("FALCONBOOT/1 FAIL GOP\n");return 1;}
     trace("FALCONBOOT/1 GOP\n");
     paint_loader();
-    if(!load_image(image)){trace("FALCONBOOT/1 FAIL KERNEL ADDRESS/READ\n");return 2;}
+    if(!load_image(image)){trace("FALCONBOOT/1 FAIL KERNEL ADDRESS/READ\n");return fail_screen(4,"ERROR KERNEL LOAD");}
     trace("FALCONBOOT/1 KERNEL\n");
     trace("FALCONBOOT/1 KERNEL CRC32 OK\n");
+    stage(5,"05 ALLOCATE TABLES",0);
     info_addr=pages(0,BOOTINFO_LEN,1);
     map_addr=pages(0,MAPBUF_LEN,1);
     stack=pages(0,65536u,1);
     init_paging();
     if(!info_addr||!map_addr||!stack||!pgtable){
-        trace("FALCONBOOT/1 FAIL ALLOC\n");return 3;
+        trace("FALCONBOOT/1 FAIL ALLOC\n");return fail_screen(5,"ERROR PAGE ALLOCATION");
     }
-    falcon_uefi_wifi_probe(bs,&wifi_boot_record);
-    trace("FALCONBOOT/1 WIFI PROBE DONE\n");
+    if(wifi_opt_in()){
+        stage(6,"06 WIFI FIRMWARE PROBE",0);
+        falcon_uefi_wifi_probe(bs,&wifi_boot_record);
+        trace("FALCONBOOT/1 WIFI PROBE DONE\n");
+    }else{
+        wifi_boot_record.version=FALCON_WIFI_BOOT_VERSION;
+        wifi_boot_record.flags=0;
+        trace("FALCONBOOT/1 WIFI PROBE SKIPPED\n");
+    }
     trace("FALCONBOOT/1 MENU DRAWN\n");
-    ((STALL)bs->f[28])(2700000u);
+    stage(7,"07 MEMORY MAP",0);
     GET_MEMORY_MAP get=EFI_FN(bs,4,GET_MEMORY_MAP);
     EXIT_BOOT_SERVICES exit_boot=EFI_FN(bs,26,EXIT_BOOT_SERVICES);
     for(uint32_t try=0;try<5;try++){
         uint64_t n=MAPBUF_LEN,key=0,stride=0;uint32_t version=0;
         if(get(&n,(MEMDESC*)(uintptr_t)map_addr,&key,&stride,&version) ||
-           !stride||n>MAPBUF_LEN){trace("FALCONBOOT/1 FAIL MEMMAP\n");return 4;}
+           !stride||n>MAPBUF_LEN){trace("FALCONBOOT/1 FAIL MEMMAP\n");stage(7,"ERROR MEMORY MAP",1);return 4;}
         if(!prepare_info((uint8_t*)(uintptr_t)map_addr,n,stride)){
-            trace("FALCONBOOT/1 FAIL PRIVATE ABI\n");return 4;
+            trace("FALCONBOOT/1 FAIL PRIVATE ABI\n");stage(7,"ERROR BOOT ABI",1);return 4;
         }
+        stage(8,"08 EXIT UEFI",0);
         if(exit_boot(image,key)==0){
+            stage(9,"09 KERNEL HANDOFF",0);
             trace("FALCONBOOT/1 HANDOFF\n");
             falcon_jump_to_kernel((uint64_t)FALCON_KERNEL_ENTRY,
                                   info_addr,pgtable,stack+65536u);

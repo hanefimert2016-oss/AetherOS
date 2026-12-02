@@ -223,8 +223,8 @@ $(KERNEL_BIN): $(KERNEL)
 $(UEFI_EFI): $(KERNEL_BIN) boot/falcon_uefi/loader.c boot/falcon_uefi/uefi.h boot/falcon_uefi/handoff.S boot/falcon_uefi/wifi_probe.c boot/falcon_uefi/wifi_probe.h drivers/rtl8723be_boot_record.h boot/falcon_boot_abi.h
 	$(UEFI_CLANG) -target x86_64-pc-windows-msvc -ffreestanding -fshort-wchar -fno-stack-protector -fno-builtin -mno-red-zone -Wall -Wextra \
 	  -DFALCON_KERNEL_BYTES=$$(wc -c < $(KERNEL_BIN)) \
-	  -DFALCON_KERNEL_ENTRY=0x$(nm -n $(KERNEL) | awk '$3=="long_start"{print $1;exit}')ULL \
-	  -DFALCON_KERNEL_CRC32=$(python3 -c 'import sys,zlib;print("0x%08x" % zlib.crc32(open(sys.argv[1],"rb").read()))' $(KERNEL_BIN))u \
+	  -DFALCON_KERNEL_ENTRY=0x$$(nm -n $(KERNEL) | awk '$$3=="long_start"{print $$1;exit}')ULL \
+	  -DFALCON_KERNEL_CRC32=$$(python3 -c 'import sys,zlib;print("0x%08x" % zlib.crc32(open(sys.argv[1],"rb").read()))' $(KERNEL_BIN))u \
 	  -c boot/falcon_uefi/loader.c -o $(BUILD)/falcon-loader.obj
 	$(UEFI_CLANG) -target x86_64-pc-windows-msvc -ffreestanding -fshort-wchar -fno-stack-protector -fno-builtin -mno-red-zone -Wall -Wextra -c boot/falcon_uefi/wifi_probe.c -o $(BUILD)/falcon-wifi-probe.obj
 	$(UEFI_CLANG) -target x86_64-pc-windows-msvc -c boot/falcon_uefi/handoff.S -o $(BUILD)/falcon-handoff.obj

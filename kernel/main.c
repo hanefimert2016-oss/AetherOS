@@ -416,6 +416,14 @@ static void modal_loop(pred_fn done, render_fn ren, key_fn ki)
 }
 
 /* --------------------------------------------------------------------------- */
+static void kernel_boot_stage(const char *s){
+    const char *p="KERNEL STAGE ";for(;*p;p++)outb(0xe9,(u8)*p);
+    for(p=s;*p;p++)outb(0xe9,(u8)*p);
+    outb(0xe9,'\n');
+    gfx_rect(0,(i32)FB.height/2-35,(i32)FB.width,70,0x102742u);
+    gfx_text_centered((i32)FB.width/2,(i32)FB.height/2-8,s,0xffffffu);
+    gfx_present();
+}
 /* Sole native kernel entry: FalconBoot passes RDI / RSI per System-V. */
 void long_start(u64 magic, u64 info_ptr)
 {
@@ -436,13 +444,16 @@ void long_start(u64 magic, u64 info_ptr)
     if (!FB.pixels) for (;;) __asm__ volatile ("hlt");
 
     /* set up real interrupts so we get a 100 Hz clock + async I/O          */
+    kernel_boot_stage("10 CPU AND INTERRUPTS");
     gdt_install();
     pic_remap();
     idt_install();
     pit_init();
+    kernel_boot_stage("11 PS2 INPUT");
     mouse_init();
     /* Probe ATA controller BEFORE settings_init so its diskdb_load() can
      * see attached disks and try to restore SET from LBA0 superblock.     */
+    kernel_boot_stage("12 STORAGE AND PCI");
     falcon_drivers_init();
     pci_extended_probe();   /* NVMe/xHCI/VGA detection only, no DMA writes */
 #ifdef FALCON_QEMU_PCI_TEST
@@ -462,10 +473,12 @@ void long_start(u64 magic, u64 info_ptr)
         outb(0xE9,xhci_qemu_noop()?'X':'x');
     }
 #endif
+    kernel_boot_stage("13 SETTINGS");
     settings_init();
     /* Installer may choose secure RAM-only mode or an explicit 0xFA partition.
      * Defer app and persistent file loading until AFTER installer decision. */
 
+    kernel_boot_stage("14 TIMER IRQ");
     pic_unmask(0);   /* PIT      */
     pic_unmask(1);   /* keyboard */
     pic_unmask(2);   /* cascade  */
@@ -569,6 +582,7 @@ void long_start(u64 magic, u64 info_ptr)
         outb(0xE9,ring3_sched_demo()?'Z':'z');
     }
 #endif
+    kernel_boot_stage("15 BOOT ANIMATION");
     boot_splash();
 
     /* installer: only on the very first boot                                */
