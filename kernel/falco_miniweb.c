@@ -145,14 +145,18 @@ static bool calc_expr(const char**p,u32 em,u32 depth,i64*out,bool*dimension){
         if(*out>1000000000ll||*out< -1000000000ll)return false;
     }return false;
 }
+static bool calc_length_signed(const char*s,u32 em,i32*out){
+    const char*p=s+5;i64 value;bool dimension;
+    if(!calc_expr(&p,em,0,&value,&dimension)||!dimension)return false;
+    calc_space(&p);if(*p!=')')return false;p++;calc_space(&p);if(*p)return false;
+    *out=(i32)(value/1000);return true;
+}
 static i32 css_length(const char*s,u32 em,u32 limit,u32 depth){
     if(depth>4)return -1;
     while(space(*s))s++;
     if(starts(s,"calc(")){
-        const char*p=s+5;i64 value;bool dimension;
-        if(!calc_expr(&p,em,0,&value,&dimension)||!dimension)return -1;
-        calc_space(&p);if(*p!=')')return -1;p++;calc_space(&p);if(*p||value<0)return -1;
-        value/=1000;return (i32)(value>limit?limit:value);
+        i32 value;if(!calc_length_signed(s,em,&value)||value<0)return -1;
+        return value>(i32)limit?(i32)limit:value;
     }
     if(starts(s,"clamp(")||starts(s,"min(")||starts(s,"max(")){
         bool clamp=starts(s,"clamp("),minimum=starts(s,"min(");
@@ -160,12 +164,17 @@ static i32 css_length(const char*s,u32 em,u32 limit,u32 depth){
         while(count<3){
             const char*b=p;u32 nest=0;while(*p){if(*p=='(')nest++;else if(*p==')'){if(!nest)break;nest--;}else if(*p==','&&!nest)break;p++;}
             char part[128];slice(part,sizeof part,b,p);
-            values[count]=css_length(part,em,limit,depth+1);if(values[count++]<0)return -1;
+            /* calc() is allowed to be negative inside min/max/clamp.
+             * Evaluate the selection first; reject negative final lengths. */
+            if(starts(part,"calc(")){if(!calc_length_signed(part,em,&values[count]))return -1;}
+            else {values[count]=css_length(part,em,limit,depth+1);if(values[count]<0)return -1;}
+            count++;
             if(*p==')')break;if(*p!=',')return -1;p++;
         }
-        if(clamp&&count==3){i32 n=values[1]<values[2]?values[1]:values[2];return n>values[0]?n:values[0];}
-        if(!clamp&&count==2)return minimum?(values[0]<values[1]?values[0]:values[1]):(values[0]>values[1]?values[0]:values[1]);
-        return -1;
+        i32 result=-1;
+        if(clamp&&count==3){i32 n=values[1]<values[2]?values[1]:values[2];result=n>values[0]?n:values[0];}
+        else if(!clamp&&count==2)result=minimum?(values[0]<values[1]?values[0]:values[1]):(values[0]>values[1]?values[0]:values[1]);
+        if(result<0)return -1;return result>(i32)limit?(i32)limit:result;
     }
     u32 whole=0,frac=0,scale=1;bool digit=false;
     while(*s>='0'&&*s<='9'){digit=true;whole=whole*10+(u32)(*s++-'0');if(whole>10000)return -1;}
@@ -287,16 +296,17 @@ static u32 box_values(const char*v,char parts[4][128]){
     while(space(*v))v++;return *v?0:n;
 }
 static u32 box_index(u32 count,u32 side){return count==1?0:count==2?side%2:count==3?(side==3?1:side):side;}
+static u32 box_length(const fmw_node_t*n,const char*v,u32 old){return length_or(v,is_pct(v)?css_viewport:n->font_px,1024,old);}
 static void padding_shorthand(fmw_node_t*n,const char*v){
     char parts[4][128];u32 count=box_values(v,parts);if(!count)return;
-    for(u32 side=0;side<4;side++)n->pad[side]=(u16)length_or(parts[box_index(count,side)],css_viewport,1024,n->pad[side]);
+    for(u32 side=0;side<4;side++)n->pad[side]=(u16)box_length(n,parts[box_index(count,side)],n->pad[side]);
     n->padding=n->pad[0];
 }
 static void margin_side(fmw_node_t*n,u32 side,const char*v){
-    if(side==FMW_LEFT){n->margin_auto_left=eq(v,"auto");n->margin_left=n->margin_auto_left?0:(u16)length_or(v,css_viewport,1024,n->margin_left);}
-    else if(side==FMW_RIGHT){n->margin_auto_right=eq(v,"auto");n->margin_right=n->margin_auto_right?0:(u16)length_or(v,css_viewport,1024,n->margin_right);}
-    else if(side==FMW_TOP)n->margin_top=eq(v,"auto")?0:(u16)length_or(v,css_viewport,1024,n->margin_top);
-    else n->margin_bottom=eq(v,"auto")?0:(u16)length_or(v,css_viewport,1024,n->margin_bottom);
+    if(side==FMW_LEFT){n->margin_auto_left=eq(v,"auto");n->margin_left=n->margin_auto_left?0:(u16)box_length(n,v,n->margin_left);}
+    else if(side==FMW_RIGHT){n->margin_auto_right=eq(v,"auto");n->margin_right=n->margin_auto_right?0:(u16)box_length(n,v,n->margin_right);}
+    else if(side==FMW_TOP)n->margin_top=eq(v,"auto")?0:(u16)box_length(n,v,n->margin_top);
+    else n->margin_bottom=eq(v,"auto")?0:(u16)box_length(n,v,n->margin_bottom);
     n->auto_center=n->margin_auto_left&&n->margin_auto_right;
     n->margin_x=(u16)((n->margin_left+n->margin_right)/2);
 }
@@ -367,10 +377,10 @@ static void declarations(fmw_node_t*n,const char*data,u32 len){
         else if(eq(key,"flex-wrap"))n->wrap=eq(value,"wrap");
         else if(eq(key,"gap"))n->gap=(u16)length_or(value,n->font_px,256,n->gap);
         else if(eq(key,"padding"))padding_shorthand(n,value);
-        else if(eq(key,"padding-top")){n->pad[0]=(u16)length_or(value,css_viewport,1024,n->pad[0]);n->padding=n->pad[0];}
-        else if(eq(key,"padding-right"))n->pad[1]=(u16)length_or(value,css_viewport,1024,n->pad[1]);
-        else if(eq(key,"padding-bottom"))n->pad[2]=(u16)length_or(value,css_viewport,1024,n->pad[2]);
-        else if(eq(key,"padding-left"))n->pad[3]=(u16)length_or(value,css_viewport,1024,n->pad[3]);
+        else if(eq(key,"padding-top")){n->pad[0]=(u16)box_length(n,value,n->pad[0]);n->padding=n->pad[0];}
+        else if(eq(key,"padding-right"))n->pad[1]=(u16)box_length(n,value,n->pad[1]);
+        else if(eq(key,"padding-bottom"))n->pad[2]=(u16)box_length(n,value,n->pad[2]);
+        else if(eq(key,"padding-left"))n->pad[3]=(u16)box_length(n,value,n->pad[3]);
         else if(eq(key,"width")){
             n->width=eq(value,"auto")?0:(u16)length_or(value,css_viewport,2560,n->width);
             u32 l=(u32)k_strlen(value);n->width_pct=l&&value[l-1]=='%';

@@ -131,7 +131,11 @@ int main(void){
     assert(hi>he&&order[page.count-1]==fixed);
     assert(fmw_corner_inset(0,80,40)>0&&fmw_corner_inset(40,80,40)==0);
     next=0;assert(fmw_text_line_px("Visible title",0,100,20,wrapped,sizeof wrapped,&next)&&!strcmp(wrapped,"Visible"));
-    puts("PASS: absolute/fixed layout, containing blocks, layering, asymmetric padding, calc, intrinsic flex, visible heading and pixel-width wrapping");
+    assert(falco_miniweb_parse_viewport(&page,"<style>#box{font-size:20px;padding:1em 2em;margin-left:max(16px,calc((100vw - 1280px)/2 + 40px));width:clamp(100px,calc(100vw - 100px),900px)}</style><div id='box'>Box</div>",0,0,700));
+    assert(node(&page,"box")->pad[0]==20&&node(&page,"box")->pad[1]==40&&node(&page,"box")->margin_left==16&&node(&page,"box")->width==600);
+    assert(falco_miniweb_parse_viewport(&page,"<style>#box{padding-left:max(32px,calc((100vw - 1280px)/2 + 40px))}</style><div id='box'>Box</div>",0,0,1440));
+    assert(node(&page,"box")->pad[3]==120);
+    puts("PASS: absolute/fixed layout, containing blocks, layering, asymmetric padding, signed calc, intrinsic flex, visible heading and pixel-width wrapping");
     work_calls=0;fmw_set_work_hook(stop_work);
     assert(!falco_miniweb_parse(&page,"<body><div><p>Cancel test</p></div><p>More</p></body>"));
     assert(work_calls>=5);fmw_set_work_hook(0);
