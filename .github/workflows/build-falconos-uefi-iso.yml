@@ -125,8 +125,9 @@ jobs:
           /tmp/falcon-update-manifest-test
           cc -std=gnu11 -Ikernel tests/elf64_stage_test.c kernel/elf64_stage.c -o /tmp/falcon-elf-test
           /tmp/falcon-elf-test
-          cc -std=gnu11 -Ikernel tests/native_package_test.c kernel/marketplace.c kernel/market_version.c kernel/fapp_policy.c kernel/shfs.c kernel/auth.c kernel/download_name.c -DFALCON_NATIVE_MARKET -DFALCON_BEARSSL -o /tmp/falcon-native-package-test
+          cc -std=gnu11 -Ikernel tests/native_package_test.c kernel/marketplace.c kernel/market_version.c kernel/fapp_policy.c kernel/shfs.c kernel/auth.c kernel/download_name.c kernel/app_review.c -DFALCON_NATIVE_MARKET -DFALCON_BEARSSL -o /tmp/falcon-native-package-test
           /tmp/falcon-native-package-test
+          python3 tests/test_app_submission.py
           cc -std=gnu11 -Ikernel tests/falco_http_test.c kernel/falco_http.c -o /tmp/falco-http-test
           /tmp/falco-http-test
           cc -O2 -std=gnu11 -Ikernel tests/largefs_test.c kernel/largefs.c kernel/auth.c -o /tmp/falcon-largefs-test
@@ -164,7 +165,7 @@ jobs:
           mkdir -p build
           find /usr/share/ca-certificates/mozilla -type f -name '*.crt' -print0 | sort -z | xargs -0 cat > build/mozilla-roots.pem
           test -s build/mozilla-roots.pem
-          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=1 ENABLE_NATIVE_MARKET=1 ENABLE_FALCO_IMAGE=1 EXTRA_CFLAGS="-DFALCON_BUILD59 -DFALCON_QEMU_BROWSER_TEST" TLS_CA_BUNDLE="$PWD/build/mozilla-roots.pem" 2>&1 | tee actions-compile.log
+          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=1 ENABLE_NATIVE_MARKET=1 ENABLE_FALCO_IMAGE=1 EXTRA_CFLAGS="-DFALCON_BUILD60 -DFALCON_QEMU_BROWSER_TEST" TLS_CA_BUNDLE="$PWD/build/mozilla-roots.pem" 2>&1 | tee actions-compile.log
           test -s build/tls_roots.o
           nm build/falcon.elf | grep -E ' [Tt] native_https_get_preview$' > build/native-https-symbol.txt
           test -s build/native-https-symbol.txt

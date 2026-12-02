@@ -29,6 +29,14 @@ bool native_https_get(const char*host,const char*path,char*out,u32 cap){
     if(n<0||(u32)n>=cap)return false;response_bytes=(u32)n;return true;
 }
 u32 native_https_response_size(void){return response_bytes;}
+static u32 review_calls;
+const char*native_https_status(void){return "Mock rejection";}
+bool native_https_submit_review(const char*token,const char*json,u32 bytes,char*r,u32 cap){
+    assert(!strcmp(token,"github_pat_fixture_only_not_a_real_token"));
+    assert(bytes==strlen(json)&&!strstr(json,token)&&strstr(json,"FALCON-FAPP-REVIEW/1\\nsha256="));
+    assert(strstr(json,"package_base64=RkFQUC8xCmlkP"));
+    review_calls++;if(cap)r[0]=0;return true;
+}
 int main(void){
     u8 hash[32];char hex[65],bad[sizeof package],path[SHFS_PATH],second[SHFS_PATH];
     sha256_hash((const u8*)package,strlen(package),hash);hex_encode(hash,32,hex);
@@ -52,6 +60,11 @@ int main(void){
     assert(strlen(path)==55&&strcmp(path,second)&&download_is_fapp_url(path));
     char argv[8][64]={{0}};strcpy(argv[0],"update");strcpy(argv[1],"install");assert(!fapp_argv_allowed(2,argv));
     strcpy(argv[1],"status");assert(fapp_argv_allowed(2,argv));strcpy(argv[0],"ls");assert(!fapp_argv_allowed(2,argv));
+    assert(!market_review_submit(package,strlen(package),"bad\r\nInjected: value")&&review_calls==0);
+    assert(!market_review_submit("not a package",13,"github_pat_fixture_only_not_a_real_token")&&review_calls==0);
+    assert(market_review_submit(package,strlen(package),"github_pat_fixture_only_not_a_real_token")&&review_calls==1);
+    assert(strstr(market_review_status(),"awaiting approval"));
+    puts("PASS native review request construction and secret exclusion (mock transport; no public issue created)");
     puts("PASS native catalog local install, real SHA-256 tamper rejection, owner policy, repair and long filenames");
     return 0;
 }

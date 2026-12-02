@@ -10,6 +10,7 @@ enum {FH_BAD=-1,FH_MORE=0,FH_DONE=1,FH_REDIRECT=2};
 typedef struct{u32 code,head,len;bool chunked,length,identity;char location[FH_URL];} fh_info;
 i32 fh_headers(const char*,u32,fh_info*);
 i32 fh_parse(const char*,u32,fh_info*);
+i32 fh_parse_expected(const char*,u32,fh_info*,u32);
 bool fh_finish(char*,u32*,u32,const fh_info*);
 /* Browser-only close framing requires an authenticated TLS close_notify.
  * Never use this path for package or update bodies. */

@@ -1,0 +1,5 @@
+# Build60 native review submission
+
+Direct physical-device HTTPS POST is implemented for an explicitly requested public FAPP/1 review issue, authenticated with the user's short-lived fine-grained GitHub token. The fixed repository endpoint requires HTTP 201; no redirect, partial body, TLS bypass, baked secret or unauthenticated serial reply is accepted. The normal GET parser continues to require HTTP 200. The token is masked, RAM-only, wiped on submission/cancel/focus loss, and not included in request JSON or logs. The issue body carries canonical base64 package and SHA-256.
+
+The importer reconstructs the package and validates source before the maintainer explicitly submits a PR. Existing reviewed Marketplace CI remains the only catalog publication route. This is NOT unattended public release publication; real GitHub API posting requires a valid user token with target repository Issues permission and deliberate confirmation on the device. Unit tests use a fixture token and mock transport; no real issue is created during CI. Physical device validation remains required.

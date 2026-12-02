@@ -37,6 +37,8 @@ extern void falcon_wifi_boot_report(char*,u32);
 #include "aeroflow.h"
 
 static i32 active_app = -1;
+#define CODEDIUM_APP_ID 18
+static void code_review_wipe(void);
 static u32 open_at_ms = 0;     /* used for slide-in animation */
 static i32 minimized_app = -1; /* last app sent to dock by yellow light */
 static void falco_set_query(const char *q);
@@ -86,11 +88,12 @@ static void wm_store_top(void) {
 }
 static void wm_load_top(void) {
     if (wm_slot_count <= 0) {
-        active_app=-1; wm_dx=wm_dy=wm_dw=wm_dh=0; wm_max=false;
+        active_app=-1; code_review_wipe();wm_dx=wm_dy=wm_dw=wm_dh=0; wm_max=false;
         return;
     }
     const wm_slot_t *w=&wm_slots[wm_slot_count-1];
     active_app=w->minimized?-1:w->app;
+    if(active_app!=CODEDIUM_APP_ID)code_review_wipe();
     wm_dx=w->dx; wm_dy=w->dy;
     wm_dw=w->dw; wm_dh=w->dh; wm_max=w->maximized;
 }
@@ -212,6 +215,7 @@ bool apps_close_id(i32 id){
 i32 apps_active(void) {return active_app;}
 i32 apps_minimized(void) {return minimized_app;}
 void apps_close_all(void) {
+    code_review_wipe();
     nc_wipe();
     wm_slot_count=0;wm_dx=wm_dy=wm_dw=wm_dh=0;
     active_app=-1;minimized_app=-1;wm_max=false;
@@ -5586,6 +5590,10 @@ static void render_market(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame)
 static char code_text[CODE_CAP];
 static i32 code_len, code_cursor;
 static bool code_ready,code_dirty,code_publish_armed;
+static bool code_review_input;
+static char code_review_token[256];
+static u32 code_review_len;
+static void code_review_wipe(void){k_explicit_bzero(code_review_token,sizeof code_review_token);code_review_len=0;code_review_input=false;}
 static char code_undo[CODE_CAP], code_redo[CODE_CAP];
 static i32 code_undo_len,code_redo_len,code_undo_cursor,code_redo_cursor;
 static bool code_undo_valid,code_redo_valid;
@@ -5686,10 +5694,34 @@ static bool code_export(void)
 static void code_input_key(i32 key)
 {
     code_init();
+    if(code_review_input){
+        if(key==KEY_ESC){code_review_wipe();code_status="Review cancelled";return;}
+        if(key==KEY_BACKSPACE){if(code_review_len)code_review_token[--code_review_len]=0;return;}
+        if(key==KEY_ENTER){
+            if(!falcon_review_token_valid(code_review_token)){code_status="Use a fine-grained github_pat_ token";return;}
+            if(code_export()){
+                shfs_ent_t*file=shfs_lookup("/home/falcon/Desktop/code.app.pkg");
+                if(file&&!file->is_dir){
+                    code_status="Submitting public review over verified TLS...";
+                    gfx_present();
+                    (void)market_review_submit(file->data,file->len,code_review_token);
+                    code_status=market_review_status();
+                }
+            }
+            code_review_wipe();return;
+        }
+        if(code_review_len<sizeof code_review_token-1&&((key>='a'&&key<='z')||(key>='A'&&key<='Z')||(key>='0'&&key<='9')||key=='_')){
+            code_review_token[code_review_len++]=(char)key;code_review_token[code_review_len]=0;
+        }
+        return;
+    }
     if (key == KEY_F5) { code_save(); return; }
     if (key == KEY_F6) { code_run(); return; }
     if (key == KEY_F7) { (void)code_export(); return; }
     if (key == KEY_F10) {
+#ifdef FALCON_NATIVE_MARKET
+        code_review_wipe();code_review_input=true;code_status="Enter token, then Enter to submit public source for review";return;
+#else
         if(!code_publish_armed){
             code_publish_armed=true;
             code_status="Publish to GitHub Releases? Press F10 again to confirm.";
@@ -5703,6 +5735,7 @@ static void code_input_key(i32 key)
             }
         }
         return;
+#endif
     }
     if (key == KEY_ESC && code_publish_armed) {
         code_publish_armed=false;
@@ -5771,9 +5804,22 @@ static void render_codedium(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame)
     (void)frame;
     code_init();
     section(wx,wy,"Codedium Studio","FAPP/1 editor  |  sandboxed commands only");
+    if(code_review_input&&!wm_passive_paint){
+        i32 x=wx+24,y=wy+60,w=ww-48;
+        gfx_round_rect(x,y,w,204,12,0x14243Bu);
+        gfx_text_lg(x+16,y+12,"Submit application for review",0xFFFFFFu);
+        gfx_text(x+16,y+47,"PUBLIC source on FalconOS-Marketplace.",0xD5E7FFu);
+        gfx_text(x+16,y+68,"Fine-grained GitHub token: Issues write only.",0xB9D1EAu);
+        gfx_round_rect(x+16,y+94,w-32,34,7,0x253C59u);
+        char masked[49];u32 n=code_review_len>48?48:code_review_len;
+        for(u32 i=0;i<n;i++)masked[i]='*';masked[n]=0;
+        gfx_text(x+23,y+104,masked,0xFFFFFFu);
+        gfx_text(x+16,y+143,"Enter: submit  |  Esc: cancel",0xD5E7FFu);
+        gfx_text(x+16,y+169,code_status,0xB9D1EAu);return;
+    }
     /* Toolbar performs real actions; not placeholder or static artwork. */
     const char *names[]={"Save  F5","Run  F6","Export  F7",
-                         "GitHub F10"};
+                         "Review F10"};
     const u32 tones[]={0x3478E6u,0x19A680u,0x8862D7u,0x167B54u};
     i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
     bool clicked=wm_click_enabled();
@@ -6397,6 +6443,7 @@ void apps_input_active(i32 key)
         else apps_window_snap(key==KEY_LEFT?-1:1);
         return;
     }
+    if(active_app==CODEDIUM_APP_ID&&code_review_input){code_input_key(key);return;}
     if (key == KEY_ESC) { if(active_app==21&&nc_edit){nc_wipe();return;}if((active_app==14||active_app==13)&&web_downloads){web_downloads=false;return;}if(active_app==21)nc_wipe();apps_close(); return; }
     if(active_app>=builtin_app_count()||active_app==FAPP_RUNNER_APP_ID){fapp_select_context(active_app);fapp_gui_input(key);return;}
     if (APPS[active_app].input) APPS[active_app].input(key);

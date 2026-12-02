@@ -32,5 +32,12 @@ int main(void){
     assert(!fh_finish_tls_close(data,&n,sizeof data,true));
     strcpy(data,"HTTP/1.1 200 OK\r\n\r\n");n=(u32)strlen(data);memset(data+n,'x',FH_BODY+1);n+=FH_BODY+1;
     assert(!fh_finish_tls_close(data,&n,sizeof data,true));
+    strcpy(data,"HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\n{}");n=(u32)strlen(data);
+    assert(fh_parse(data,n,&i)==FH_BAD);
+    assert(fh_parse_expected(data,n,&i,201)==FH_DONE&&fh_finish(data,&n,sizeof data,&i));
+    strcpy(data,"HTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n");n=(u32)strlen(data);
+    assert(fh_parse_expected(data,n,&i,201)==FH_DONE&&fh_finish(data,&n,sizeof data,&i)&&fh_parse_expected(data,n,&i,201)==FH_DONE);
+    strcpy(data,"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");n=(u32)strlen(data);
+    assert(fh_parse_expected(data,n,&i,201)==FH_BAD);
     puts("PASS: HTTP exact framing, chunk decoding, binary bytes, secure redirects, authenticated browser EOF and truncation rejection");return 0;
 }

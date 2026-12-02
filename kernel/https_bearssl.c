@@ -135,8 +135,9 @@ static bool read_stream(void){
         received+=(u32)got;
     }last_status="HTTPS: streamed complete authenticated entity";return true;
 }
+typedef struct {const char*token,*body;u32 bytes;} review_post_t;
 static bool https_request(const char *host,const char *path,char *result,u32 cap,
-                          const u8 *override_addr,u16 dest_port,bool allow_preview,bool browser_mode){
+                          const u8 *override_addr,u16 dest_port,bool allow_preview,bool browser_mode,const review_post_t*review){
     last_tls_error=0;last_complete_bytes=0;redirect_url[0]=0;last_status="HTTPS: invalid request or missing CA roots";
     if(result && cap)result[0]=0;
     if(!result||cap<128||cap>FH_RAW||!valid_host(host)||!valid_path(path) ||
@@ -186,6 +187,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
     outb(0xE9,'C'); /* native TCP connected */
 #endif
     bool result_ok=false;
+    char request[2304];
     u32 received=0;
     last_status="HTTPS: TLS handshake or certificate check failed";
     br_ssl_client_init_full(&CLIENT,&X509,falcon_tls_anchors,falcon_tls_anchor_count);
@@ -211,20 +213,25 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
     outb(0xE9,'S'); /* TLS context ready */
 #endif
     br_sslio_init(&SSLIO,&CLIENT.eng,tcp_read_cb,NULL,tcp_write_cb,NULL);
-    char request[2304];u32 at=0;
-    const char *p="GET ";
-    const char *middle=browser_mode?" HTTP/1.1\r\nHost: ":" HTTP/1.0\r\nHost: ";
-    const char *suffix=browser_mode?"\r\nUser-Agent: FalconOS-Falco/8\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n":"\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
-    u32 need=(u32)(k_strlen(p)+k_strlen(path)+k_strlen(middle)+k_strlen(host)+k_strlen(suffix));
-    if(need>=sizeof request){last_status="HTTPS: request too long";goto end;}
-    const char *pieces[]={p,path,middle,host,suffix};
+    u32 at=0;
+    const char*p=review?"POST ":"GET ";
+    const char*middle=browser_mode||review?" HTTP/1.1\r\nHost: ":" HTTP/1.0\r\nHost: ";
+    const char*suffix=review?"\r\nUser-Agent: FalconOS-Codedium/1\r\nAccept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\nContent-Type: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\nAuthorization: Bearer ":browser_mode?"\r\nUser-Agent: FalconOS-Falco/11\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n":"\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
+    char len_header[64]="";
+    if(review){char number[16];k_itoa(review->bytes,number,10);k_strcpy(len_header,"\r\nContent-Length: ");k_strcat(len_header,number);k_strcat(len_header,"\r\n\r\n");}
+    const char*pieces[]={p,path,middle,host,suffix,review?review->token:"",len_header};
     for(unsigned j=0;j<sizeof pieces/sizeof pieces[0];j++)
-        for(u32 i=0;pieces[j][i];i++)request[at++]=pieces[j][i];
+        for(u32 i=0;pieces[j][i];i++){
+            if(at>=sizeof request){last_status="HTTPS: request too long";goto end;}
+            request[at++]=pieces[j][i];
+        }
 #if defined(FALCON_QEMU_TLS_TEST) || defined(FALCON_QEMU_TLS_PUBLIC_TEST)
     outb(0xE9,'W'); /* initiating HTTPS request / TLS handshake */
 #endif
-    if(br_sslio_write_all(&SSLIO,request,at)<0 ||
-       br_sslio_flush(&SSLIO)<0)goto end;
+    if(br_sslio_write_all(&SSLIO,request,at)<0)goto end;
+    k_explicit_bzero(request,sizeof request);
+    if(review&&br_sslio_write_all(&SSLIO,review->body,review->bytes)<0)goto end;
+    if(br_sslio_flush(&SSLIO)<0)goto end;
 #if defined(FALCON_QEMU_TLS_TEST) || defined(FALCON_QEMU_TLS_PUBLIC_TEST)
     outb(0xE9,'X'); /* TLS write+flush succeeded */
 #endif
@@ -236,9 +243,18 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
         int n=br_sslio_read(&SSLIO,result+received,cap-received-1u);
         if(n<1){clean_close=br_ssl_engine_current_state(&CLIENT.eng)==BR_SSL_CLOSED&&br_ssl_engine_last_error(&CLIENT.eng)==0;break;}
         received+=(u32)n;result[received]=0;
-        framing=fh_parse(result,received,&info);
+        framing=fh_parse_expected(result,received,&info,review?201:200);
         if(framing==FH_REDIRECT){k_strcpy(redirect_url,info.location);last_status="HTTPS: redirect";break;}
-        if(framing==FH_BAD){last_status="HTTPS: invalid HTTP framing or body limit";break;}
+        if(framing==FH_BAD){
+            if(review){
+                if(info.code==401)last_status="Publish: token rejected (401)";
+                else if(info.code==403||info.code==404)last_status="Publish: repository permission denied (403/404)";
+                else if(info.code==422)last_status="Publish: invalid submission (422)";
+                else if(info.code==429)last_status="Publish: API rate limited (429)";
+                else last_status="Publish: API rejected request or invalid response";
+            }else last_status="HTTPS: invalid HTTP framing or body limit";
+            break;
+        }
         if(framing==FH_DONE){result_ok=fh_finish(result,&received,cap,&info);if(result_ok)last_complete_bytes=received;break;}
     }
     /* HTTP/1.x permits close-delimited bodies. Accept them ONLY for
@@ -275,20 +291,21 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
         framing=fh_parse(result,received,&info);
         if(framing==FH_MORE&&info.head&&info.code==200&&info.identity&&!info.chunked&&received>info.head)result_ok=true;
     }
-    if(result_ok)last_status="HTTPS: native TLS verified";
+    if(result_ok)last_status=review?"Publish: GitHub review created":"HTTPS: native TLS verified";
 end:
+    k_explicit_bzero(request,sizeof request);
     last_tls_error=(u32)br_ssl_engine_last_error(&CLIENT.eng);
     if(!result_ok&&last_tls_error&&!redirect_url[0])last_status="HTTPS: TLS transport or certificate validation failed";
 #ifdef FALCON_QEMU_TLS_PUBLIC_TEST
     /* Bounded, sanitized test-only HTTP response diagnostics. No secrets
      * should ever be logged in production builds. */
-    outb(0xE9,'{');
+    if(!review){outb(0xE9,'{');
     for(u32 j=0;j<received && j<420u;j++){
         u8 c=(u8)result[j];
         outb(0xE9,c=='\r'||c=='\n'?'|':
                      c>=32u&&c<=126u?c:'.');
     }
-    outb(0xE9,'}');
+    outb(0xE9,'}');}
 #endif
 #if defined(FALCON_QEMU_TLS_TEST) || defined(FALCON_QEMU_TLS_PUBLIC_TEST)
     {
@@ -303,10 +320,11 @@ end:
 #endif
     if(!result_ok)result[0]=0;
     native_tcp_close();
+    if(review){k_explicit_bzero(&CLIENT,sizeof CLIENT);k_explicit_bzero(&X509,sizeof X509);k_explicit_bzero(&SSLIO,sizeof SSLIO);k_explicit_bzero(IO_BUFFER,sizeof IO_BUFFER);}
     return result_ok;
 }
 bool native_https_get(const char *host,const char *path,char *response,u32 capacity){
-    effective_url[0]=0;return https_request(host,path,response,capacity,NULL,443,false,false);
+    effective_url[0]=0;return https_request(host,path,response,capacity,NULL,443,false,false,NULL);
 }
 /* Explicit browser path only: pinned app and OS update GETs never follow redirects. */
 static bool https_follow_mode(const char *url,char *response,u32 capacity,bool preview,bool browser_mode){
@@ -316,7 +334,7 @@ static bool https_follow_mode(const char *url,char *response,u32 capacity,bool p
     k_strcpy(current,url);
     for(u32 hop=0;hop<=5;hop++){
         if(!fh_split(current,host,path)){last_status="HTTPS: invalid redirect";return false;}
-        if(https_request(host,path,response,capacity,NULL,443,preview,browser_mode)){k_strcpy(effective_url,current);return true;}
+        if(https_request(host,path,response,capacity,NULL,443,preview,browser_mode,NULL)){k_strcpy(effective_url,current);return true;}
         if(!redirect_url[0])return false;
         if(hop==5){last_status="HTTPS: redirect limit reached";return false;}
         if(!fh_resolve(current,redirect_url,next,sizeof next)){last_status="HTTPS: unsafe redirect blocked";return false;}k_strcpy(current,next);
@@ -328,8 +346,15 @@ bool native_https_follow(const char*url,char*response,u32 capacity,bool preview)
 bool native_https_browser_follow(const char*url,char*response,u32 capacity){
     return https_follow_mode(url,response,capacity,false,true);
 }
+bool native_https_submit_review(const char*token,const char*body,u32 bytes,char*response,u32 capacity){
+    effective_url[0]=0;
+    if(!falcon_review_token_valid(token)||!body||!bytes||bytes>8192u||stream_begin||stream_data){last_status="Publish: invalid request";return false;}
+    const review_post_t review={token,body,bytes};
+    /* Fixed host/path, strict TLS + HTTP 201; no redirect or preview. */
+    return https_request("api.github.com","/repos/hanefimert2016-oss/FalconOS-Marketplace/issues",response,capacity,NULL,443,false,false,&review);
+}
 bool native_https_browser_get(const char*host,const char*path,char*response,u32 capacity){
-    effective_url[0]=0;return https_request(host,path,response,capacity,NULL,443,false,true);
+    effective_url[0]=0;return https_request(host,path,response,capacity,NULL,443,false,true,NULL);
 }
 bool native_https_stream(const char*url,https_stream_begin_fn begin,https_stream_data_fn data,void*context){
     if(stream_begin||!begin||!data)return false;
@@ -340,7 +365,7 @@ bool native_https_stream(const char*url,https_stream_begin_fn begin,https_stream
 bool native_https_get_preview(const char *host,const char *path,
                               char *response,u32 capacity){
     /* Authentication is real, entity completeness is NOT guaranteed. */
-    return https_request(host,path,response,capacity,NULL,443,true,false);
+    return https_request(host,path,response,capacity,NULL,443,true,false,NULL);
 }
 #if defined(FALCON_QEMU_TLS_TEST) || defined(FALCON_QEMU_TLS_PUBLIC_TEST)
 bool native_https_ci_smoke(void){
@@ -349,7 +374,7 @@ bool native_https_ci_smoke(void){
     const u8 qemu_host[4]={10,0,2,2};
     char response[256];
     bool ok=https_request("falcon.test","/falcon-test",response,sizeof response,
-                          qemu_host,18443,false,false);
+                          qemu_host,18443,false,false,NULL);
     return ok;
 }
 #endif
