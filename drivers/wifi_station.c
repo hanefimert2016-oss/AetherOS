@@ -17,23 +17,33 @@ int falcon_station_init(struct falcon_wifi_station*s,const struct falcon_wifi_ra
 static int next_channel(struct falcon_wifi_station*s){
  unsigned ch=s->channel+1;
  while(ch<=13&&!(s->radio.allowed_channels&(1u<<(ch-1))))ch++;
- if(ch>13){s->state=FWS_SCAN_DONE;return 1;}
+ if(ch>13){
+  if(!s->count&&s->scan_pass==1){
+   s->scan_pass=2;ch=1;
+   while(ch<=13&&!(s->radio.allowed_channels&(1u<<(ch-1))))ch++;
+  }else{s->state=FWS_SCAN_DONE;return 1;}
+ }
  if(!s->radio.channel(s->radio.ctx,ch)){fail(s,FWS_E_RADIO);return 0;}
- s->channel=ch;s->deadline=s->radio.ms(s->radio.ctx)+300u;return 1;
+ s->channel=ch;s->deadline=s->radio.ms(s->radio.ctx)+(s->scan_pass==1?FALCON_SCAN_DWELL_MS:FALCON_SCAN_RETRY_DWELL_MS);return 1;
 }
 int falcon_station_scan(struct falcon_wifi_station*s){
  if(!available(s)||s->polling||s->state==FWS_CONNECT||s->state==FWS_UP)return 0;
  falcon_wifi_link_end(&s->link);s->count=0;s->channel=0;s->state=FWS_SCAN;s->error=FWS_E_NONE;
+ s->scan_pass=1;s->scan_frames=s->scan_beacons=s->scan_rejected=s->scan_hidden=s->scan_mismatch=0;
  return next_channel(s);
 }
 static void learn(struct falcon_wifi_station*s,const U*f,N n,falcon_i16 rssi){
- struct falcon_wifi_ap a;if(!falcon_wifi_parse(f,n,rssi,&a))return;
+ s->scan_frames++;
+ if(n<2||(f[0]!=0x80&&f[0]!=0x50))return;
+ s->scan_beacons++;
+ struct falcon_wifi_ap a;
+ if(!falcon_wifi_parse(f,n,rssi,&a)){s->scan_rejected++;return;}
  /* An absent DS channel is filled from the actual tuned channel. A
   * contradictory advertised channel is not accepted. Hidden SSIDs require
   * manual support, so do not pretend they are connectable. */
- if(a.channel&&a.channel!=s->channel)return;
+ if(a.channel&&a.channel!=s->channel){s->scan_mismatch++;return;}
  a.channel=(U)s->channel;
- if(!a.ssid_len)return;
+ if(!a.ssid_len){s->scan_hidden++;return;}
  const U*rsn=0;N rn=0;
  for(N off=36;off+2<=n;){N len=f[off+1]+2u;if(len>n-off)return;if(f[off]==48){rsn=f+off;rn=len;}off+=len;}
  N pos=0;while(pos<s->count&&!eq(s->aps[pos].ap.bssid,a.bssid,6))pos++;

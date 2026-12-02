@@ -11,6 +11,7 @@ struct falcon_rtl_packets {
  int (*live)(void *);
  int (*kick)(void *,unsigned);
  unsigned tx[7],rx,attached,failed;
+ unsigned rx_completed,rx_good,rx_dropped,rx_crc,rx_reports,rx_last_desc;
 };
 int falcon_rtl_packets_attach(struct falcon_rtl_packets *,struct falcon_rtl_dma_pool *,void *,int (*)(void *),int (*)(void *,unsigned));
 int falcon_rtl_packets_tx(struct falcon_rtl_packets *,const falcon_u8 *,falcon_size);

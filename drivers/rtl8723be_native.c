@@ -183,8 +183,24 @@ static int mac_init(struct card*c){
     !w16(c,0x6a0,0xffff)||!w16(c,0x6a2,0xffff)||!w16(c,0x6a4,0xffff)||
     !w32(c,0x304,0)||!w32(c,0xb4,0xffffffffu)||!w32(c,0xbc,0xffffffffu)||
     !w8(c,0x680,0)||!w8(c,0x681,0)||!w16(c,0x42a,0x0707)||!w32(c,0x440,0xfff)||
-    !w8(c,0x603,4)||!w8(c,0x423,0)||!w8(c,0x102,2)||!w8(c,0x522,0xff))return 0;
+    !w8(c,0x603,4)||!w8(c,0x423,0)||!b8(c,0x102,3,0)||!w8(c,0x522,0xff))return 0;
  for(unsigned j=0;j<6;j++)if(!w8(c,0x610+j,c->mac[j]))return 0;
+ return 1;
+}
+/* Explicit unassociated receive mode: accept real beacons/probe replies
+ * independently of any BSSID. FCS is appended, PHY info present.
+ * No CRC/ICV-error acceptance; software filters and CCMP still apply. */
+static int scan_rx_config(struct card*c){
+ u32 rcr,base;u8 cr,pause,pcie;
+ const u32 policy=(1u<<31)|(1u<<28)|(1u<<13)|(1u<<11)|0x0fu;
+ if(!b8(c,0x102,3,0)||!w32(c,0x608,policy)||
+    !w16(c,0x6a0,0xffffu)||!w16(c,0x6a2,0)||!w16(c,0x6a4,0xffffu)||
+    !b8(c,0x550,0x1fu,0x19u)||!w8(c,0x60c,0x20)||
+    !r32(c,0x608,&rcr)||rcr!=policy)return 0;
+ if(!r8(c,0x100,&cr)||(cr&0x8fu)!=0x8fu||
+    !r8(c,0x286,&pause)||(pause&4u)||
+    !r8(c,0x301,&pcie)||pcie||
+    !r32(c,0x340,&base)||base!=(u32)c->pool.regions[7].bus)return 0;
  return 1;
 }
 static int select_antenna(struct card*c){
@@ -195,6 +211,20 @@ static int select_antenna(struct card*c){
  if(!b8(c,0x384,7u,(u8)rtl_antenna_inverse(c->antenna))||
     !w32(c,0x948,route)||!r32(c,0x948,&readback)||readback!=route||
     !r8(c,0x384,&local)||(local&7u)!=rtl_antenna_inverse(c->antenna))return 0;
+ return 1;
+}
+/* Only after LC/IQK and before bus mastering: switch the board's
+ * calibrated antenna from the calibration mux to the Wi-Fi data mux.
+ * This firmware notification describes the internal switch; it is not
+ * an eFuse write or a command to disable Bluetooth hardware. */
+static int operational_antenna(struct card*c){
+ u32 route=rtl_antenna_wifi_route(c->antenna),actual;
+ u8 args[2]={(u8)rtl_antenna_inverse(c->antenna),0};
+ if(route==0xffffffffu)return 0;
+ if(!b32(c,0x4c,0x01800000u,0x00800000u)||
+    !b8(c,0x64,1,0)||!mailbox(c,0x65,args,sizeof args))return 0;
+ delay(c,10000);
+ if(!w32(c,0x948,route)||!r32(c,0x948,&actual)||actual!=route)return 0;
  return 1;
 }
 static int phy_init(struct card*c){
@@ -224,7 +254,7 @@ static int phy_init(struct card*c){
  if(falcon_rtl_lc_calibrate(&cal)!=RTL_CAL_OK){c->status="LC calibration failed";return 0;}
  int measured=c->antenna==RTL_ANT_S0?falcon_rtl_iq_calibrate_s0(&cal,&iq):falcon_rtl_iq_calibrate_s1(&cal,&iq);
  if(measured!=RTL_CAL_OK){c->status=c->antenna==RTL_ANT_S0?"S0 IQ calibration failed":"S1 IQ calibration failed";return 0;}
- if(!select_antenna(c)){c->status="Post-IQ antenna route failed";return 0;}
+ if(!operational_antenna(c)){c->status="Wi-Fi antenna data route failed";return 0;}
  c->io.rf_calibrated=1;return 1;
 }
 static int dma_alloc(void*p,sz n,unsigned align,struct falcon_rtl_dma_region*r){
@@ -255,6 +285,12 @@ static int tune(void*p,unsigned ch){
   }
  }
  if(!w8(c,0x522,0xff))return 0;
+ u32 ant;
+ if(!r32(c,0x948,&ant))return 0;
+ if(ant!=rtl_antenna_wifi_route(c->antenna)){
+  if(!w32(c,0x948,rtl_antenna_wifi_route(c->antenna))||
+     !r32(c,0x948,&ant)||ant!=rtl_antenna_wifi_route(c->antenna))return 0;
+ }
  unsigned group=ch<=2?0:ch<=5?1:ch<=8?2:ch<=11?3:4;
  /* Conservative legacy rate indices, never above programmed board base. */
  unsigned cck=c->rom[0x10+group],ofdm=c->rom[0x16+group];
@@ -279,6 +315,18 @@ int falcon_rtl_native_admitted(void){
  return r&&(r->flags&FWIFI_DIRECT)&&!(r->flags&FWIFI_MULTIPLE)&&!C.failed;
 }
 const char *falcon_rtl_native_status(void){return C.status?C.status:"Not started";}
+int falcon_rtl_native_rx_stats(struct falcon_rtl_rx_stats*out){
+ if(!out||!C.owns||!C.live||C.failed)return 0;
+ k_memset(out,0,sizeof *out);
+ out->completed=C.packets.rx_completed;out->good=C.packets.rx_good;
+ out->dropped=C.packets.rx_dropped;out->crc=C.packets.rx_crc;
+ out->reports=C.packets.rx_reports;out->last_desc=C.packets.rx_last_desc;
+ out->slot=C.packets.rx;out->antenna=C.antenna;
+ if(!r32(&C,0x948,&out->route)||!r32(&C,0x340,&out->ring_base)||
+    !r32(&C,0x608,&out->rcr)||!r8(&C,0x286,&out->pause)||
+    !r8(&C,0x287,&out->fifo)||!r8(&C,0x100,&out->cr))return 0;
+ return 1;
+}
 struct falcon_wifi_station *falcon_rtl_native_station(void){return C.live&&!C.failed?&C.station:0;}
 void falcon_rtl_native_stop(void){
  if(!C.owns)return;
@@ -331,9 +379,14 @@ int falcon_rtl_native_start(void){
  struct falcon_rtl_dma_ops ops={&C,dma_alloc,dma_release};
  if(!falcon_rtl_dma_allocate(&C.pool,&ops)||!falcon_rtl_dma_program(&C.pool,&C.io)||
     !falcon_rtl_packets_attach(&C.packets,&C.pool,&C,live,kick))return stop_error("DMA ring initialization failed");
+ if(!b8(&C,0x303,0x77u,0x77u))return stop_error("PCIe DMA control failed");
  if(!falcon_wifi_dma_recheck())return stop_error(falcon_wifi_admission_status());
  if(!pci_write16(&C,b,4,(u16)(cmd|4))||!pci_read16(&C,b,4,&cmd)||!(cmd&4))return stop_error("Bus mastering not enabled");
- if(!w8(&C,0x301,0)||!b8(&C,0x286,4,0)||!w16(&C,0x100,0x02ff))return stop_error("DMA engine start failed");
+ /* Controller-specific PCIe DMA control high byte; set while
+  * stopped and the rings are fully reserved. Keep software security. */
+ if(!w16(&C,0x100,0x00ff)||!b8(&C,0x286,4,0)||!w8(&C,0x301,0))
+     return stop_error("DMA engine start failed");
+ if(!scan_rx_config(&C))return stop_error("RX engine/filter readback failed");
  C.io.dma_stopped=0;C.live=true;
  struct falcon_wifi_radio radio={&C,live,tune,tx,rx,rng,ms,{0},0x7ff};
  for(unsigned j=0;j<6;j++)radio.mac[j]=C.mac[j];

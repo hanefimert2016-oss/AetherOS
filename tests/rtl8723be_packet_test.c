@@ -26,6 +26,10 @@ int main(void){
  assert(rx[0].w[0]&0x80000000u);
  rx[1].w[0]=0x30004040u;assert(falcon_rtl_packets_rx(&p,out,sizeof out,&n,&rssi)==1&&n==0);
  assert(falcon_rtl_packets_rx(&p,out,sizeof out,&n,&rssi)==0);
+ assert(p.rx_completed==2&&p.rx_good==1&&p.rx_dropped==1&&p.rx_crc==1&&!p.rx_reports);
+ rx[2].w[0]=0x30000040u;rx[2].w[2]=1u<<28;
+ assert(falcon_rtl_packets_rx(&p,out,sizeof out,&n,&rssi)==1&&n==0);
+ assert(p.rx_completed==3&&p.rx_good==1&&p.rx_dropped==2&&p.rx_reports==1);
  m.live=0;assert(falcon_rtl_dma_release(&pool,&ops,1));assert(m.freed==16);
  puts("PASS: descriptor-backed TX data copy/ownership/kick and RX copy/rearm/CRC rejection (DMA memory model)");
  return 0;

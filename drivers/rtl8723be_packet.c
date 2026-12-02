@@ -40,10 +40,13 @@ int falcon_rtl_packets_rx(struct falcon_rtl_packets*p,U*out,N cap,N*n,falcon_i16
  unsigned slot=p->rx,skip,len;
  int got=falcon_rtl_rx_result(&d[slot],FALCON_RTL_DMA_BUFSIZE,&skip,&len);
  if(!got)return 0;
+ p->rx_completed++;p->rx_last_desc=d[slot].w[0];
+ if(d[slot].w[0]&0xc000u)p->rx_crc++;
+ if(d[slot].w[2]&(1u<<28))p->rx_reports++;
  N off=(N)slot*FALCON_RTL_DMA_BUFSIZE;
  if(got>0&&len<=cap&&off+skip+len<=b->length){
-  copy(out,(U*)b->cpu+off+skip,len);*n=len;
- }
+  copy(out,(U*)b->cpu+off+skip,len);*n=len;p->rx_good++;
+ }else p->rx_dropped++;
  if(!falcon_rtl_rx_rearm(&d[slot],b->bus+off,FALCON_RTL_DMA_BUFSIZE,slot==FALCON_RTL_DMA_COUNT-1)){p->failed=1;return -1;}
  p->rx=(slot+1)%FALCON_RTL_DMA_COUNT;
  return 1;

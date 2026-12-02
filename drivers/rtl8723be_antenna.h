@@ -10,6 +10,12 @@ static inline unsigned rtl_antenna_from_efuse(unsigned v){
 static inline unsigned rtl_antenna_route(unsigned a){
  return a==RTL_ANT_S0?0u:a==RTL_ANT_S1?0x280u:0xffffffffu;
 }
+/* Calibration/power-on switch encoding is not the run-time Wi-Fi
+ * routing encoding. A normal internal switch directs Wi-Fi to S0
+ * with 0x280 and to S1 with 0x000 after IQK. */
+static inline unsigned rtl_antenna_wifi_route(unsigned a){
+ return a==RTL_ANT_S0?0x280u:a==RTL_ANT_S1?0u:0xffffffffu;
+}
 static inline unsigned rtl_antenna_inverse(unsigned a){
  return a==RTL_ANT_S0?1u:0u;
 }

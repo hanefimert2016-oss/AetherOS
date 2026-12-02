@@ -31,6 +31,9 @@ int main(void){
  memset(&m,0,sizeof m);i=io(&m);m.bad=1;m.regs[0xc80]=0x40000000;
  assert(falcon_rtl_iq_calibrate_s1(&i,&r)==RTL_CAL_UNSTABLE);assert(m.begin==1&&m.end==1&&m.regs[0xc80]==0x40000000);
  assert(rtl_antenna_from_efuse(0x51)==RTL_ANT_S0);
+ assert(rtl_antenna_route(RTL_ANT_S0)==0&&rtl_antenna_wifi_route(RTL_ANT_S0)==0x280);
+ assert(rtl_antenna_route(RTL_ANT_S1)==0x280&&rtl_antenna_wifi_route(RTL_ANT_S1)==0);
+ assert(rtl_antenna_wifi_route(RTL_ANT_UNKNOWN)==0xffffffffu);
  assert(rtl_antenna_from_efuse(0x11)==RTL_ANT_S1);
  assert(rtl_antenna_from_efuse(255)==RTL_ANT_UNKNOWN);
  assert(rtl_antenna_from_efuse(0x50)==RTL_ANT_UNKNOWN);

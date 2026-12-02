@@ -19,9 +19,9 @@ int main(void){
  mgmt(&m,0x80);m.in[34]=0x10;
  falcon_u8 ie[]={0,4,'T','e','s','t',3,1,1,48,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0};
  memcpy(m.in+36,ie,sizeof ie);m.rxn=36+sizeof ie;
- falcon_station_poll(&s,0,0);assert(s.count==1&&s.aps[0].ap.ssid_len==4&&m.tx==0);
- m.now=300;falcon_station_poll(&s,0,0);assert(m.chan==6);
- m.now=600;falcon_station_poll(&s,0,0);assert(s.state==FWS_SCAN_DONE);
+ falcon_station_poll(&s,0,0);assert(s.count==1&&s.aps[0].ap.ssid_len==4&&m.tx==0&&s.scan_frames==1&&s.scan_beacons==1);
+ m.now=FALCON_SCAN_DWELL_MS;falcon_station_poll(&s,0,0);assert(m.chan==6);
+ m.now=2*FALCON_SCAN_DWELL_MS;falcon_station_poll(&s,0,0);assert(s.state==FWS_SCAN_DONE);
  assert(falcon_station_connect(&s,0,(const falcon_u8*)"password",8));
  assert(s.state==FWS_CONNECT&&m.chan==1&&m.tx==1&&m.out[0]==0xb0);
  mgmt(&m,0xb0);m.in[26]=2;m.rxn=30;
@@ -30,6 +30,15 @@ int main(void){
  falcon_station_poll(&s,0,0);assert(s.link.state==FALCON_LINK_EAPOL&&s.state==FWS_CONNECT);
  falcon_u8 eth[60]={0};assert(!falcon_station_send(&s,eth,sizeof eth));
  m.now+=15001;falcon_station_poll(&s,0,0);assert(s.state==FWS_ERROR&&s.error==FWS_E_TIMEOUT&&s.link.wpa.state==FALCON_WPA_EMPTY);
+ falcon_station_disconnect(&s);
+ unsigned start=m.now,tx_before=m.tx;
+ assert(falcon_station_scan(&s)&&s.scan_pass==1&&m.chan==1);
+ mgmt(&m,0x80);m.rxn=24;falcon_station_poll(&s,0,0);
+ assert(s.scan_frames==1&&s.scan_beacons==1&&s.scan_rejected==1&&!s.count);
+ m.now=start+FALCON_SCAN_DWELL_MS;falcon_station_poll(&s,0,0);assert(m.chan==6);
+ m.now+=FALCON_SCAN_DWELL_MS;falcon_station_poll(&s,0,0);assert(m.chan==1&&s.scan_pass==2);
+ m.now+=FALCON_SCAN_RETRY_DWELL_MS;falcon_station_poll(&s,0,0);assert(m.chan==6);
+ m.now+=FALCON_SCAN_RETRY_DWELL_MS;falcon_station_poll(&s,0,0);assert(s.state==FWS_SCAN_DONE&&!s.count&&m.tx==tx_before);
  falcon_station_disconnect(&s);m.ready=0;assert(!falcon_station_scan(&s));
  puts("PASS: passive scan, actual parsed SSID, channel dwell, auth/association, closed controlled port and timeout (radio model)");
  return 0;

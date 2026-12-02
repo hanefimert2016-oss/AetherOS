@@ -99,6 +99,10 @@ static bool buf_append_key(char *buf, i32 *len, i32 cap, i32 key)
 }
 
 /* Scan is explicitly started by the user, never automatically at boot. */
+static struct falcon_rtl_rx_stats wifi_rx_baseline;
+static void wifi_diag_num(char*line,const char*label,u32 value,u32 base){
+    char num[20];k_strcat(line,label);k_itoa(value,num,base);k_strcat(line,num);
+}
 static void wifi_scan_start(void){
     if(wifi_dhcp)return;
     wifi_wipe();wifi_selected=0;wifi_notice=0;wifi_attempted=true;
@@ -107,6 +111,8 @@ static void wifi_scan_start(void){
     if(!s)return;
     if(wifi_bound){native_net_unbind_wifi(s);wifi_bound=false;}
     falcon_station_disconnect(s);
+    k_memset(&wifi_rx_baseline,0,sizeof wifi_rx_baseline);
+    (void)falcon_rtl_native_rx_stats(&wifi_rx_baseline);
     if(!falcon_station_scan(s))wifi_notice="Scan could not start";
 }
 static void wifi_poll_setup(void){
@@ -361,11 +367,42 @@ void installer_render(u32 frame)
                     gfx_text(cx+205,y+4,a->rsn&&a->psk&&a->ccmp?"WPA2":"Unsupported",(i32)at==wifi_selected?0xffffff:PAL_TEXT_DIM);
                 }
                 gfx_text_centered(cx,cy+5,T("Up/Down to select - Enter for password","Yukarı/Aşağı - Enter ile parola"),PAL_TEXT_DIM);
+            }else if(s&&s->state==FWS_SCAN_DONE&&!s->count){
+                gfx_text_centered(cx,cy-82,T("No visible 2.4 GHz networks found","Gorunur 2.4 GHz ag bulunamadi"),PAL_TEXT);
+                gfx_text_centered(cx,cy-60,T("F5: scan again (channels 1-11)","F5: tekrar tara (kanal 1-11)"),PAL_TEXT_DIM);
             }else if(s&&(s->state==FWS_SCAN||s->state==FWS_CONNECT)){
                 gfx_text_centered(cx,cy-45,s->state==FWS_SCAN?T("Scanning real channels...","Gerçek ağlar taranıyor..."):T("Connecting and authenticating...","Bağlanıyor..."),PAL_TEXT);
             }else{
                 gfx_text_centered(cx,cy-75,installer_wifi_detected()?T("Wireless adapter detected","Kablosuz kart algılandı"):T("No supported Wi-Fi adapter","Desteklenen Wi-Fi kartı yok"),PAL_TEXT);
                 gfx_text_centered(cx,cy-47,supported?T("Select Scan to activate the experimental driver.","Tara ile deneysel sürücüyü başlat."):T("Native Wi-Fi unavailable on this platform.","Bu platformda Wi-Fi kullanılamıyor."),PAL_TEXT_DIM);
+            }
+            if(s&&!wifi_password&&!wifi_dhcp&&
+               (s->state==FWS_SCAN||(s->state==FWS_SCAN_DONE&&!s->count))){
+                char line[192];struct falcon_rtl_rx_stats stat;
+                k_strcpy(line,"");wifi_diag_num(line,"CH ",s->channel,10);
+                wifi_diag_num(line," | PASS ",s->scan_pass,10);
+                wifi_diag_num(line," | AP ",(u32)s->count,10);
+                wifi_diag_num(line," | BEACON ",s->scan_beacons,10);
+                wifi_diag_num(line," | BAD ",s->scan_rejected+s->scan_mismatch,10);
+                wifi_diag_num(line," | HIDDEN ",s->scan_hidden,10);
+                gfx_text_centered(cx,cy-19,line,PAL_TEXT_DIM);
+                if(falcon_rtl_native_rx_stats(&stat)){
+                    k_strcpy(line,"");
+                    wifi_diag_num(line,"RX ",stat.completed-wifi_rx_baseline.completed,10);
+                    wifi_diag_num(line," | OK ",stat.good-wifi_rx_baseline.good,10);
+                    wifi_diag_num(line," | DROP ",stat.dropped-wifi_rx_baseline.dropped,10);
+                    wifi_diag_num(line," | CRC ",stat.crc-wifi_rx_baseline.crc,10);
+                    wifi_diag_num(line," | FIFO ",stat.fifo,16);
+                    wifi_diag_num(line," | ANT ",stat.route,16);
+                    gfx_text_centered(cx,cy+6,line,PAL_TEXT_DIM);
+                    if(s->state==FWS_SCAN_DONE){
+                        k_strcpy(line,"");
+                        wifi_diag_num(line,"DESC ",stat.last_desc,16);
+                        wifi_diag_num(line," | CR ",stat.cr,16);
+                        wifi_diag_num(line," | DMA ",stat.pause,16);
+                        gfx_text_centered(cx,cy+28,line,PAL_TEXT_DIM);
+                    }
+                }
             }
             if(!supported&&!wifi_notice&&!wifi_password)
                 gfx_text_centered(cx,cy+27,falcon_wifi_admission_status(),COL_WARN);
