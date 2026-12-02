@@ -50,6 +50,7 @@ bool falco_miniweb_action(fmw_page_t*,u32);
 u32 fmw_js_run(fmw_page_t*,const char*,u32);
 bool fmw_js_click(fmw_page_t*,u32);
 bool fmw_dom_set(fmw_page_t*,u32,const char*,const char*);
+i32 fmw_selector_score(const fmw_page_t*,i32,const char*);
 i32 fmw_layout(const fmw_page_t*,i32,fmw_box_t*);
 fmw_visual_t fmw_visual(const fmw_page_t*,u32,u32);
 #endif

@@ -75,9 +75,8 @@ static bool has_class(const char*classes,const char*name){
 }
 static i32 lookup(fmw_page_t*p,const char*s,bool css){
     for(u32 i=0;i<p->count;i++){
-        fmw_node_t*n=&p->nodes[i];if(css&&s[0]=='.'){if(has_class(n->klass,s+1))return(i32)i;}
-        else if(css&&s[0]!='#'){if(eq(n->tag,s))return(i32)i;}
-        else if(eq(n->id,css?s+1:s))return(i32)i;
+        fmw_node_t*n=&p->nodes[i];if(css){if(fmw_selector_score(p,(i32)i,s)>=0)return(i32)i;}
+        else if(eq(n->id,s))return(i32)i;
     }return -1;
 }
 static value_t expr(parser_t*p,u32 level);

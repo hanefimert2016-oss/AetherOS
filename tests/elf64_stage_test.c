@@ -33,6 +33,10 @@ int main(void){
  put64(104,0x400000);ASSERT(!elf64_inspect(elf,124,&entry,&n));
  put64(104,4096);
  elf[4]=1;ASSERT(!elf64_inspect(elf,124,&entry,&n)); /* ELF32 */
- puts("PASS safe ELF64 validation: segment bounds, W^X, entry, staging, corrupted sizes");
+ elf[4]=2;put32(68,1);ASSERT(!elf64_inspect(elf,124,&entry,&n));put32(68,5);
+ put16(56,2);put32(120,3);ASSERT(!elf64_inspect(elf,180,&entry,&n));
+ put32(120,1);put32(124,6);put64(128,176);put64(136,0x400004);put64(152,4);put64(160,4);
+ put64(104,4);ASSERT(!elf64_inspect(elf,180,&entry,&n));
+ puts("PASS ELF64 W^X, page-level permission conflicts, dynamic/interpreter rejection and staging");
  return 0;
 }

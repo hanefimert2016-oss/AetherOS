@@ -68,6 +68,10 @@ int main(void){
     assert(page.resources_loaded==2&&page.resources_failed==1);
     assert(node(&page,"x")->color==0xff0000&&node(&page,"x")->bg==0xabcdef&&node(&page,"x")->font_px==30);
     assert(strcmp(node(&page,"x")->text,"After: 4")==0);
-    puts("PASS: MiniWeb/5 bounded external CSS and JS callbacks, cascade specificity, Flex/Grid and script limits");
+    assert(falco_miniweb_parse(&page,"<style>.outer p{color:#112233}.outer > p{background-color:#abcdef}section > p.note{font-size:32px}</style><div class='outer'><p id='direct'>direct</p><section><p class='note' id='nested'>nested</p></section></div><script>document.querySelector('.outer section > p.note').textContent='DOM selector OK';</script>"));
+    assert(node(&page,"direct")->bg==0xabcdefu&&node(&page,"nested")->bg==0xffffffffu);
+    assert(node(&page,"nested")->color==0x112233&&node(&page,"nested")->font_px==32);
+    assert(!page.js_errors&&!strcmp(node(&page,"nested")->text,"DOM selector OK"));
+    puts("PASS: MiniWeb/6 external CSS/JS, compound/descendant/child selectors and bounded DOM actions");
     return 0;
 }

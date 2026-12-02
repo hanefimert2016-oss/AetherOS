@@ -22,3 +22,11 @@ bool market_line_allowed(const char *line, i32 size) {
     }
     return false;
 }
+
+/* Apply parsed argv policy separately from source validation. */
+bool fapp_argv_allowed(i32 argc,char argv[][64]){
+    if(argc<1||argc>8||!market_line_allowed(argv[0],k_strlen(argv[0])))return false;
+    if(k_strcmp(argv[0],"echo")==0)return true;
+    if(k_strcmp(argv[0],"update")==0)return argc==1||(argc==2&&k_strcmp(argv[1],"status")==0);
+    return argc==1;
+}

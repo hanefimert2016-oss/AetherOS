@@ -36,7 +36,9 @@ static bool check(const u8 *image,u32 length,u64 *entry_out,
     bool executable_entry=false;
     for(u32 i=0;i<count;i++){
         const u8 *ph=image+(u32)phoff+i*ELF_PHDR;
-        if(le32(ph)!=ELF_PT_LOAD)continue;
+        u32 type=le32(ph);
+        if(type==2u||type==3u||type==7u)return false; /* DYNAMIC, INTERP, TLS unsupported */
+        if(type!=ELF_PT_LOAD)continue;
         u32 flags=le32(ph+4);
         u64 file_off=le64(ph+8);
         u64 addr=le64(ph+16);
@@ -44,7 +46,7 @@ static bool check(const u8 *image,u32 length,u64 *entry_out,
         u64 memsize=le64(ph+40);
         u64 align=le64(ph+48);
         if((flags & (ELF_PF_X|ELF_PF_W))==(ELF_PF_X|ELF_PF_W) ||
-           (flags&~7u)!=0 || !memsize || filesize>memsize ||
+           (flags&~7u)!=0 || !(flags&4u) || !memsize || filesize>memsize ||
            addr<ELF_MIN_VADDR || addr>=ELF_MAX_VADDR ||
            memsize>ELF_MAX_VADDR-addr ||
            file_off>length || filesize>(u64)length-file_off ||
@@ -54,6 +56,7 @@ static bool check(const u8 *image,u32 length,u64 *entry_out,
         u64 end=addr+memsize;
         for(u32 j=0;j<loaded;j++){
             if(addr<segments[j].end && segments[j].start<end)return false;
+            if((addr&~4095ull)<((segments[j].end+4095ull)&~4095ull)&&(segments[j].start&~4095ull)<((end+4095ull)&~4095ull)&&flags!=segments[j].flags)return false;
         }
         segments[loaded].start=addr;segments[loaded].end=end;
         segments[loaded].flags=flags;

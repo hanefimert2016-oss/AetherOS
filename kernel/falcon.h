@@ -378,6 +378,8 @@ bool market_download_path(i32 i,char *dest);
 const char *market_version(i32 i);
 const char *market_status(void);
 bool market_installed(i32 i);
+bool market_installed_verified(i32 i);
+bool fapp_argv_allowed(i32,char[][64]);
 bool market_has_update(i32 i);
 i32 market_version_compare(const char *a, const char *b);
 bool market_version_valid(const char *s);

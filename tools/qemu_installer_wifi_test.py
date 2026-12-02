@@ -167,3 +167,31 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
         capture(monitor,shot)
         with Image.open(shot) as image:image.save("dist/FalconOS-Downloaded-App.png")
         print("PASS: real native TLS GitHub catalog, SHA-256 checked FAPP install, app launch")
+        # Use a different known package from the live reviewed catalog.
+        send_key(monitor,"f2");time.sleep(.5)
+        for ch in "browser":send_key(monitor,ch);time.sleep(.12)
+        send_enter(monitor);time.sleep(.6)
+        send_key(monitor,"f4");time.sleep(.3)
+        url="raw.githubusercontent.com/hanefimert2016-oss/FalconOS-Marketplace/main/site/native/hello-world-v1.0.0.app.pkg"
+        # The installer keyboard layout may be TR-Q. Test URL text through
+        # actual QMP keys (capital letters with explicit shift).
+        special={".":"dot","/":"slash","-":"minus"}
+        for ch in url:
+            if ch.isupper():
+                command(monitor,"send-key",{"keys":[{"type":"qcode","data":"shift"},{"type":"qcode","data":ch.lower()}],"hold-time":80})
+            else:send_key(monitor,special.get(ch,ch))
+            time.sleep(.10)
+        offset=len(debug.read_bytes());send_enter(monitor)
+        wait_marker(b"PKG:HTTPS-DOWNLOADED\n",offset,timeout=100)
+        capture(monitor,shot)
+        with Image.open(shot) as image:image.save("dist/FalconOS-Browser-Download.png")
+        offset=len(debug.read_bytes());send_enter(monitor)
+        wait_marker(b"PKG:SETUP-OPEN\n",offset)
+        capture(monitor,shot)
+        with Image.open(shot) as image:image.save("dist/FalconOS-Package-Setup.png")
+        offset=len(debug.read_bytes());send_key(monitor,"f8")
+        wait_marker(b"PKG:CATALOG-LOCAL-INSTALL\n",offset,timeout=60)
+        wait_marker(b"PKG:FAPP-LAUNCHED\n",offset)
+        capture(monitor,shot)
+        with Image.open(shot) as image:image.save("dist/FalconOS-Browser-Installed-App.png")
+        print("PASS: real browser HTTPS .app.pkg -> Downloads -> Setup -> catalog SHA-256 install -> FAPP window")

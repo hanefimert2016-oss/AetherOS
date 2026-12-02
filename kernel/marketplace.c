@@ -24,6 +24,7 @@ static char rx_digest[65];
 static char pending_id[33];
 static void market_rebuild_cached(void);
 static bool manifest_field(const char*,const char*,char*,i32);
+static bool reviewed_match(i32,const char*,u32);
 static const char *status_text = "Bridge offline. Press R to refresh.";
 static bool publish_busy;
 static bool catalog_fresh;
@@ -572,7 +573,20 @@ static shfs_ent_t *package_file(i32 i) {
     k_strcat(p, ".pkg");
     return shfs_lookup(p);
 }
-bool market_installed(i32 i) { return package_file(i) != NULL; }
+bool market_installed(i32 i) {
+    shfs_ent_t*f=package_file(i);
+    return f&&!f->is_dir&&market_validate_app_pkg(f->data,f->len)&&app_meta(f->data,APP[i].id);
+}
+static bool reviewed_match(i32 i,const char*p,u32 n){
+    if(i<0||i>=N_APP||!catalog_fresh||!APP[i].filename[0]||!market_validate_app_pkg(p,n)||!app_meta(p,APP[i].id))return false;
+    char version[25],name[41],hex[65];u8 hash[32];
+    if(!manifest_field(p,"version",version,sizeof version)||k_strcmp(version,APP[i].version)||
+       !manifest_field(p,"name",name,sizeof name)||k_strcmp(name,APP[i].name))return false;
+    sha256_hash((const u8*)p,n,hash);hex_encode(hash,32,hex);return k_strcmp(hex,APP[i].sha256)==0;
+}
+bool market_installed_verified(i32 i){
+    shfs_ent_t*f=package_file(i);return f&&!f->is_dir&&reviewed_match(i,f->data,f->len);
+}
 bool market_publish_installed(i32 i)
 {
     shfs_ent_t *pkg=package_file(i);
@@ -582,7 +596,7 @@ bool market_publish_installed(i32 i)
 
 const char *market_script(i32 i) {
     shfs_ent_t *f = package_file(i);
-    if (!f || f->is_dir || !app_meta(f->data, APP[i].id)) return NULL;
+    if (!f || !market_installed(i)) return NULL;
     for (i32 j = 0; j + 1 < (i32)f->len; j++)
         if (f->data[j] == '\n' && f->data[j + 1] == '\n')
             return f->data + j + 2;
@@ -675,8 +689,13 @@ bool market_has_update(i32 i)
     shfs_ent_t *f = package_file(i);
     if (!f) return false;
     char installed_version[25];
-    return manifest_field(f->data, "version", installed_version, sizeof installed_version) &&
-           market_version_compare(APP[i].version, installed_version) > 0;
+    if(!market_installed(i)||!manifest_field(f->data,"version",installed_version,sizeof installed_version))return true;
+    i32 order=market_version_compare(APP[i].version,installed_version);
+#ifdef FALCON_NATIVE_MARKET
+    return order>0||(order==0&&!market_installed_verified(i));
+#else
+    return order>0;
+#endif
 }
 
 /* Explicit local installer: validated FAPP only; no machine code or admin
@@ -691,12 +710,15 @@ i32 market_install_local(const char *payload,u32 n){
     if(idx<0&&N_APP>=MARKET_MAX){status_text="App registry full";return -1;}
     char path[SHFS_PATH];k_strcpy(path,"/home/falcon/apps/");k_strcat(path,id);k_strcat(path,".pkg");
     shfs_ent_t *old=shfs_lookup(path);
+    bool reviewed=reviewed_match(idx,payload,n);
+    if(idx>=0&&APP[idx].filename[0]&&!reviewed){status_text="Catalog package digest/version mismatch; installation denied";return -1;}
     if(old){
-        bool same=old->len==n;for(u32 i=0;same&&i<n;i++)if(old->data[i]!=payload[i])same=false;
-        if(!same){status_text="Local replacement refused; use reviewed Discover update or explicitly remove old app";return -1;}
-        if(idx>=0){status_text="Identical app already installed";return idx;}
+        char previous[25];
+        if(manifest_field(old->data,"version",previous,sizeof previous)&&market_version_compare(version,previous)<0){status_text="Package downgrade refused";return -1;}
+        bool same=!old->is_dir&&old->len==n;for(u32 i=0;same&&i<n;i++)if(old->data[i]!=payload[i])same=false;
+        if(!same&&!reviewed){status_text="Unreviewed local replacement denied; remove old app explicitly";return -1;}
+        if(same&&idx>=0){status_text=reviewed?"Identical reviewed package already installed":"Identical local package already installed";return idx;}
     }
-    if(idx>=0&&APP[idx].filename[0]){status_text="Catalog ID reserved; install verified package from Discover";return -1;}
     /* Copy before opening output: source may already be the installed path. */
     k_memcpy(rx_data,payload,n);rx_data[n]=0;
     (void)shfs_mkdir_abs("/home/falcon/apps");
@@ -710,7 +732,9 @@ i32 market_install_local(const char *payload,u32 n){
         copy_small(APP[idx].version,sizeof APP[idx].version,version);
         copy_small(APP[idx].name,sizeof APP[idx].name,name);
     }
-    status_text=saved?"Local FAPP installed; permission-limited, publisher unverified":"Local FAPP installed in RAM; publisher unverified";
+    status_text=reviewed?(saved?"Catalog SHA-256 verified; app saved to disk":"Catalog SHA-256 verified; app installed in RAM"):
+        (saved?"Local FAPP installed; publisher unverified":"Local FAPP installed in RAM; publisher unverified");
+    if(reviewed){const char*s="\nPKG:CATALOG-LOCAL-INSTALL\n";while(*s)outb(0xe9,(u8)*s++);}
     return idx;
 }
 bool market_installed_path(i32 i,char *dest){

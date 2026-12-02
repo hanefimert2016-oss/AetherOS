@@ -27,6 +27,7 @@ extern void falcon_wifi_boot_report(char*,u32);
 #include "falco_html_text.h"
 #include "falco_miniweb.h"
 #include "falco_http.h"
+#include "download_name.h"
 #include "rtl8723be_native.h"
 #include "largefs.h"
 #include "winpack.h"
@@ -537,6 +538,7 @@ static void files_input_key(i32 key) {
         if(key==KEY_F7){setup_path[0]=0;files_action_status="Setup canceled";return;}
         if(key==KEY_F8){
             shfs_ent_t *file=shfs_lookup(setup_path);
+            if(file&&SET.active_user>=0&&SET.active_user==SET.default_user&&!market_catalog_fresh()&&net_connected())market_refresh();
             i32 idx=file?market_install_local(file->data,file->len):-1;
             files_action_status=market_status();setup_path[0]=0;
             if(idx>=0)apps_open(builtin_app_count()+idx);
@@ -2088,12 +2090,12 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
         return 0;
     }
     if (k_strcmp(cmd, "echo") == 0) {
-        out[0] = 0;
-        for (i32 i = 1; i < argc; i++) {
-            if (i > 1) k_strcat(out, " ");
-            k_strcat(out, argv[i]);
+        if(cap<=0)return 1;i32 used=0;
+        for(i32 i=1;i<argc&&used<cap-1;i++){
+            if(i>1)out[used++]=' ';
+            for(i32 j=0;argv[i][j]&&used<cap-1;j++)out[used++]=argv[i][j];
         }
-        return 0;
+        out[used]=0;return 0;
     }
     if (k_strcmp(cmd, "env") == 0 || k_strcmp(cmd, "set") == 0) {
         out[0] = 0;
@@ -4056,7 +4058,7 @@ static void browser_page_from_http(void){
     browser_loaded=true;
     browser_scroll=0;browser_started=pit_ms();
     k_strcpy(browser_status,browser_miniweb?
-        "Authenticated HTML | MiniWeb/5 | Bounded CSS + JS":
+        "Authenticated HTML | MiniWeb/6 | Bounded CSS + JS":
         "Authenticated HTML | SemanticText/2 fallback");
 }
 /* Direct HTTPS .app.pkg download. CA and redirect policy are checked by
@@ -4066,6 +4068,7 @@ static void browser_page_from_http(void){
 static char app_download_http[FH_RAW];
 static struct {char path[SHFS_PATH];u32 size;bool used;u8 data[FH_BODY];} web_ram[4];
 static bool web_downloads;static i32 web_dl_cursor,web_dl_scroll;
+static i32 web_download_list(i32,char*,u32*,const char**);
 static bool browser_download_requested;
 /* Current PFS is text-only: refuse binary and CR rather than corrupt bytes. */
 typedef struct{char path[56];u32 expected,received;bool opened,small;} web_stream_t;
@@ -4092,12 +4095,8 @@ static bool web_stream_write(const u8*p,u32 n,void*context){
     }return true;
 }
 static bool browser_download_text(const char *host,const char *path){
-    const char *name=path;for(const char*p=path;*p&&*p!='?';p++)if(*p=='/')name=p+1;
-    u32 n=0;while(name[n]&&name[n]!='?'&&n<=30)n++;
-    if(!n||n>30||(n==1&&name[0]=='.')||(n==2&&name[0]=='.'&&name[1]=='.')){k_strcpy(browser_status,"Use a direct file URL with a short filename");return false;}
-    for(u32 i=0;i<n;i++){char c=name[i];if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='-'||c=='_')){k_strcpy(browser_status,"Unsafe or unsupported filename");return false;}}
-    char dest[SHFS_PATH];k_strcpy(dest,"/home/falcon/Downloads/");u32 off=(u32)k_strlen(dest);
-    for(u32 i=0;i<n;i++)dest[off+i]=name[i];dest[off+n]=0;
+    (void)host;char dest[SHFS_PATH];
+    if(!download_path_for_url(path,false,dest)){k_strcpy(browser_status,"Invalid or unsafe download filename");return false;}
     if(shfs_lookup(dest)||jfs_lookup_size(dest,0)||lfs_exists(dest)){k_strcpy(browser_status,"File already exists");return false;}
     for(u32 i=0;i<4;i++)if(web_ram[i].used&&k_strcmp(web_ram[i].path,dest)==0){k_strcpy(browser_status,"File already exists");return false;}
     if(lfs_ready()){
@@ -4119,37 +4118,20 @@ static bool browser_download_text(const char *host,const char *path){
     for(u32 i=0;text&&i<bytes;i++){u8 c=(u8)app_download_http[at+i];if(!c||c==127u||(c<32u&&c!='\n'&&c!='\t'))text=false;}
     if(text){
         (void)shfs_mkdir_abs("/home/falcon/Downloads");shfs_ent_t*file=shfs_open_w_abs(dest,false);
-        if(file){k_memcpy(file->data,app_download_http+at,bytes);file->data[bytes]=0;file->len=bytes;k_strcpy(browser_status,"HTTPS file saved in Files | F9 Downloads");return true;}
+        if(file){k_memcpy(file->data,app_download_http+at,bytes);file->data[bytes]=0;file->len=bytes;k_strcpy(browser_status,pfs_mounted()&&pfs_flush_all()?"HTTPS file saved to disk | F9 Downloads":"HTTPS file saved in RAM | F9 Downloads");return true;}
     }
     if(jfs_ready()&&jfs_write(dest,(const u8*)app_download_http+at,bytes)){k_strcpy(browser_status,"HTTPS binary file saved to JFS disk | F9 Downloads");return true;}
     for(u32 i=0;i<4;i++)if(!web_ram[i].used){k_strcpy(web_ram[i].path,dest);web_ram[i].size=bytes;k_memcpy(web_ram[i].data,app_download_http+at,bytes);web_ram[i].used=true;k_strcpy(browser_status,"HTTPS binary file saved in RAM only | F9 Downloads");return true;}
     k_strcpy(browser_status,"No free download storage");return false;
 }
 static bool falco_pkg_download(const char *host,const char *path){
-    u32 plen=(u32)k_strlen(path);
-    if(plen<8||k_strcmp(path+plen-8,".app.pkg")!=0 ||
-       plen>150 || k_strlen(host)>130){
-        k_strcpy(browser_status,"Download requires direct .app.pkg HTTPS link");
-        return false;
-    }
-    const char *last=path;
-    for(u32 j=0;j<plen;j++)if(path[j]=='/')last=path+j+1;
-    u32 filename_len=(u32)k_strlen(last);
-    if(filename_len<9||filename_len>30u){
-        k_strcpy(browser_status,"Package filename too long for FalconFS");
-        return false;
-    }
-    for(u32 j=0;j<filename_len;j++){
-        char c=last[j];
-        if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||
-             (c>='0'&&c<='9')||c=='.'||c=='-'||c=='_')){
-            k_strcpy(browser_status,"Unsafe filename rejected");return false;
-        }
+    char destination[SHFS_PATH];
+    if(!download_path_for_url(path,true,destination)){
+        k_strcpy(browser_status,"Download requires a safe .app.pkg HTTPS path");return false;
     }
     char request[345];
-    k_strcpy(request,"/download/");
-    k_strcat(request,host);
-    k_strcat(request,path);
+    if(k_strlen(host)+k_strlen(path)+11>=(i32)sizeof request){k_strcpy(browser_status,"Package URL too long");return false;}
+    k_strcpy(request,"/download/");k_strcat(request,host);k_strcat(request,path);
     bool native=!browser_host_gateway||native_net_is_wifi();
     if(native){
         if(!native_https_follow(browser_request,app_download_http,sizeof app_download_http,false)){
@@ -4183,9 +4165,6 @@ static bool falco_pkg_download(const char *host,const char *path){
         return false;
     }
     (void)shfs_mkdir_abs("/home/falcon/Downloads");
-    char destination[SHFS_PATH];
-    k_strcpy(destination,"/home/falcon/Downloads/");
-    k_strcat(destination,last);
     if(shfs_lookup(destination)||jfs_lookup_size(destination,0)||lfs_exists(destination)){
         k_strcpy(browser_status,"Package file already exists; no overwrite");return false;
     }
@@ -4194,7 +4173,10 @@ static bool falco_pkg_download(const char *host,const char *path){
     k_memcpy(file->data,body,length+1);
     file->len=length;
     bool persisted=pfs_mounted()&&pfs_flush_all();
-    if(native) {const char*m="\nPKG:HTTPS-DOWNLOADED\n";while(*m)outb(0xe9,(u8)*m++);}
+    if(native) {const char*m="\nPKG:HTTPS-DOWNLOADED\n";while(*m)outb(0xe9,(u8)*m++);
+        web_downloads=true;web_dl_cursor=web_download_list(-1,0,0,0)-1;web_dl_scroll=0;
+        for(i32 i=0;i<=web_dl_cursor;i++){char p[SHFS_PATH];u32 bytes;const char*where;if(web_download_list(i,p,&bytes,&where)&&k_strcmp(p,destination)==0){web_dl_cursor=i;break;}}
+    }
     k_strcpy(browser_status,persisted?"Package saved to disk. Open Files to install.":native?"Native TLS: package saved in Downloads. Open Files to install.":"Host TLS: package saved in Downloads. Open Files to install.");
 #ifdef FALCON_QEMU_UI_GALLERY
     outb(0xE9,'f');outb(0xE9,'D');
@@ -4276,8 +4258,7 @@ static void browser_load(void){
     char hostname[201],path[FH_PATH];
     if(!fh_split(browser_request,hostname,path)){browser_request[0]=0;k_strcpy(browser_status,"Invalid HTTPS URL");return;}
     k_strcpy(browser_base,browser_request);
-    u32 urllen=(u32)k_strlen(path);
-    if(urllen>=8&&k_strcmp(path+urllen-8,".app.pkg")==0){
+    if(download_is_fapp_url(path)){
         /* Display the real transport security model, even when the user
          * selected native TLS for ordinary HTML page navigation. */
         /* Keep native TLS selected; explicit FAPP file download, never interpret it as HTML. */
@@ -4338,7 +4319,7 @@ static void browser_load(void){
             "HOST-verified HTTPS | local VM link plaintext | read-only");
     else if(browser_loaded){
         browser_tls_verified=true;
-        k_strcpy(browser_status,"NATIVE TLS verified | MiniWeb/5 CSS + JS subset");
+        k_strcpy(browser_status,"NATIVE TLS verified | MiniWeb/6 CSS + JS subset");
         const char *tag="FALCON_NATIVE_HTTPS_OK\n";
         while(*tag)outb(0xE9,(u8)*tag++);
     }
@@ -4373,8 +4354,7 @@ static void falco_navigate(const char *address,bool use_host){
     browser_load();
     /* Package download is not a website navigation. Reflect the result in
      * Falco's status line and do not turn it into HTML or auto-run it. */
-    i32 navlen=k_strlen(browser_address);
-    if(navlen>=8&&k_strcmp(browser_address+navlen-8,".app.pkg")==0){
+    if(download_is_fapp_url(browser_address)){
         falco_web_view=false;
         if(k_strlen(browser_status)<(i32)sizeof falco_status)
             k_strcpy(falco_status,browser_status);
@@ -4437,15 +4417,22 @@ static void web_foreach_extra(void (*cb)(const char*,bool,u32,void*),void*ctx){
 static i32 web_download_list(i32 wanted,char*name,u32*bytes,const char**where){
     i32 count=0;char path[SHFS_PATH];u32 n;
     for(i32 i=0;i<SHFS_MAX_ENTRIES;i++){shfs_ent_t*f=shfs_slot(i);if(!f||!f->used||f->is_dir||k_strncmp(f->path,"/home/falcon/Downloads/",23)!=0)continue;if(count++==wanted){k_strcpy(name,f->path);*bytes=f->len;*where="Files";return count;}}
-    for(u32 i=0;i<128;i++)if(jfs_entry_at(i,path,&n)&&k_strncmp(path,"/home/falcon/Downloads/",23)==0){if(count++==wanted){k_strcpy(name,path);*bytes=n;*where="Disk";return count;}}
-    for(u32 i=0;i<LFS_SLOTS;i++)if(lfs_info(i,path,&n)){if(count++==wanted){k_strcpy(name,path);*bytes=n;*where="LFS";return count;}}
-    for(u32 i=0;i<4;i++)if(web_ram[i].used){if(count++==wanted){k_strcpy(name,web_ram[i].path);*bytes=web_ram[i].size;*where="RAM";return count;}}
+    for(u32 i=0;i<128;i++)if(jfs_entry_at(i,path,&n)&&k_strncmp(path,"/home/falcon/Downloads/",23)==0&&!shfs_lookup(path)){if(count++==wanted){k_strcpy(name,path);*bytes=n;*where="Disk";return count;}}
+    for(u32 i=0;i<LFS_SLOTS;i++)if(lfs_info(i,path,&n)&&!shfs_lookup(path)&&!jfs_lookup_size(path,0)){if(count++==wanted){k_strcpy(name,path);*bytes=n;*where="LFS";return count;}}
+    for(u32 i=0;i<4;i++)if(web_ram[i].used&&!shfs_lookup(web_ram[i].path)&&!jfs_lookup_size(web_ram[i].path,0)&&!lfs_exists(web_ram[i].path)){if(count++==wanted){k_strcpy(name,web_ram[i].path);*bytes=web_ram[i].size;*where="RAM";return count;}}
     return count;
 }
 static void chrome_input_key(i32 key){
     if(web_downloads){
         if(key==KEY_ESC||key==KEY_F9){web_downloads=false;return;}
-        if(key==KEY_F8){apps_open(22);return;}
+        if(key==KEY_ENTER||key==KEY_F8||key==KEY_F6){
+            char path[SHFS_PATH];u32 size;const char*where;
+            if(!web_download_list(web_dl_cursor,path,&size,&where))return;
+            if(key==KEY_F8){if(suffix_exe(path)&&winpack_select_path(path)){apps_open(22);return;}k_strcpy(browser_status,"Select a Windows EXE first");return;}
+            if(key==KEY_F6){k_strcpy(browser_status,lfs_exists(path)&&lfs_verify(path)?"Disk payload SHA-256 verified":"No verified LFS payload");return;}
+            files_scope=3;files_scroll=0;files_search_mode=false;files_filter_len=0;files_filter[0]=0;
+            k_strcpy(files_selected,path);files_prepare_pkg(path);apps_open(1);return;
+        }
         i32 count=web_download_list(-1,0,0,0);
         if(key==KEY_UP&&web_dl_cursor>0)web_dl_cursor--;
         if(key==KEY_DOWN&&web_dl_cursor+1<count)web_dl_cursor++;
@@ -4572,7 +4559,8 @@ static i32 browser_miniweb_layout(i32 x,i32 y,i32 w,i32 h,bool paint){
 }
 static void render_web_downloads(i32 x,i32 y,i32 w,i32 h){
     if(w<220||h<120)return;gfx_rect(x,y,w,h,0xf0f5fbu);gfx_text_lg(x+16,y+14,"Downloads",0x163b65u);
-    gfx_text(x+16,y+48,"Up / Down | F8: WinPack | F9: Back",0x345678u);
+    gfx_text(x+16,y+48,"Enter: Open / Setup | F6: Verify | F8: WinPack | F9: Back",0x345678u);
+    i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
     i32 rows=(h-98)/32;if(rows<1)rows=1;i32 count=web_download_list(-1,0,0,0);
     if(web_dl_cursor>=count)web_dl_cursor=count?count-1:0;if(web_dl_cursor<web_dl_scroll)web_dl_scroll=web_dl_cursor;
     if(web_dl_cursor>=web_dl_scroll+rows)web_dl_scroll=web_dl_cursor-rows+1;
@@ -4580,11 +4568,13 @@ static void render_web_downloads(i32 x,i32 y,i32 w,i32 h){
         char path[SHFS_PATH],label[60],num[16];u32 size;const char*where;web_download_list(web_dl_scroll+k,path,&size,&where);
         const char*name=path;for(const char*p=path;*p;p++)if(*p=='/')name=p+1;
         i32 yy=y+74+32*k;gfx_round_rect(x+8,yy,w-16,29,5,web_dl_scroll+k==web_dl_cursor?0xd7e9ffu:0xffffffu);
+        if(wm_click_enabled()&&mx>=x+8&&mx<x+w-8&&my>=yy&&my<yy+29){(void)mouse_consume_click();bool same=web_dl_cursor==web_dl_scroll+k;web_dl_cursor=web_dl_scroll+k;if(same&&mouse_consume_double()){chrome_input_key(KEY_ENTER);return;}}
         i32 lim=(w-150)/8;if(lim<1)lim=1;if(lim>30)lim=30;i32 n=0;while(name[n]&&n<lim){label[n]=name[n];n++;}label[n]=0;
         gfx_text(x+18,yy+7,label,0x1d3858u);k_itoa(size,num,10);k_strcpy(label,num);k_strcat(label," B ");k_strcat(label,where);if(w>300)gfx_text(x+w-138,yy+7,label,0x426080u);
     }
     if(!count)gfx_text(x+16,y+78,"No downloaded files",0x416184u);
-    gfx_text(x+16,y+h-18,"Large files: up to 2 GiB on FalconFS; RAM files are temporary.",0x416184u);
+    gfx_text(x+16,y+h-38,browser_status,0x416184u);
+    gfx_text(x+16,y+h-18,"Up to 2 GiB on FalconFS; RAM files are temporary.",0x416184u);
 }
 static void render_browser(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
     (void)frame;
@@ -4984,14 +4974,25 @@ static bool fapp_gui_parse(const char *script){
     }
     return true;
 }
+/* No general shell pipelines, assignments or control flow. */
+static void fapp_command(const char*line){
+    i32 length=k_strlen(line);
+    if(!market_line_allowed(line,length)){term_push("FAPP: command blocked");return;}
+    char argv[8][64],out[256];i32 argc=sh_tokenise(line,argv,8);
+    if(argc>0&&k_strcmp(argv[0],"echo")==0){
+        const char*p=line+4;while(*p==' ')p++;term_push(p);return;
+    }
+    if(!fapp_argv_allowed(argc,argv)){term_push("FAPP: arguments denied; use trusted system UI");return;}
+    out[0]=0;(void)sh_run_argv(argc,argv,out,sizeof out);
+    const char*p=out;while(*p){char row[TERM_COLS];i32 n=0;while(*p&&*p!='\n'){if(n<TERM_COLS-1)row[n++]=*p;p++;}row[n]=0;if(n)term_push(row);if(*p)p++;}
+}
 static void fapp_gui_run_action(i32 index){
     if(index<0||index>=fapp_button_count)return;
     const char *command=fapp_buttons[index].command;
     if(!market_line_allowed(command,(i32)k_strlen(command)))return;
     term_init();
     term_push("FalconOS FAPP/1: user-initiated button");
-    if(k_strncmp(command,"update ",7)==0&&k_strcmp(command,"update status")!=0){apps_open(4);term_push("Use trusted Updater UI; package cannot authorize system changes.");}
-    else sh_run_line(command);
+    fapp_command(command);
     for(i32 i=0;i<TERM_LINES;i++)
         k_strcpy(fapp_running_output[i],term_buf[i]);
     fapp_running_output_frozen=true;
@@ -5025,7 +5026,8 @@ static void files_prepare_pkg(const char *path){
         files_action_status="File not found";return;
     }
     k_strcpy(setup_path,path);
-    files_action_status="Setup: F8 Install/Update | F9 Run once | F7 Cancel (limited rights)";
+    files_action_status="Setup: F8 Install | F9 Run once | F7 Cancel (owner approves shared install)";
+    {const char*s="\nPKG:SETUP-OPEN\n";while(*s)outb(0xe9,(u8)*s++);}
 }
 static void files_launch_pkg(const char *path){files_launch_pkg_for(path,FAPP_RUNNER_APP_ID);}
 static void files_launch_pkg_for(const char *path,i32 app){
@@ -5091,8 +5093,7 @@ static void files_launch_pkg_for(const char *path,i32 app){
         }
         k_memcpy(line,script,(u32)used);line[used]=0;
         if(used&&line[0]!='#'){
-            if(k_strncmp(line,"update ",7)==0&&k_strcmp(line,"update status")!=0)term_push("System change denied to package; use Updater");
-            else sh_run_line(line);
+            fapp_command(line);
         }
         script+=used;
         if(*script=='\n')script++;
@@ -5415,7 +5416,7 @@ static void code_run(void)
                 if(pass==0 && !market_line_allowed(line,n)){
                     code_status="Unsafe command denied before execution";return;
                 }
-                if(pass==1){if(k_strncmp(line,"update ",7)==0&&k_strcmp(line,"update status")!=0)term_push("System change denied; use trusted Updater");else sh_run_line(line);}
+                if(pass==1)fapp_command(line);
             }
             at+=n;
             if(at<code_len && code_text[at]=='\n')at++;
