@@ -1,0 +1,2 @@
+# High EFI image support
+Build 13 failed on the HP at ERROR EFI IMAGE ABOVE 4GB. Build 14 preserves the original low 4 GiB identity map and adds full-width sparse identity mappings for the loaded EFI image. The handoff/GDT use position-independent 64-bit addressing. Kernel payloads, stack, page tables and legacy DMA32 remain low by design. 4-level paging and a low GOP framebuffer are still required. H at the boot prompt is an optional high-RAM transition test; W opts into experimental Wi-Fi. No internal disk writes are added. Physical HP success is unverified.

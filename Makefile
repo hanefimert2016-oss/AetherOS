@@ -232,7 +232,7 @@ $(BUILD)/falcon-128.bin: $(BUILD)/falcon-128.elf
 $(BUILD)/falcon-256.bin: $(BUILD)/falcon-256.elf
 	objcopy -O binary $< $@
 
-$(UEFI_EFI): $(KERNEL_BIN) $(BUILD)/falcon-128.bin $(BUILD)/falcon-256.bin boot/falcon_uefi/loader.c boot/falcon_uefi/uefi.h boot/falcon_uefi/handoff.S boot/falcon_uefi/wifi_probe.c boot/falcon_uefi/wifi_probe.h drivers/rtl8723be_boot_record.h boot/falcon_boot_abi.h tools/embed_boot_kernels.py
+$(UEFI_EFI): $(KERNEL_BIN) $(BUILD)/falcon-128.bin $(BUILD)/falcon-256.bin boot/falcon_uefi/loader.c boot/falcon_uefi/paging64.h boot/falcon_uefi/uefi.h boot/falcon_uefi/handoff.S boot/falcon_uefi/wifi_probe.c boot/falcon_uefi/wifi_probe.h drivers/rtl8723be_boot_record.h boot/falcon_boot_abi.h tools/embed_boot_kernels.py
 	python3 tools/embed_boot_kernels.py $(BUILD)
 	$(UEFI_CLANG) -target x86_64-pc-windows-msvc -ffreestanding -fshort-wchar -fno-stack-protector -fno-builtin -mno-red-zone -Wall -Wextra -I$(BUILD) -c boot/falcon_uefi/loader.c -o $(BUILD)/falcon-loader.obj
 	$(UEFI_CLANG) -target x86_64-pc-windows-msvc -ffreestanding -fshort-wchar -fno-stack-protector -fno-builtin -mno-red-zone -Wall -Wextra -c boot/falcon_uefi/wifi_probe.c -o $(BUILD)/falcon-wifi-probe.obj

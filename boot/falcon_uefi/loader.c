@@ -23,6 +23,8 @@ void *memcpy(void *dst,const void *src,__SIZE_TYPE__ count){
 }
 static struct falcon_wifi_boot_record wifi_boot_record;
 #include "embedded-kernels.h"
+#include "paging64.h"
+static uint64_t efi_base,efi_size,high_handoff;
 static uint64_t kernel_entry;
 #define BOOTINFO_LEN FALCON_BOOT_MAX_BYTES
 #define MAPBUF_LEN 65536ULL
@@ -40,6 +42,7 @@ typedef STATUS (*SET_MODE)(GOP*,uint32_t);
 typedef STATUS (*FREE_POOL)(void*);
 typedef STATUS (*STALL)(uint64_t);
 extern void falcon_jump_to_kernel(uint64_t,uint64_t,uint64_t,uint64_t);
+extern const unsigned char falcon_handoff_end[];
 static ST*st;static BS*bs;static GOP*gop;
 static uint64_t framebuffer,pgtable,stack,info_addr,map_addr;
 static uint32_t width,height,pitch,mbpos;static uint8_t*bootinfo;
@@ -137,11 +140,12 @@ typedef STATUS (*READ_KEY)(TEXT_INPUT*,INPUT_KEY*);
 static int wifi_opt_in(void){
     TEXT_INPUT*in=(TEXT_INPUT*)st->in;
     if(!in||!in->read)return 0;
-    stage(5,"PRESS W FOR WIFI PROBE",0);
+    stage(5,"W WIFI  H HIGH RAM TEST",0);
     for(unsigned i=0;i<30;i++){
         INPUT_KEY k;k.scan=0;k.unicode=0;
         if(!((READ_KEY)in->read)(in,&k)){
             if(k.unicode=='w'||k.unicode=='W')return 1;
+            if(k.unicode=='h'||k.unicode=='H')return 2;
             if(k.unicode==13||k.scan==0x17)return 0;
         }
         ((STALL)bs->f[28])(100000u);
@@ -191,10 +195,12 @@ static int load_image(HANDLE image){
         kernel_error="ERROR EFI IMAGE PROTOCOL";return 0;
     }
     uint64_t image_base=(uint64_t)(uintptr_t)li->image_base;
-    if(!image_base||image_base>=0x100000000ULL||!li->image_size||
-       li->image_size>0x100000000ULL-image_base){
-        kernel_error="ERROR EFI IMAGE ABOVE 4GB";return 0;
+    if(!image_base||image_base>=FALCON_PT_CANON_END||!li->image_size||
+       li->image_size>FALCON_PT_CANON_END-image_base){
+        kernel_error="ERROR EFI IMAGE ADDRESS";return 0;
     }
+    efi_base=image_base;efi_size=li->image_size;
+    if(efi_base>=FALCON_PT_LOW_END)trace("FALCONBOOT EFI ABOVE 4GB\n");
     for(unsigned i=0;i<sizeof embedded_kernels/sizeof embedded_kernels[0];i++){
         const struct embedded_kernel*k=&embedded_kernels[i];
         stage(2,i==0?"02 TRY RAM 32 MB":i==1?"02 TRY RAM 128 MB":"02 TRY RAM 256 MB",0);
@@ -212,18 +218,26 @@ static int load_image(HANDLE image){
     }
     return 0;
 }
-static void init_paging(void){
-    pgtable=pages(0,6*4096u,1);
-    if(!pgtable)return;
-    clear((void*)(uintptr_t)pgtable,6*4096u);
-    uint64_t*pml=(uint64_t*)(uintptr_t)pgtable;
-    uint64_t*pdpt=(uint64_t*)(uintptr_t)(pgtable+4096);
-    pml[0]=(pgtable+4096)|3u;
-    for(uint32_t i=0;i<4;i++){
-        pdpt[i]=(pgtable+8192u+(uint64_t)i*4096u)|3u;
-        uint64_t*pd=(uint64_t*)(uintptr_t)(pgtable+8192u+(uint64_t)i*4096u);
-        for(uint32_t j=0;j<512;j++)pd[j]=((uint64_t)(i*512+j)*0x200000u)|0x83u;
-    }
+static struct falcon_pt64 pt;
+static uint64_t physical_limit(void){
+    uint32_t a=0x80000000u,b,c,d;
+    __asm__ volatile("cpuid":"+a"(a),"=b"(b),"=c"(c),"=d"(d));
+    if(a<0x80000008u)return FALCON_PT_LOW_END;
+    a=0x80000008u;
+    __asm__ volatile("cpuid":"+a"(a),"=b"(b),"=c"(c),"=d"(d));
+    unsigned bits=a&255u;if(bits<32)return 0;
+    if(bits>47)bits=47;
+    return 1ULL<<bits;
+}
+static int init_paging(void){
+    pgtable=pages(0,FALCON_PT_PAGES*4096u,1);
+    if(!pgtable)return 0;
+    if(!falcon_pt_init(&pt,(uint64_t*)(uintptr_t)pgtable,pgtable,FALCON_PT_PAGES,physical_limit()))return 0;
+    /* Map the entire loaded image, including the post-CR3 instruction
+     * stream and GDT. Never assume the firmware chose a low address. */
+    if(!falcon_pt_identity(&pt,efi_base,efi_size))return 0;
+    trace("FALCONBOOT EFI FULL WIDTH MAPPED\n");
+    return 1;
 }
 static uint32_t memory_kind(uint32_t e){
     if(e==7||e==3||e==4)return 1;
@@ -279,11 +293,12 @@ STATUS EfiMain(HANDLE image,ST*system){
     info_addr=pages(0,BOOTINFO_LEN,1);
     map_addr=pages(0,MAPBUF_LEN,1);
     stack=pages(0,65536u,1);
-    init_paging();
-    if(!info_addr||!map_addr||!stack||!pgtable){
+    int paging_ok=init_paging();
+    if(!info_addr||!map_addr||!stack||!paging_ok){
         trace("FALCONBOOT/1 FAIL ALLOC\n");return fail_screen(5,"ERROR PAGE ALLOCATION");
     }
-    if(wifi_opt_in()){
+    int choice=wifi_opt_in();
+    if(choice==1){
         stage(6,"06 WIFI FIRMWARE PROBE",0);
         falcon_uefi_wifi_probe(bs,&wifi_boot_record);
         trace("FALCONBOOT/1 WIFI PROBE DONE\n");
@@ -291,6 +306,20 @@ STATUS EfiMain(HANDLE image,ST*system){
         wifi_boot_record.version=FALCON_WIFI_BOOT_VERSION;
         wifi_boot_record.flags=0;
         trace("FALCONBOOT/1 WIFI PROBE SKIPPED\n");
+    }
+    if(choice==2){
+        /* Allocate real high RAM, not a simulated address. The copied
+         * transition is position independent and contains its GDT. */
+        ALLOCATE_PAGES alloc=EFI_FN(bs,2,ALLOCATE_PAGES);
+        uint64_t at=physical_limit()-1u;
+        uint64_t len=(uint64_t)(uintptr_t)falcon_handoff_end-(uint64_t)(uintptr_t)falcon_jump_to_kernel;
+        if(!len||len>4096u||alloc(1u,1u,1u,&at)||at<FALCON_PT_LOW_END||
+           !falcon_pt_identity(&pt,at,4096u)){
+            stage(6,"ERROR HIGH RAM TEST",1);return 3;
+        }
+        cp((void*)(uintptr_t)at,(const void*)(uintptr_t)falcon_jump_to_kernel,len);
+        high_handoff=at;
+        trace("FALCONBOOT HIGH HANDOFF READY\n");
     }
     trace("FALCONBOOT/1 MENU DRAWN\n");
     stage(7,"07 MEMORY MAP",0);
@@ -307,8 +336,10 @@ STATUS EfiMain(HANDLE image,ST*system){
         if(exit_boot(image,key)==0){
             stage(9,"09 KERNEL HANDOFF",0);
             trace("FALCONBOOT/1 HANDOFF\n");
-            falcon_jump_to_kernel(kernel_entry,
-                                  info_addr,pgtable,stack+65536u);
+            if(high_handoff){
+                typedef void (*handoff_fn)(uint64_t,uint64_t,uint64_t,uint64_t);
+                ((handoff_fn)(uintptr_t)high_handoff)(kernel_entry,info_addr,pgtable,stack+65536u);
+            }else falcon_jump_to_kernel(kernel_entry,info_addr,pgtable,stack+65536u);
             for(;;)__asm__ volatile("hlt");
         }
     }
