@@ -135,7 +135,7 @@ static bool validate_and_import(const u8 *buf)
     if(h->length<beta_size)SET.update_auto_install=false;
     if(h->length<sizeof(settings_t))SET.update_channel=1;
     if(SET.update_channel>2)SET.update_channel=1;
-    if(SET.wallpaper_style>3u)SET.wallpaper_style=0;
+    if(SET.wallpaper_style>7u)SET.wallpaper_style=0;
     return true;
 }
 

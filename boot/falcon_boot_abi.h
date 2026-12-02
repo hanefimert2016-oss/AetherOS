@@ -8,6 +8,12 @@
 #define FALCON_BOOT_TAG_END 0
 #define FALCON_BOOT_TAG_FB 0x46420001
 #define FALCON_BOOT_TAG_MEMORY 0x46420002
+#define FALCON_BOOT_TAG_POWER 0x46420003
+#define FALCON_POWER_ACPI 1u
+#define FALCON_POWER_DSDT 2u
+#define FALCON_POWER_BAT_HINT 4u
+#define FALCON_POWER_EC_HINT 8u
+#define FALCON_POWER_FLAGS 15u
 #ifndef __ASSEMBLER__
 typedef __UINT8_TYPE__ fb_u8;
 typedef __UINT16_TYPE__ fb_u16;
@@ -15,6 +21,25 @@ typedef __UINT32_TYPE__ fb_u32;
 typedef __UINT64_TYPE__ fb_u64;
 struct falcon_boot_header {fb_u32 total,version;};
 struct falcon_boot_tag {fb_u32 type,size;};
+struct falcon_boot_power {struct falcon_boot_tag tag;fb_u32 version,flags;};
+/* Read-only AML identifier hints, not interpreted AML, battery presence,
+ * state of charge, or permission to access EC registers. */
+static inline fb_u32 falcon_power_aml_hints(const fb_u8*p,fb_u32 n){
+ fb_u32 flags=0;
+ if(!p||n>0x200000u)return 0;
+ for(fb_u32 i=0;i<n;i++){
+  if(n-i<6||p[i]!=8||p[i+1]!='_'||p[i+2]!='H'||p[i+3]!='I'||p[i+4]!='D')continue;
+  if(p[i+5]==0x0c&&n-i>=10&&p[i+6]==0x41&&p[i+7]==0xd0&&p[i+8]==0x0c){
+   if(p[i+9]==0x0a)flags|=FALCON_POWER_BAT_HINT;
+   if(p[i+9]==0x09)flags|=FALCON_POWER_EC_HINT;
+  }
+  if(p[i+5]==0x0d&&n-i>=14&&p[i+6]=='P'&&p[i+7]=='N'&&p[i+8]=='P'&&p[i+9]=='0'&&p[i+10]=='C'&&p[i+11]=='0'&&p[i+13]==0){
+   if(p[i+12]=='A')flags|=FALCON_POWER_BAT_HINT;
+   if(p[i+12]=='9')flags|=FALCON_POWER_EC_HINT;
+  }
+ }
+ return flags;
+}
 struct falcon_boot_fb {
  struct falcon_boot_tag tag; fb_u64 addr;
  fb_u32 pitch,width,height; fb_u8 bpp,format; fb_u16 reserved;
@@ -30,7 +55,7 @@ static inline int falcon_boot_validate(const void *data,fb_u32 available){
  const struct falcon_boot_header*h=data;fb_u32 total=h->total;
  if(h->version!=FALCON_BOOT_ABI_VERSION||total<16||total>available||
     total>FALCON_BOOT_MAX_BYTES||(total&7))return 0;
- const fb_u8*p=data;unsigned fb=0,mm=0;
+ const fb_u8*p=data;unsigned fb=0,mm=0,power=0;
  for(fb_u32 off=8;off<total;){
   if(total-off<8)return 0;
   const struct falcon_boot_tag*t=(const void*)(p+off);
@@ -47,6 +72,11 @@ static inline int falcon_boot_validate(const void *data,fb_u32 available){
       f->red_bits!=8||f->green_bits!=8||f->blue_bits!=8||
       !f->addr||f->addr>=0x100000000ULL||
       (fb_u64)f->pitch*f->height>0x100000000ULL-f->addr)return 0;
+  }else if(t->type==FALCON_BOOT_TAG_POWER){
+   if(power++||t->size!=sizeof(struct falcon_boot_power))return 0;
+   const struct falcon_boot_power*pwr=(const void*)t;
+   if(pwr->version!=1||(pwr->flags&~FALCON_POWER_FLAGS))return 0;
+   if((pwr->flags&~FALCON_POWER_ACPI)&&!(pwr->flags&FALCON_POWER_ACPI))return 0;
   }else if(t->type==FALCON_BOOT_TAG_MEMORY){
    if(mm++||t->size<sizeof(struct falcon_boot_mmap)+sizeof(struct falcon_boot_region))return 0;
    const struct falcon_boot_mmap*m=(const void*)t;

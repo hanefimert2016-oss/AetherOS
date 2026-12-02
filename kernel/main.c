@@ -27,6 +27,7 @@
 extern void falcon_wifi_boot_record_take(const void*,u32);
 
 volatile u32      g_tick = 0;
+u32 falcon_power_hints=0;
 /* One desktop only: Developer shell mode has been retired. */
 
 volatile bool g_panic = false;
@@ -43,6 +44,10 @@ static bool parse_falcon_boot(u64 magic, u64 info_ptr)
     for(u32 off=8;off<h->total;){
         const struct falcon_boot_tag *t=(const void*)(base+off);
         if(t->type==FALCON_BOOT_TAG_END)break;
+        if(t->type==FALCON_BOOT_TAG_POWER){
+            const struct falcon_boot_power*p=(const void*)t;
+            falcon_power_hints=p->flags;
+        }
         if(t->type==FALCON_WIFI_BOOT_TAG)falcon_wifi_boot_record_take(base+off+8,t->size-8);
         if(t->type==FALCON_BOOT_TAG_FB){
             const struct falcon_boot_fb *f=(const void*)t;
@@ -410,6 +415,7 @@ static void modal_loop(pred_fn done, render_fn ren, key_fn ki)
         draw_cursor();
         gfx_present();
         /* Use the same connection lifecycle in setup, lock and desktop. */
+        audio_pcm_poll();
         native_net_poll();
         network_center_tick();
         frame++;
@@ -782,6 +788,7 @@ void long_start(u64 magic, u64 info_ptr)
         }
 #endif
         g_tick++;
+        audio_pcm_poll();
         native_net_poll(); /* poll current authenticated interface */
         network_center_tick(); /* recover lost station only outside blocking protocol callbacks */
         fvm_tick();        /* cooperative, bounded application scheduling */

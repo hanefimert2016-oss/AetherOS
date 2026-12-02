@@ -25,6 +25,18 @@ int main(void){
  end->size=0;assert(!falcon_boot_validate(b,sizeof b));end->size=8;
  h->total=104;assert(!falcon_boot_validate(b,sizeof b));h->total=96;
  assert(falcon_boot_validate(b,sizeof b));
- puts("PASS: FalconBoot private ABI and malformed handoff rejection");
+ struct falcon_boot_power *p=(void*)(b+88);
+ *p=(struct falcon_boot_power){{FALCON_BOOT_TAG_POWER,16},1,FALCON_POWER_ACPI|FALCON_POWER_BAT_HINT};
+ *(struct falcon_boot_tag*)(b+104)=(struct falcon_boot_tag){0,8};
+ h->total=112;assert(falcon_boot_validate(b,sizeof b));
+ p->version=2;assert(!falcon_boot_validate(b,sizeof b));p->version=1;
+ p->flags=16;assert(!falcon_boot_validate(b,sizeof b));
+ p->flags=FALCON_POWER_BAT_HINT;assert(!falcon_boot_validate(b,sizeof b));
+ const unsigned char aml[]={8,'_','H','I','D',0x0c,0x41,0xd0,0x0c,0x0a,8,'_','H','I','D',0x0d,'P','N','P','0','C','0','9',0};
+ assert(falcon_power_aml_hints(aml,sizeof aml)==(FALCON_POWER_BAT_HINT|FALCON_POWER_EC_HINT));
+ assert(falcon_power_aml_hints(aml,9)==0);
+ assert(falcon_power_aml_hints(aml,sizeof aml-1)==FALCON_POWER_BAT_HINT);
+ assert(falcon_power_aml_hints(0,100)==0);
+ puts("PASS: FalconBoot ABI, bounded ACPI power hints, malformed handoff rejection");
  return 0;
 }

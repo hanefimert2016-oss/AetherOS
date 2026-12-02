@@ -807,6 +807,8 @@ void net_clear_route(void);
 bool rtl8139_link_up(void);
 bool native_net_wired_link(void);
 bool audio_pcm_test(void);
+bool audio_pcm_start(void);
+void audio_pcm_poll(void);
 const char *audio_pcm_status(void);
 const u8 *native_net_mac(void);
 void native_net_poll(void);

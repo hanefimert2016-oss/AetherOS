@@ -66,7 +66,7 @@ void gfx_present(void)
     for (u32 y = 0; y < rows; y++) {
         u32 *src = &BACK[y * BACK_W];
         u32 *dst = (u32 *)((u8 *)FB.pixels + y * FB.pitch);
-        for (u32 x = 0; x < cols; x++) dst[x] = src[x];
+        u64 count=cols;__asm__ volatile("cld; rep movsl" : "+D"(dst),"+S"(src),"+c"(count) :: "memory","cc");
     }
 }
 
@@ -129,10 +129,14 @@ void gfx_wallpaper(void)
     u32 ctop = PAL_BG_TOP, cbot = PAL_BG_BOT, chnt = PAL_BG_HINT;
     /* Procedural user wallpaper: full FB resolution, no bitmap scaling.
      * Existing themes, windows, accents and glass stay independent. */
-    switch(SET.wallpaper_style % 4u){
+    switch(SET.wallpaper_style % 8u){
         case 1: ctop=0x091429u;cbot=0x172649u;chnt=0x25498Cu;break;
         case 2: ctop=0x291943u;cbot=0x644B93u;chnt=0xC893F2u;break;
         case 3: ctop=0x4D2945u;cbot=0xF0A170u;chnt=0xFFC48Bu;break;
+        case 4: ctop=0x102D29u;cbot=0x246354u;chnt=0x94CCA3u;break;
+        case 5: ctop=0x171B24u;cbot=0x424953u;chnt=0x7F91AAu;break;
+        case 6: ctop=0x0A315Au;cbot=0x167C9Fu;chnt=0x71C8CFu;break;
+        case 7: ctop=0x342347u;cbot=0xC67D9Du;chnt=0xFFD5BEu;break;
         default: break;
     }
     u32 tr = (ctop >> 16) & 0xFF, tg = (ctop >> 8) & 0xFF, tb = ctop & 0xFF;
@@ -148,28 +152,27 @@ void gfx_wallpaper(void)
         u32 vr = (tr * it + br * t) >> 8;
         u32 vg = (tg * it + bg * t) >> 8;
         u32 vb = (tb * it + bb * t) >> 8;
-        u32 *row = &BACK[y * BACK_W];
-        for (u32 x = 0; x < BACK_W; x++) {
-            i32 dx = (i32)x - ax;
-            i32 dy = (i32)y - ay;
-            i32 d  = dx * dx + dy * dy;
-            i32 dn = (i32)((u32)d / norm);
-            i32 a  = 200 - dn;          /* peaks near (ax, ay) */
-            if (a < 0) a = 0;
-            u32 ca = (u32)a;
-            u32 ia = 256 - ca;
-            u32 r = (vr * ia + hr * ca) >> 8;
-            u32 g = (vg * ia + hg * ca) >> 8;
-            u32 b = (vb * ia + hb * ca) >> 8;
-            row[x] = (r << 16) | (g << 8) | b;
+        /* Precompute the 201 possible blends once per row, not per pixel. */
+        u32 palette[201];
+        for(u32 ca=0;ca<=200;ca++){
+            u32 ia=256-ca;
+            palette[ca]=(((vr*ia+hr*ca)>>8)<<16)|(((vg*ia+hg*ca)>>8)<<8)|((vb*ia+hb*ca)>>8);
+        }
+        u32 *row=&BACK[y*BACK_W];i32 dy=(i32)y-ay;u32 dy2=(u32)(dy*dy);
+        for(u32 x=0;x<BACK_W;x++){
+            i32 dx=(i32)x-ax;u32 d=(u32)(dx*dx)+dy2,dn=d/norm;
+            row[x]=palette[dn<200u?200u-dn:0u];
         }
     }
 }
 
 void gfx_rect(i32 x, i32 y, i32 w, i32 h, u32 c)
 {
-    for (i32 j = 0; j < h; j++)
-        for (i32 i = 0; i < w; i++) gfx_pixel(x + i, y + j, c);
+    if(w<=0||h<=0)return;
+    long long right=(long long)x+w,bottom=(long long)y+h;
+    if(right<=0||bottom<=0||x>=BACK_W||y>=BACK_H)return;
+    i32 l=x<0?0:x,t=y<0?0:y,r=right>BACK_W?BACK_W:(i32)right,b=bottom>BACK_H?BACK_H:(i32)bottom;
+    for(i32 yy=t;yy<b;yy++){u32*row=&BACK[yy*BACK_W];for(i32 xx=l;xx<r;xx++)row[xx]=c;}
 }
 
 void gfx_rect_a(i32 x, i32 y, i32 w, i32 h, u32 c, u8 a)

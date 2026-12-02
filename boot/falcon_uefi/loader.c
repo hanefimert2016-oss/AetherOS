@@ -255,7 +255,7 @@ static int prepare_info(uint8_t*mem,uint64_t size,uint64_t stride){
     fb[28]=32;fb[29]=1;
     fb[32]=16;fb[33]=8;fb[34]=8;fb[35]=8;fb[36]=0;fb[37]=8;
     uint32_t n=(uint32_t)(size/stride);
-    if(n>(BOOTINFO_LEN-8-40-16-8-sizeof wifi_boot_record-16)/24)return 0;
+    if(n>(BOOTINFO_LEN-8-40-16-8-sizeof wifi_boot_record-32)/24)return 0;
     uint8_t*mm=make_tag(FALCON_BOOT_TAG_MEMORY,16+n*24u);
     if(!mm)return 0;
     w32(mm+8,24);w32(mm+12,0);
@@ -274,6 +274,10 @@ static int prepare_info(uint8_t*mem,uint64_t size,uint64_t stride){
     uint8_t*wr=make_tag(FALCON_WIFI_BOOT_TAG,8+sizeof wifi_boot_record);
     if(!wr)return 0;
     cp(wr+8,&wifi_boot_record,sizeof wifi_boot_record);
+    uint8_t*power=make_tag(FALCON_BOOT_TAG_POWER,16);
+    if(!power)return 0;
+    w32(power+8,1);
+    w32(power+12,falcon_uefi_power_probe(st,mem,size,stride));
     if(!make_tag(FALCON_BOOT_TAG_END,8))return 0;
     w32(bootinfo,mbpos);w32(bootinfo+4,FALCON_BOOT_ABI_VERSION);
     return falcon_boot_validate(bootinfo,BOOTINFO_LEN);

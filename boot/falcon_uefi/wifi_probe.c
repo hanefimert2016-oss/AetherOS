@@ -2,6 +2,7 @@
  * No PCI command writes, RF writes or device DMA transfers.
  * A common-buffer mapping is measured, then released before handoff. */
 #include "wifi_probe.h"
+#include "../falcon_boot_abi.h"
 typedef struct {void *f[18];} PCI_IO;
 typedef STATUS (*LOCATE_HANDLES)(uint32_t,const GUID*,void*,uint64_t*,HANDLE**);
 typedef STATUS (*HANDLE_PROTOCOL)(HANDLE,const GUID*,void**);
@@ -197,4 +198,40 @@ void falcon_uefi_wifi_direct(ST*st,const uint8_t*map,uint64_t bytes,uint64_t str
  if(r->dmar_count)r->flags|=FWIFI_DMAR_MAPPED;
  r->flags|=FWIFI_DIRECT;r->reserved=FWG_OK;
  #undef FAIL_GATE
+}
+
+/* Inspect only checksum-valid, memory-map-backed ACPI tables. Bounded scan,
+ * no AML method execution, no EC I/O, no guessed battery percentage. */
+static const uint8_t*power_table(const uint8_t*map,uint64_t bytes,uint64_t stride,uint64_t addr,uint32_t*len){
+ if(!table_range(map,bytes,stride,addr,36))return 0;
+ const uint8_t*t=(const uint8_t*)(uintptr_t)addr;
+ unsigned n=get32(t+4);
+ if(n<36||n>0x200000u||!table_range(map,bytes,stride,addr,n)||!sum_ok(t,n))return 0;
+ *len=n;return t;
+}
+uint32_t falcon_uefi_power_probe(ST*st,const uint8_t*map,uint64_t bytes,uint64_t stride){
+ if(!st||!st->config||st->nconfig>1024)return 0;
+ const struct config_entry*e=st->config;const uint8_t*r=0;
+ for(uint64_t i=0;i<st->nconfig;i++)if(equal_bytes(&e[i].guid,&acpi2,16))r=e[i].table;
+ if(!table_range(map,bytes,stride,(uint64_t)(uintptr_t)r,36)||!equal_bytes(r,"RSD PTR ",8)||r[15]<2||!sum_ok(r,20))return 0;
+ uint32_t rn=get32(r+20);
+ if(rn<36||rn>4096||!table_range(map,bytes,stride,(uint64_t)(uintptr_t)r,rn)||!sum_ok(r,rn))return 0;
+ uint32_t n=0;const uint8_t*x=power_table(map,bytes,stride,get64(r+24),&n);
+ if(!x||!equal_bytes(x,"XSDT",4)||n>65536||(n-36)%8)return 0;
+ uint32_t flags=FALCON_POWER_ACPI,budget=8u*1024u*1024u;
+ for(unsigned off=36,k=0;off<n&&k<128;off+=8,k++){
+  uint32_t len=0;const uint8_t*t=power_table(map,bytes,stride,get64(x+off),&len);
+  if(!t||len>budget)continue;
+  budget-=len;
+  if(equal_bytes(t,"FACP",4)&&len>=44){
+   uint64_t addr=len>=148?get64(t+140):0;
+   if(!addr)addr=get32(t+40);
+   uint32_t dl=0;const uint8_t*d=power_table(map,bytes,stride,addr,&dl);
+   if(d&&dl<=budget&&equal_bytes(d,"DSDT",4)){
+    budget-=dl;flags|=FALCON_POWER_DSDT|falcon_power_aml_hints(d+36,dl-36);
+   }
+  }else if(equal_bytes(t,"SSDT",4))flags|=falcon_power_aml_hints(t+36,len-36);
+  if(!budget)break;
+ }
+ return flags;
 }

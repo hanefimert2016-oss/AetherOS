@@ -156,7 +156,7 @@ bool desktop_pins_input_click(i32 mx,i32 my){
 bool desktop_menu_active(void){return popup!=0;}
 void desktop_menu_close(void){menu_reported=false;popup=0;target=-1;choice=0;rename_len=0;rename[0]=0;last_click=-1;}
 void desktop_pins_reset(void){desktop_menu_close();selected=-1;selected_file[0]=0;}
-static i32 rows(void){return target<0?4:(apps_is_open(target)?5:4);}
+static i32 rows(void){return target<0?5:(apps_is_open(target)?5:4);}
 static void place(i32 x,i32 y,i32 w,i32 h){
     pw=w;ph=h;if(pw>(i32)FB.width-12)pw=(i32)FB.width-12;
     px=x;py=y;if(px+pw>(i32)FB.width-6)px=(i32)FB.width-pw-6;
@@ -179,7 +179,8 @@ static const char* item(i32 i){
         case 0:return T("Open launcher","Uygulamalari ac");
         case 1:return T("Settings","Ayarlar");
         case 2:return T("Network center","Ag merkezi");
-        default:return T("Show desktop","Masaustunu goster");
+        case 3:return T("Show desktop","Masaustunu goster");
+        default:return T("Next wallpaper","Arka plani degistir");
     }}
     switch(i){
         case 0:return T("Open","Ac");
@@ -193,7 +194,7 @@ static void action(i32 i){
     i32 id=target;
     if(id>=0&&i==3){begin_rename(id);return;}
     desktop_menu_close();
-    if(id<0){if(i==0)launchpad_open();else if(i==1)apps_open(3);else if(i==2)apps_open(21);else apps_show_desktop();return;}
+    if(id<0){if(i==0)launchpad_open();else if(i==1)apps_open(3);else if(i==2)apps_open(21);else if(i==3)apps_show_desktop();else{SET.wallpaper_style=(SET.wallpaper_style+1u)%8u;(void)diskdb_save();}return;}
     if(i==0)apps_open(id);
     else if(i==1){if(!desktop_pin_toggle(id)&&selected==id)selected=-1;}
     else if(i==2)(void)taskbar_pin_toggle(id);

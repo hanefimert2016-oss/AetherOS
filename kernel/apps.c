@@ -166,7 +166,7 @@ static void apps_open_window(i32 app) {
     /* Never allow a translucent help sheet to consume the next click
      * intended for the opened window's titlebar traffic lights. */
     if(helppanel_is_open())helppanel_close();
-    if(app==2) market_refresh(); /* Discover requests real releases on open */
+    if(app==2&&!market_catalog_fresh())market_refresh(); /* keep verified catalog on reopen; F5 refreshes */
     wm_store_top();
     for(i32 j=0;j<wm_slot_count;j++) {
         if(wm_slots[j].app==app) {
@@ -3169,8 +3169,8 @@ static void set_input_key(i32 key)
             break;
         case SR_WALLPAPER: {
             i32 v=(i32)SET.wallpaper_style+d;
-            if(v<0)v=3;
-            SET.wallpaper_style=(u32)(v%4);
+            if(v<0)v=7;
+            SET.wallpaper_style=(u32)(v%8);
             bool saved=diskdb_save(); /* only validated FalconFS partition */
 #ifdef FALCON_QEMU_UI_GALLERY
             outb(0xE9,'w');outb(0xE9,saved?'S':'s');
@@ -3350,11 +3350,12 @@ static void render_settings(i32 wx, i32 wy, i32 ww, i32 wh, u32 frame)
     /* Wallpaper --------------------------------------------- */
     {
         static const char *wallpapers[]={
-            "Aurora", "Midnight blue", "Violet", "Sunset"
+            "Aurora", "Midnight blue", "Violet", "Sunset",
+            "Forest", "Graphite", "Ocean", "Rose dawn"
         };
         s_row(sx,sy+SR_WALLPAPER*step,sw,
               T("Wallpaper", "Arka plan"),
-              wallpapers[SET.wallpaper_style%4u],
+              wallpapers[SET.wallpaper_style%8u],
               set_row==SR_WALLPAPER,PAL_ACCENT);
     }
 
@@ -5085,6 +5086,7 @@ static void render_heroic(i32 wx, i32 wy, i32 ww, i32 wh, u32 frame)
 static i32 market_cursor;
 static bool market_first_frame = true;
 static bool market_publish_armed;
+static bool market_review_requested;
 static i32 market_publish_armed_cursor;
 /* Discover has an actual filtered view, while IDs remain stable for package
  * installation and the terminal/prg inventory. No placeholder catalog. */
@@ -5394,11 +5396,17 @@ static void market_input_key(i32 key)
 {
     market_update_view();
     if(key==KEY_F11){
+#ifdef FALCON_NATIVE_MARKET
+        apps_open_window(CODEDIUM_APP_ID);return; /* F10 in Codedium requests explicit review */
+#endif
         market_publish_armed=true;
         market_publish_armed_cursor=-1; /* exported Desktop/code.app.pkg */
         return;
     }
     if(key=='p'||key=='P'){
+#ifdef FALCON_NATIVE_MARKET
+        apps_open_window(CODEDIUM_APP_ID);return;
+#endif
         market_publish_armed=true;
         market_publish_armed_cursor=market_cursor;
         return;
@@ -5497,13 +5505,17 @@ static void render_market(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame)
                 market_query_len?aero_text():aero_dim());
     const i32 add_x=rx+content-174;
     aero_chip(add_x,search_y+5,163,34,
-        T("+ Publish  F11","+ Yayinla F11"),false);
+        T("+ Review  F11","+ Inceleme F11"),false);
     if(clicked&&mx>=rx&&mx<add_x-6&&my>=search_y&&my<search_y+44){
         market_search_mode=true;(void)mouse_consume_click();clicked=false;
     }
     if(clicked&&mx>=add_x&&mx<add_x+163&&my>=search_y&&my<search_y+44){
-        market_publish_armed=true;market_publish_armed_cursor=-1;
         (void)mouse_consume_click();clicked=false;
+#ifdef FALCON_NATIVE_MARKET
+        market_review_requested=true;
+#else
+        market_publish_armed=true;market_publish_armed_cursor=-1;
+#endif
     }
 
     const char *filters[]={"All","Installed","Updates","System","Dev","Work","Design"};
@@ -6183,7 +6195,7 @@ static void render_winpack(i32 x,i32 y,i32 w,i32 h,u32 frame){
     gfx_text(x+20,y+h-18,"FEXE packages cannot be installed as native FAPP apps.",aero_dim());
 }
 
-static void audio_center_input(i32 key){if(key==KEY_F5||key==KEY_ENTER)(void)audio_pcm_test();}
+static void audio_center_input(i32 key){if(key==KEY_F5||key==KEY_ENTER)(void)audio_pcm_start();}
 static void render_audio_center(i32 x,i32 y,i32 w,i32 h,u32 frame){
  (void)frame;gfx_rect(x+2,y,w-4,h-3,aero_dark()?0x172435u:0xEDF4FCu);
  gfx_text_lg(x+20,y+16,T("Audio Center","Ses Merkezi"),aero_text());
@@ -6737,8 +6749,8 @@ static void wm_paint_window(u32 frame,bool focused) {
 void apps_render_active(u32 frame) {
     if(wm_slot_count<=0||active_app<0)return;
     wm_store_top();
-    if(SET.aero_enabled && SET.theme==THEME_LIQUID)
-        gfx_blur_rect(20,40,(i32)FB.width-40,(i32)FB.height-140,2);
+    /* The procedural wallpaper is already smooth. Individual glass surfaces
+     * retain local blur; avoid a redundant screen-sized pass each frame. */
     /* Keep background visible for spatial awareness and pointer targeting. */
     gfx_rect_a(0,0,FB.width,FB.height,COL_SHADOW,10);
     const i32 count=wm_slot_count;
@@ -6752,5 +6764,6 @@ void apps_render_active(u32 frame) {
     }
     wm_passive_paint=false;
     wm_load_top();
+    if(market_review_requested){market_review_requested=false;apps_open_window(CODEDIUM_APP_ID);}
     if(wm_dragging&&wm_snap_hint){i32 x,y,w,h;wm_target_rect(wm_snap_hint,&x,&y,&w,&h);gfx_round_rect_a(x,y,w,h,8,0x278CFFu,48);gfx_round_outline(x,y,w,h,8,0x3FA8FFu);}
 }

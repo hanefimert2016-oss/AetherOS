@@ -58,13 +58,14 @@ int main(void) {
     SET.install_disk = 0;
     SET.installed = true;
     SET.theme = THEME_LIQUID;
+    SET.wallpaper_style=7;
     if (!diskdb_save() || writes != 1 || last_lba != 2048) return 9;
     if (disk[510] != 0x55 || disk[511] != 0xAA || disk[450] != 0xFA) return 10;
     SET.installed = false;
     SET.theme = THEME_DARK;
     diskdb_load();
     if (!diskdb_present() || !SET.installed ||
-        SET.theme != THEME_LIQUID || SET.install_disk != 0) return 11;
+        SET.theme != THEME_LIQUID || SET.install_disk != 0 || SET.wallpaper_style!=7) return 11;
     disk[2048 * 512u] ^= 0x10;
     SET.installed = false;
     diskdb_load();

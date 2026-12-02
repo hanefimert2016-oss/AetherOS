@@ -22,6 +22,8 @@
  *  for ("Zorin'inkinden büyük olsun"); centred over a 70%-darkened wallpaper.
  * ============================================================================= */
 #include "falcon.h"
+#include "../boot/falcon_boot_abi.h"
+extern u32 falcon_power_hints;
 
 static bool g_open    = false;
 static i32  g_cursor  = 0;            /* 0..3, keyboard nav */
@@ -208,8 +210,9 @@ void power_menu_render(u32 frame)
     /* Header */
     {
         const char *title = T("Power options",     "Güç seçenekleri");
-        const char *sub   = T("Pick what to do — Esc to cancel",
-                              "Yapmak istediğini seç — Esc ile iptal");
+        const char *sub=(falcon_power_hints&FALCON_POWER_BAT_HINT)
+            ?T("ACPI battery hint; charge unknown","ACPI batarya izi; seviye bilinmiyor")
+            :T("Battery level unavailable","Batarya seviyesi bilinmiyor");
         i32 tw = gfx_text_width(title);
         i32 sw = gfx_text_width(sub);
         gfx_text(mx + (mw - tw) / 2, my + 26, title, PAL_TEXT);

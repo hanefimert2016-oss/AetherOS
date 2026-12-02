@@ -368,7 +368,7 @@ bool market_publish_package(const char *payload,u32 len)
     if(publish_busy){publish_status="Upload already in progress";return false;}
 #ifdef FALCON_NATIVE_MARKET
     {
-        publish_status=status_text="Export FAPP; submit reviewed source with tools/submit_app_review.py on host";
+        publish_status=status_text="Open Codedium and press F10 to submit an authenticated public review";
         return false;
     }
 #endif
@@ -452,7 +452,7 @@ void market_consume_byte(char c) {
 #endif
 #define DIRECT_HOST "raw.githubusercontent.com"
 #define DIRECT_ROOT "/hanefimert2016-oss/FalconOS-Marketplace/main/site/native/"
-static char direct_http[16384];
+static char direct_http[32768];
 static market_app_t direct_pending[MARKET_MAX];
 static const char *direct_http_body(char *data){
     if(!data || k_strncmp(data,"HTTP/1.",7)!=0 || data[9]!='2' ||
@@ -551,6 +551,7 @@ static bool direct_https_download(i32 i){
 
 void market_refresh(void) {
 #ifdef FALCON_NATIVE_MARKET
+    if(!net_connected()){catalog_fresh=false;status_text="Offline: installed apps available; connect then F5";return;}
     catalog_fresh=direct_https_refresh();
     status_text=catalog_fresh?"Native HTTPS catalog verified":!net_connected()?"No DHCP route: connect Wi-Fi/Ethernet first":"Native HTTPS catalog unavailable/invalid (cached apps intact)";
     {const char*m=catalog_fresh?"\nMARKET:CATALOG-PASS\n":"\nMARKET:CATALOG-FAIL\n";while(*m)outb(0xe9,(u8)*m++);}
