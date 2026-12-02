@@ -502,6 +502,11 @@ void long_start(u64 magic, u64 info_ptr)
         extern bool falco_image_isolation_selftest(void);
         result=falco_image_isolation_selftest()?"\nIMAGE:PASS\n":"\nIMAGE:FAIL\n";
         while(*result)outb(0xE9,(u8)*result++);
+#ifdef FALCON_QUICKJS_WORKER
+        extern bool falco_quickjs_selftest(void);
+        result=falco_quickjs_selftest()?"\nQUICKJS:PASS\n":"\nQUICKJS:FAIL\n";
+        while(*result)outb(0xE9,(u8)*result++);
+#endif
 #endif
     }
 #endif

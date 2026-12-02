@@ -50,6 +50,9 @@ bool falco_miniweb_parse_with_resources(fmw_page_t*,const char*,fmw_resource_fn,
 bool falco_miniweb_parse_viewport(fmw_page_t*,const char*,fmw_resource_fn,void*,u32);
 bool falco_miniweb_parse(fmw_page_t*,const char*);
 bool falco_miniweb_action(fmw_page_t*,u32);
+#ifdef FALCON_QUICKJS_WORKER
+bool fmw_quickjs_run(fmw_page_t*,const char*,u32);
+#endif
 u32 fmw_js_run(fmw_page_t*,const char*,u32);
 bool fmw_js_click(fmw_page_t*,u32);
 bool fmw_dom_set(fmw_page_t*,u32,const char*,const char*);

@@ -6,10 +6,10 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-#define MAX_SOURCE (64u*1024u)
-#define MAX_DOM 128u
-typedef struct {char id[32],klass[32],tag[12],text[224];} node;
-typedef struct {unsigned count;node nodes[MAX_DOM];} page;
+#include "falco_js_abi.h"
+#define MAX_SOURCE FJ_SOURCE_MAX
+#define MAX_DOM FJ_NODES
+typedef fj_page page;
 typedef struct {unsigned remaining;} quota;
 static int interrupted(JSRuntime*rt,void*opaque){(void)rt;quota*q=opaque;return q->remaining?!--q->remaining:1;}
 static int prop(JSContext*c,JSValue o,const char*k,const char*v){return JS_SetPropertyStr(c,o,k,JS_NewString(c,v));}
@@ -61,6 +61,19 @@ done:
  JS_FreeValue(c,result);JS_FreeValue(c,nodes);JS_FreeValue(c,global);JS_FreeContext(c);JS_FreeRuntime(rt);
  return ok;
 }
+#ifdef FALCO_JS_NATIVE
+__attribute__((section(".text.entry"),used,noreturn)) void falco_js_entry(void){
+    const fj_input*in=(const fj_input*)(uintptr_t)(FI_BASE+FI_INPUT);
+    fj_output*out=(fj_output*)(uintptr_t)(FI_BASE+FI_OUTPUT);
+    out->status=0;
+    if(in->size<=FJ_SOURCE_MAX&&in->page.count<=FJ_NODES){
+        out->page=in->page;
+        if(eval_page(&out->page,in->source,in->size))out->status=FJ_OK;
+    }
+    __asm__ volatile("mov $2,%%eax; int $0x80; ud2":::"rax","memory");
+    __builtin_unreachable();
+}
+#else
 int main(void){
  page p={0};p.count=2;
  strcpy(p.nodes[0].id,"status");strcpy(p.nodes[0].klass,"result");strcpy(p.nodes[0].tag,"p");strcpy(p.nodes[0].text,"initial");
@@ -82,3 +95,5 @@ int main(void){
  puts("PASS QuickJS interrupt quota, atomic snapshot rejection, no host OS module");
  return 0;
 }
+
+#endif

@@ -4,6 +4,10 @@ on:
     branches: [work/rtl8723be-wifi]
     paths:
       - 'workers/falco_quickjs_port.c'
+      - 'workers/falco_js*'
+      - 'kernel/falco_quickjs.c'
+      - 'kernel/ring3_test.c'
+      - 'Makefile'
       - '.github/workflows/falco-quickjs.yml'
   workflow_dispatch:
 permissions:
@@ -25,3 +29,22 @@ jobs:
           cc -std=gnu11 -O2 -DNDEBUG -D_GNU_SOURCE -Ibuild/quickjs-ng workers/falco_quickjs_port.c build/quickjs-ng/quickjs.c build/quickjs-ng/dtoa.c build/quickjs-ng/libregexp.c build/quickjs-ng/libunicode.c -lm -pthread -o build/falco-quickjs-reference
       - name: Execute real language and DOM bridge tests
         run: timeout 30 build/falco-quickjs-reference
+
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native compiler and UEFI tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential musl-tools nasm clang lld xorriso mtools dosfstools qemu-system-x86 ovmf python3-pil fonts-dejavu-core
+      - name: Build actual native JavaScript worker and test ISO
+        run: make -j2 iso ENABLE_RING3_TEST=1 ENABLE_FALCO_IMAGE=1 ENABLE_FALCO_JS=1 ENABLE_BOOT_GLB=0 EXTRA_CFLAGS=-DFALCON_QEMU_SANDBOX_SELFTEST
+      - name: Run real native engine and image workers under UEFI
+        run: python3 tools/qemu_ring3_e2e.py --quickjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Falco-native-QuickJS-trace
+          path: build/ring3-debug.log

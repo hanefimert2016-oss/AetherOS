@@ -195,6 +195,7 @@ global ring3_enter
 global ring3_syscall_int80
 extern ring3_syscall_dispatch
 extern ring3_syscall_action
+extern ring3_user_fs_base
 ring3_enter:
     ; User code can clobber nonvolatile registers. Preserve kernel ABI.
     mov [rel saved_ring_rsp], rsp
@@ -211,6 +212,11 @@ ring3_enter:
     mov es, ax
     mov fs, ax
     mov gs, ax
+    mov rax, [rel ring3_user_fs_base]
+    mov rdx, rax
+    shr rdx, 32
+    mov ecx, 0xc0000100
+    wrmsr
     push qword 0x23
     push rsi
     push qword 0x202       ; IF, fixed bit 1, no inherited TF/DF/IOPL

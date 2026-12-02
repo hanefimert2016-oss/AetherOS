@@ -122,6 +122,7 @@ static bool ring3_exited,ring3_yielded;
 static volatile bool sandbox_active;
 static volatile u32 sandbox_start,sandbox_budget,sandbox_result;
 u32 ring3_syscall_action;
+u64 ring3_user_fs_base;
 static void sandbox_begin(u32 ticks){sandbox_result=0;sandbox_start=g_ticks;sandbox_budget=ticks;sandbox_active=true;}
 static void sandbox_end(void){sandbox_active=false;}
 /* Return to the saved kernel stack only for faults in an active user task.
@@ -208,9 +209,10 @@ static bool fpu_begin(u64*oldcr0,u64*oldcr4){
 static void fpu_end(u64 cr0,u64 cr4){
     __asm__ volatile("fxrstor64 (%0); mov %1,%%cr4; mov %2,%%cr0"::"r"(image_fpu),"r"(cr4),"r"(cr0):"memory");
 }
-bool falco_image_decode_isolated(const u8*data,u32 bytes,u32*pixels,u32*w,u32*h){
-    if(!data||!pixels||!w||!h||!bytes||bytes>FI_INPUT_MAX||!user_nx||sandbox_active||!free_ram(FI_BASE,FI_ARENA))return false;
-    u64 code_bytes=(u64)(_binary_falco_image_worker_bin_end-_binary_falco_image_worker_bin_start);
+typedef bool (*worker_result_fn)(const void*,void*);
+static bool worker_run(const u8*start,const u8*end,u32 text_bytes,const void*prefix,u32 prefix_size,const void*data,u32 bytes,u32 output_size,u64 fs_base,worker_result_fn read_result,void*ctx){
+    if(!data||!bytes||!read_result||prefix_size>FI_INPUT_MAX||bytes>FI_INPUT_MAX||prefix_size+bytes>sizeof(fi_input)||!output_size||output_size>FI_STACK-FI_OUTPUT-4096u||text_bytes>FI_WORK||!user_nx||sandbox_active||!free_ram(FI_BASE,FI_ARENA))return false;
+    u64 code_bytes=(u64)(end-start);
     if(!code_bytes||code_bytes>FI_DATA_END)return false;
     u64 cr3;__asm__ volatile("mov %%cr3,%0":"=r"(cr3));
     u64*root=(u64*)(uintptr_t)(cr3&0x000ffffffffff000ull);
@@ -226,16 +228,16 @@ bool falco_image_decode_isolated(const u8*data,u32 bytes,u32*pixels,u32*w,u32*h)
     }
     u64 old0,old4;if(!fpu_begin(&old0,&old4))return false;
     k_memset((void*)(uintptr_t)FI_BASE,0,FI_ARENA);
-    k_memcpy((void*)(uintptr_t)FI_BASE,_binary_falco_image_worker_bin_start,(u32)code_bytes);
-    fi_input*in=(fi_input*)(uintptr_t)(FI_BASE+FI_INPUT);
-    fi_output*out=(fi_output*)(uintptr_t)(FI_BASE+FI_OUTPUT);
-    in->size=bytes;k_memcpy(in->bytes,data,bytes);
+    k_memcpy((void*)(uintptr_t)FI_BASE,start,(u32)code_bytes);
+    u8*in=(u8*)(uintptr_t)(FI_BASE+FI_INPUT);void*out=(void*)(uintptr_t)(FI_BASE+FI_OUTPUT);
+    if(prefix_size)k_memcpy(in,prefix,prefix_size);k_memcpy(in+prefix_size,data,bytes);
+    if(fs_base){u64*tls=(u64*)(uintptr_t)fs_base;tls[0]=fs_base;tls[5]=0x9d4b231a7180c500ull;}
     k_memset(image_pt,0,sizeof image_pt);
-    const u32 input_end=FI_INPUT+((sizeof(fi_input)+4095u)&~4095u);
-    const u32 output_end=FI_OUTPUT+((sizeof(fi_output)+4095u)&~4095u);
+    const u32 input_end=FI_INPUT+((prefix_size+bytes+4095u)&~4095u);
+    const u32 output_end=FI_OUTPUT+((output_size+4095u)&~4095u);
     for(u32 j=0;j<FI_ARENA/4096u;j++){
         u32 offset=j*4096u;u64 flags=0;
-        if(offset<FI_TEXT)flags=5u; /* RX */
+        if(offset<text_bytes)flags=5u; /* RX */
         else if(offset<FI_INPUT)flags=7u|(1ull<<63);
         else if(offset<input_end)flags=5u|(1ull<<63); /* input RO+NX */
         else if((offset>=FI_OUTPUT&&offset<output_end)||offset>=FI_STACK)flags=7u|(1ull<<63);
@@ -245,17 +247,47 @@ bool falco_image_decode_isolated(const u8*data,u32 bytes,u32*pixels,u32*w,u32*h)
     for(u32 j=0;j<8;j++)pd[index+j]=(u64)(uintptr_t)image_pt[j]|7u;
     __asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");
     image_job=true;ring3_exited=ring3_yielded=false;
-    sandbox_begin(300);
+    u32 fs_lo,fs_hi;__asm__ volatile("rdmsr":"=a"(fs_lo),"=d"(fs_hi):"c"(0xc0000100u));
+    ring3_user_fs_base=fs_base;sandbox_begin(300);
     ring3_enter(FI_BASE,FI_BASE+FI_ARENA-8u);
-    sandbox_end();image_job=false;
+    sandbox_end();image_job=false;ring3_user_fs_base=0;
+    __asm__ volatile("wrmsr"::"a"(fs_lo),"d"(fs_hi),"c"(0xc0000100u):"memory");
     for(u32 j=0;j<8;j++)pd[index+j]=original[j];
     pdpt[0]=p0;root[0]=r0;
     __asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");
-    bool ok=ring3_exited&&!sandbox_result&&out->status==FI_OK&&out->width&&out->height&&out->width<=FI_DIM&&out->height<=FI_DIM;
-    if(ok){*w=out->width;*h=out->height;k_memcpy(pixels,out->pixels,(*w)*(*h)*4u);}
+    bool ok=ring3_exited&&!sandbox_result&&read_result(out,ctx);
     k_memset((void*)(uintptr_t)FI_BASE,0,FI_ARENA);
     fpu_end(old0,old4);return ok;
 }
+typedef struct {u32*pixels,*w,*h;} image_result;
+static bool read_image(const void*data,void*ctx){
+    const fi_output*out=data;image_result*r=ctx;
+    if(out->status!=FI_OK||!out->width||!out->height||out->width>FI_DIM||out->height>FI_DIM)return false;
+    *r->w=out->width;*r->h=out->height;k_memcpy(r->pixels,out->pixels,out->width*out->height*4u);return true;
+}
+bool falco_image_decode_isolated(const u8*data,u32 bytes,u32*pixels,u32*w,u32*h){
+    if(!pixels||!w||!h)return false;
+    image_result result={pixels,w,h};
+    return worker_run(_binary_falco_image_worker_bin_start,_binary_falco_image_worker_bin_end,FI_TEXT,&bytes,sizeof bytes,data,bytes,sizeof(fi_output),0,read_image,&result);
+}
+#ifdef FALCON_QUICKJS_WORKER
+#include "../workers/falco_js_abi.h"
+extern const u8 _binary_falco_js_worker_bin_start[],_binary_falco_js_worker_bin_end[];
+static bool read_js(const void*data,void*ctx){
+    const fj_output*out=data;fj_output*result=ctx;
+    if(out->status!=FJ_OK||out->page.count>FJ_NODES)return false;
+    for(u32 i=0;i<out->page.count;i++){
+        bool terminated=false;
+        for(u32 j=0;j<sizeof out->page.nodes[i].text;j++)if(!out->page.nodes[i].text[j]){terminated=true;break;}
+        if(!terminated)return false;
+    }
+    k_memcpy(result,out,sizeof *result);return true;
+}
+bool falco_quickjs_isolated(const fj_input*in,fj_output*out){
+    if(!in||!out||in->size>FJ_SOURCE_MAX||in->page.count>FJ_NODES)return false;
+    return worker_run(_binary_falco_js_worker_bin_start,_binary_falco_js_worker_bin_end,FJ_TEXT,0,0,in,sizeof *in,sizeof *out,FI_BASE+FJ_TLS,read_js,out);
+}
+#endif
 #ifdef FALCON_QEMU_SANDBOX_SELFTEST
 #include "falco-image-fixtures.inc"
 bool falco_image_isolation_selftest(void){

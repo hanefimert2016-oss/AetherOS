@@ -66,6 +66,7 @@ endif
 
 ENABLE_RING3_TEST ?= 0
 ENABLE_FALCO_IMAGE ?= 0
+ENABLE_FALCO_JS ?= 0
 ifneq ($(filter 1,$(ENABLE_RING3_TEST) $(ENABLE_FALCO_IMAGE)),)
 RING3_DEFS := -DFALCON_RING3_TEST
 else
@@ -75,6 +76,13 @@ endif
 ifeq ($(ENABLE_FALCO_IMAGE),1)
 IMAGE_FLAGS := -DFALCON_IMAGE_WORKER
 IMAGE_OBJECT := $(BUILD)/falco-image-worker.o
+endif
+ifeq ($(ENABLE_FALCO_JS),1)
+ifneq ($(ENABLE_FALCO_IMAGE),1)
+$(error ENABLE_FALCO_JS requires ENABLE_FALCO_IMAGE=1)
+endif
+IMAGE_FLAGS += -DFALCON_QUICKJS_WORKER
+IMAGE_OBJECT += $(BUILD)/falco-js-worker.o
 endif
 
 # Build-time baked glTF boot sprites are generated into build/ only.
@@ -234,6 +242,22 @@ $(BUILD)/falco-image-worker.o: $(BUILD)/falco-image-worker.bin
 	objcopy --rename-section .data=.rodata,alloc,load,readonly,data,contents $@
 endif
 
+ifeq ($(ENABLE_FALCO_JS),1)
+$(BUILD)/quickjs-ng/quickjs.c:
+	git init $(BUILD)/quickjs-ng
+	git -C $(BUILD)/quickjs-ng fetch --depth=1 https://github.com/quickjs-ng/quickjs.git d7215b0ad3fc2c562e8317fd9bca058fd4863804
+	git -C $(BUILD)/quickjs-ng checkout --detach FETCH_HEAD
+	git -C $(BUILD)/quickjs-ng rev-parse HEAD | grep -Fx d7215b0ad3fc2c562e8317fd9bca058fd4863804
+$(BUILD)/falco-js-worker.elf: workers/falco_quickjs_port.c workers/falco_js_libc.c workers/falco_js_abi.h workers/falco_js.ld $(BUILD)/quickjs-ng/quickjs.c
+	musl-gcc -std=gnu11 -O2 -DNDEBUG -D_GNU_SOURCE -D__wasi__=1 -DFALCO_JS_NATIVE -fno-pie -fno-stack-protector -fno-builtin -ffunction-sections -fdata-sections -mno-red-zone -mno-avx -static -nostartfiles -Wl,--gc-sections,-T,workers/falco_js.ld,-z,noexecstack -I$(BUILD)/quickjs-ng -Iworkers workers/falco_quickjs_port.c workers/falco_js_libc.c $(BUILD)/quickjs-ng/quickjs.c $(BUILD)/quickjs-ng/dtoa.c $(BUILD)/quickjs-ng/libregexp.c $(BUILD)/quickjs-ng/libunicode.c -lm -o $@
+	nm -n $@ | grep -Eq '^0000000022000000 [Tt] falco_js_entry'
+$(BUILD)/falco-js-worker.bin: $(BUILD)/falco-js-worker.elf
+	objcopy -O binary $< $@
+$(BUILD)/falco-js-worker.o: $(BUILD)/falco-js-worker.bin
+	cd $(BUILD) && ld -r -b binary falco-js-worker.bin -o falco-js-worker.o
+	objcopy --rename-section .data=.rodata,alloc,load,readonly,data,contents $@
+endif
+
 # ---- link kernel --------------------------------------------------------------
 
 $(KERNEL): $(ASM_OBJS) $(C_OBJS) $(IMAGE_OBJECT) $(TLS_OBJECTS) $(TLS_LIBRARY) linker.ld
@@ -283,6 +307,9 @@ $(ISO): $(UEFI_EFI) $(KERNEL_BIN) firmware/LICENCE.rtlwifi_firmware.txt licenses
 	cp licenses/rtl8723b-calibration-BSD-2-Clause.txt $(ISO_DIR)/licenses/
 ifeq ($(ENABLE_FALCO_IMAGE),1)
 	cp $(BUILD)/wuffs/LICENSE-MIT $(ISO_DIR)/licenses/Wuffs-MIT.txt
+endif
+ifeq ($(ENABLE_FALCO_JS),1)
+	cp $(BUILD)/quickjs-ng/LICENSE $(ISO_DIR)/licenses/QuickJS-ng-LICENSE.txt
 endif
 ifeq ($(ENABLE_BEARSSL),1)
 	cp $(TLS_PATH)/LICENSE.txt $(ISO_DIR)/licenses/BearSSL-LICENSE.txt

@@ -5,6 +5,8 @@ import shutil
 import subprocess
 import time
 import tempfile
+import sys
+need_js='--quickjs' in sys.argv
 
 debug=Path("build/ring3-debug.log")
 debug.parent.mkdir(exist_ok=True)
@@ -27,10 +29,11 @@ with tempfile.TemporaryDirectory() as tmp:
         while time.monotonic()<until:
             if proc.poll() is not None:raise RuntimeError("UEFI sandbox boot crashed: "+proc.stderr.read().decode(errors="replace")[-600:])
             content=debug.read_bytes() if debug.exists() else b""
-            if b"SANDBOX:FAIL" in content or b"IMAGE:FAIL" in content:raise AssertionError(repr(content[-1000:]))
-            if b"EUR" in content and b"SANDBOX:PASS" in content and b"IMAGE:PASS" in content:
+            if b"SANDBOX:FAIL" in content or b"IMAGE:FAIL" in content or b"QUICKJS:FAIL" in content:raise AssertionError(repr(content[-1000:]))
+            if b"EUR" in content and b"SANDBOX:PASS" in content and b"IMAGE:PASS" in content and (not need_js or b"QUICKJS:PASS" in content):
                 print("PASS UEFI CPU tests: CPL3, INT80, illegal opcode, I/O denial, guard and supervisor page faults, NX stack, RO code, timer timeout and kernel recovery")
                 print("PASS actual CPL3 PNG, JPEG, lossy and lossless WebP pixel decoding and malformed image rejection")
+                if need_js:print("PASS actual CPL3 QuickJS engine, DOM snapshot and timeout")
                 break
             time.sleep(.2)
         else:raise TimeoutError("Sandbox markers missing: "+repr(debug.read_bytes()[-1000:] if debug.exists() else b""))

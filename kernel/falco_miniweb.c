@@ -450,14 +450,33 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         if(n->button)page->buttons++;
         if(eq(node_tag,"img")||(gt>tag&&gt[-1]=='/')){cur=parent;depth--;}
     }
+#ifdef FALCON_QUICKJS_WORKER
+    /* Experimental native full-language execution, bounded text DOM.
+     * One document snapshot per navigation; event realm persistence is
+     * intentionally not emulated. No fallback to privileged execution. */
+    static char js_source[64u*1024u];u32 used=0;bool fits=true;
+    for(u32 j=0;j<script_count;j++){
+        const char*src=scripts[j];u32 n=sizes[j];
+        if(sources[j][0]){i32 got=load_resource(page,load,ctx,sources[j],true);if(got<0)continue;src=external_text;n=(u32)got;}
+        if(n>sizeof js_source-used-3u){fits=false;break;}
+        k_memcpy(js_source+used,src,n);used+=n;js_source[used++]='\n';js_source[used++]=';';js_source[used++]='\n';
+    }
+    if(!fits||(used&&!fmw_quickjs_run(page,js_source,used)))page->js_errors++;
+#else
     for(u32 j=0;j<script_count;j++){
         if(sources[j][0]){i32 n=load_resource(page,load,ctx,sources[j],true);if(n>=0)page->js_mutations+=fmw_js_run(page,external_text,(u32)n);}
         else page->js_mutations+=fmw_js_run(page,scripts[j],sizes[j]);
     }
+#endif
     return page->count>0;
 }
 bool falco_miniweb_parse_with_resources(fmw_page_t*page,const char*html,fmw_resource_fn load,void*ctx){return falco_miniweb_parse_viewport(page,html,load,ctx,1024);}
 bool falco_miniweb_parse(fmw_page_t*page,const char*html){return falco_miniweb_parse_with_resources(page,html,0,0);}
 bool falco_miniweb_action(fmw_page_t*page,u32 index){
+ #ifdef FALCON_QUICKJS_WORKER
+    if(!page||index>=page->count||!page->nodes[index].onclick[0])return false;
+    return fmw_quickjs_run(page,page->nodes[index].onclick,(u32)k_strlen(page->nodes[index].onclick));
+ #else
     return fmw_js_click(page,index);
+ #endif
 }
