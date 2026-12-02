@@ -11,7 +11,7 @@
 #define BLOCK 5120u
 typedef struct{char path[56];u32 sector,len,seq;u8 hash[32];bool present;} entry;
 static entry entries[LFS_SLOTS];
-static u8 header[512],footer[512],buffer[BLOCK];
+static u8 header[512],footer[512],buffer[BLOCK],read_buffer[BLOCK];
 static u32 cursor,capacity,sequence,used,received,blocks_written,total,current_slot;
 static bool mounted,readonly,writing;
 static i32 mounted_disk=-1;
@@ -114,15 +114,15 @@ bool lfs_finish(void){
     add(current_slot,cursor);lfs_abort();return true;
 }
 i32 lfs_read_at(const char*path,u32 offset,u8*out,u32 n){
-    if(!mounted||writing||!out||mounted_disk!=SET.install_disk)return -1;
+    if(!mounted||!out||mounted_disk!=SET.install_disk)return -1;
     i32 i=find(path);if(i<0)return -1;entry*e=&entries[i];if(offset>e->len)return -1;
     if(n>e->len-offset)n=e->len-offset;if(n>0x7fffffffu)n=0x7fffffffu;
     u32 left=n;while(left){
         u32 start=offset/512u,skip=offset%512u;
         u32 count=sectors(left>BLOCK-skip?BLOCK:skip+left);if(count>10u)count=10u;
-        if(!io(e->sector+1u+start,buffer,count,false))return -1;
+        if(!io(e->sector+1u+start,read_buffer,count,false))return -1;
         u32 take=count*512u-skip;if(take>left)take=left;
-        k_memcpy(out,buffer+skip,take);out+=take;left-=take;offset+=take;
+        k_memcpy(out,read_buffer+skip,take);out+=take;left-=take;offset+=take;
     }return(i32)n;
 }
 bool lfs_verify(const char*path){

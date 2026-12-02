@@ -10,12 +10,13 @@
 /* Files, Falco, Browser, Codedium, Discover, Notes and Settings. */
 static const i32 SHELF_APPS[SHELF_SLOTS]={1,13,14,18,2,7,3};
 static i32 shelf_cursor;
-static i32 shelf_ids[15];
+static i32 shelf_ids[64];
+static i32 shelf_first;
 static i32 shelf_count;
 static void shelf_collect(void){
     shelf_count=0;
-    for(i32 id=0;id<apps_count()&&shelf_count<15;id++)if(taskbar_pin_is_pinned(id))shelf_ids[shelf_count++]=id;
-    for(i32 j=0;j<apps_window_count()&&shelf_count<15;j++){
+    for(i32 id=0;id<apps_count()&&shelf_count<64;id++)if(taskbar_pin_is_pinned(id))shelf_ids[shelf_count++]=id;
+    for(i32 j=0;j<apps_window_count()&&shelf_count<64;j++){
         i32 id=apps_window_id(j);bool present=false;
         for(i32 i=0;i<shelf_count;i++)if(shelf_ids[i]==id)present=true;
         if(!present&&id>=0)shelf_ids[shelf_count++]=id;
@@ -187,75 +188,62 @@ static void quick_cards(void){
     if(click&&within(mx,my,bx,by+25,133,39))
         {(void)mouse_consume_click();use_app(3);}
 }
-/* Floating launcher/taskbar: keeps the existing OS-level input pipeline. */
+/* Windows-style full width taskbar; paged pins/running apps, real tray. */
 static void shelf(void){
-    const i32 W=(i32)FB.width,H=(i32)FB.height;
-    shelf_collect();
-    i32 tile=50+SET.dock_size*3;
-    if(tile>70)tile=70;
-    if(tile<46)tile=46;
-    const i32 gap=9;
-    /* Reserve two system controls and a compact tray. Shrink app tiles
-     * to fit, then rely on the overview for any non-visible windows. */
-    while(tile>40&&128+shelf_count*(tile+gap)+154>W-24)tile--;
-    const i32 ideal=128+shelf_count*(tile+gap)+154;
-    i32 w=ideal;
-    if(w>W-24)w=W-24;
-    w=W;const i32 x=0,y=H-82;
-    aero_panel(x,y,w,82,8);
-    i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
-    bool click=!window_overview&&!launchpad_is_open()&&mouse_peek_click();
-    const bool hot=within(mx,my,x+11,y+11,54,54);
-    gfx_round_rect(x+13,y+13,48,48,15,hot?PAL_ACCENT_DIM:aero_accent());
-    gfx_round_outline(x+13,y+13,48,48,15,aero_accent());
-    gfx_text_lg_centered(x+37,y+20,"F",hot?aero_accent():aero_accent_ink());
-    if(hot&&click){
-        (void)mouse_consume_click();launchpad_open();click=false;
+    i32 W=(i32)FB.width,H=(i32)FB.height,y=H-64;shelf_collect();
+    i32 mx,my;bool held;mouse_get(&mx,&my,&held);bool click=!window_overview&&!launchpad_is_open()&&mouse_peek_click();
+    u32 bg=aero_dark()?0x152536u:0xE4EDFAu;
+    gfx_rect(0,y,W,64,bg);gfx_rect(0,y,W,1,aero_line());
+    bool hot=within(mx,my,8,y+7,48,49);
+    gfx_round_rect(8,y+7,48,49,8,hot?0x2A7DDAu:0x1364C7u);
+    gfx_text_lg_centered(32,y+16,"F",0xffffffu);
+    if(click&&hot){(void)mouse_consume_click();launchpad_open();click=false;}
+    bool overview=within(mx,my,62,y+7,44,49);
+    aero_card(62,y+7,44,49,7,overview||window_overview);
+    gfx_round_outline(72,y+19,18,14,3,aero_text());gfx_round_outline(78,y+26,18,14,3,aero_text());
+    if(click&&overview){(void)mouse_consume_click();overview_set(true);click=false;}
+    i32 tray=W-176,tile=52,gap=4,left=136,room=tray-left-26,visible=room/(tile+gap);
+    if(visible<1)visible=1;
+    if(shelf_first>0&&shelf_first>=shelf_count)shelf_first=0;
+    if(shelf_cursor<shelf_first)shelf_first=shelf_cursor;
+    if(shelf_cursor>=shelf_first+visible)shelf_first=shelf_cursor-visible+1;
+    if(shelf_first<0)shelf_first=0;
+    if(shelf_count>visible){
+        aero_card(110,y+12,24,40,5,within(mx,my,110,y+12,24,40));
+        gfx_text_centered(122,y+24,"<",aero_text());
+        aero_card(tray-24,y+12,24,40,5,within(mx,my,tray-24,y+12,24,40));
+        gfx_text_centered(tray-12,y+24,">",aero_text());
+        if(click&&within(mx,my,110,y+12,24,40)){(void)mouse_consume_click();shelf_cursor=shelf_first>0?shelf_first-1:0;click=false;}
+        if(click&&within(mx,my,tray-24,y+12,24,40)){(void)mouse_consume_click();shelf_cursor=shelf_first+visible<shelf_count?shelf_first+visible:shelf_count-1;click=false;}
     }
-    const bool taskhot=within(mx,my,x+68,y+11,46,54);
-    aero_card(x+68,y+11,46,54,13,taskhot||window_overview);
-    gfx_round_outline(x+78,y+24,18,15,3,aero_text());
-    gfx_round_outline(x+85,y+31,18,15,3,aero_text());
-    char count[12];k_itoa((u32)apps_window_count(),count,10);
-    gfx_text_centered(x+91,y+49,count,aero_dim());
-    if(taskhot&&click){(void)mouse_consume_click();overview_set(true);click=false;}
-    for(i32 i=0;i<shelf_count;i++){
-        const i32 bx=x+128+i*(tile+gap);
-        if(bx+tile>x+w-151)break;
-        const i32 id=shelf_ids[i];
-        const bool hover=within(mx,my,bx,y+10,tile,54);
-        const bool running=apps_is_open(id)||apps_minimized()==id;
-        if(hover||running||i==shelf_cursor)
-            aero_card(bx,y+10,tile,53,15,hover||apps_active()==id);
-        apps_draw_icon(id,bx+tile/2,y+37);
-        if(running)
-            gfx_round_rect(bx+tile/2-11,y+65,22,4,2,
-                apps_active()==id?aero_accent():aero_dim());
-        if(hover&&!window_overview&&!launchpad_is_open()&&mouse_consume_right()){taskbar_pin_toggle(id);return;}
-        if(hover&&click){
-            (void)mouse_consume_click();
-            if(apps_active()==id)apps_window_minimize();else use_app(id);
-            click=false;
+    for(i32 k=0;k<visible&&shelf_first+k<shelf_count;k++){
+        i32 i=shelf_first+k,bx=left+k*(tile+gap),id=shelf_ids[i];bool hover=within(mx,my,bx,y+5,tile,54),running=apps_is_open(id);
+        if(hover||running||i==shelf_cursor)aero_card(bx,y+5,tile,54,7,hover||apps_active()==id);
+        apps_draw_icon(id,bx+tile/2,y+28);
+        if(running)gfx_round_rect(bx+tile/2-10,y+55,20,4,2,apps_active()==id?0x178CFFu:aero_dim());
+        if(hover&&!window_overview&&!launchpad_is_open()){
+            const char*name=apps_display_name(id);i32 tw=gfx_text_width(name)+24;if(tw>240)tw=240;
+            i32 tx=bx+tile/2-tw/2;if(tx<0)tx=0;if(tx+tw>W)tx=W-tw;
+            gfx_round_rect(tx,y-33,tw,29,6,aero_dark()?0x344961u:0xffffffu);
+            gfx_text_centered(tx+tw/2,y-27,name,aero_text());
+            if(mouse_consume_right()){taskbar_pin_toggle(id);return;}
         }
+        if(hover&&click){(void)mouse_consume_click();shelf_cursor=i;if(apps_active()==id)apps_window_minimize();else use_app(id);click=false;}
     }
-    const i32 tray=x+w-144;
-    gfx_rect(tray,y+17,1,42,aero_line());
-    gfx_circle(tray+20,y+37,6,
-        net_connected()?0x22B88Du:0xD49A43u);
-    rtc_time_t now;rtc_local(&now);
-    char clock[20],hh[8],mm[8];k_itoa(now.hour,hh,10);k_itoa(now.min,mm,10);
-    k_strcpy(clock,now.hour<10?"0":"");k_strcat(clock,hh);k_strcat(clock,":");
-    if(now.min<10)k_strcat(clock,"0");k_strcat(clock,mm);
-    gfx_text(tray+41,y+20,clock,aero_text());
-    char date[24],num[8];k_itoa(now.day,num,10);k_strcpy(date,num);
-    k_strcat(date," ");k_strcat(date,loc_month_short(now.month));
-    gfx_text(tray+41,y+44,date,aero_dim());
-    if(capture_studio_recording()){
-        gfx_circle(tray+125,y+12,5,COL_ERR);
-    }
-    if(click&&within(mx,my,tray,y+8,140,58)){
-        (void)mouse_consume_click();use_app(10);
-    }
+    gfx_rect(tray,y+10,1,44,aero_line());
+    bool nhot=within(mx,my,tray+5,y+7,44,49);
+    if(nhot)aero_card(tray+5,y+7,44,49,7,true);
+    u32 c=net_connected()?0x20ad81u:0xc98732u;
+    for(i32 i=0;i<4;i++)gfx_rect(tray+13+i*7,y+42-i*6,5,6+i*6,c);
+    if(click&&nhot){(void)mouse_consume_click();use_app(21);click=false;}
+    rtc_time_t now;rtc_local(&now);char clock[16],hh[8],mm[8];k_itoa(now.hour,hh,10);k_itoa(now.min,mm,10);
+    k_strcpy(clock,now.hour<10?"0":"");k_strcat(clock,hh);k_strcat(clock,":");if(now.min<10)k_strcat(clock,"0");k_strcat(clock,mm);
+    char date[24],num[8];k_itoa(now.day,num,10);k_strcpy(date,num);k_strcat(date," ");k_strcat(date,loc_month_short(now.month));
+    gfx_text_centered(tray+94,y+15,clock,aero_text());gfx_text_centered(tray+94,y+36,date,aero_dim());
+    if(click&&within(mx,my,tray+50,y+4,99,54)){(void)mouse_consume_click();use_app(10);click=false;}
+    if(capture_studio_recording())gfx_circle(tray+145,y+9,4,COL_ERR);
+    gfx_rect(W-15,y+8,1,48,aero_line());
+    if(within(mx,my,W-14,y,14,64)){gfx_rect_a(W-14,y,14,64,0x388FE9u,70);if(click){(void)mouse_consume_click();apps_show_desktop();}}
 }
 /* Native, live window overview: each card refers to an existing window,
  * including minimized apps outside the pinned shelf. No fake thumbnails. */

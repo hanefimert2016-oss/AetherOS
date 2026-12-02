@@ -1,0 +1,5 @@
+# WinPack and Windows-like native desktop
+
+WinPack is a real PE32/PE32+ validator and FEXE/1 binary .app.pkg creator. It enumerates actual downloaded EXEs, preserves their entire bytes and stores a SHA-256 trailer, and refuses DLLs, invalid sections and oversized inputs. It is NOT Windows compatibility or a runnable native FAPP package. F8 in Downloads opens the converter. Large packages use LFS1; small packages use JFS2 or RAM. No native PE execution is permitted. Test checks byte identity and tampering.
+
+Taskbar: compact full width, scroll/page overflow, pinned/running indicators, hover names, right click pin, live network tray click opens Network Center, date opens Calendar, show-desktop button toggles visible windows. WM: all edges/corners, drag snap preview and quadrants on sufficient resolution, corrected maximize work area, background focus/drag on first click. Shortcut storage switches from NUL-containing FSC1 to text-safe FSC2 for PFS replay. Existing built-in app IDs are preserved; still one window per app, not a fully isolated Windows process model.

@@ -29,6 +29,7 @@ extern void falcon_wifi_boot_report(char*,u32);
 #include "falco_http.h"
 #include "rtl8723be_native.h"
 #include "largefs.h"
+#include "winpack.h"
 #include "version.h"
 #include "calendar_math.h"
 #include "aeroflow.h"
@@ -41,6 +42,7 @@ static void falco_open_site(const char *address);
 static void falco_open_site_host(const char *address);
 static void chrome_input_key(i32 key);
 static void nc_wipe(void);
+static void winpack_input(i32);
 static void chrome_focus_url(void);
 static void render_browser(i32 x,i32 y,i32 w,i32 h,u32 frame);
 static void market_launch(i32 i);
@@ -54,7 +56,7 @@ static i32 builtin_app_count(void);
  * Geometry lives per window; the selected window alone receives keyboard
  * and mouse events. This is OS framebuffer code, not the web preview. */
 #define WM_MAX_WINDOWS 8
-typedef struct { i32 app, dx, dy, dw, dh; bool maximized, minimized; } wm_slot_t;
+typedef struct { i32 app, dx, dy, dw, dh; bool maximized, minimized, desktop_hidden; } wm_slot_t;
 static wm_slot_t wm_slots[WM_MAX_WINDOWS];
 static i32 wm_slot_count;
 static i32 wm_dx, wm_dy, wm_dw, wm_dh;
@@ -63,6 +65,8 @@ static i32 wm_drag_grab_x, wm_drag_grab_y;
 static i32 wm_resize_grab_x, wm_resize_grab_y;
 static i32 wm_resize_start_w, wm_resize_start_h;
 static i32 wm_resize_left,wm_resize_top;
+static u8 wm_resize_edges;
+static i32 wm_snap_hint;
 static bool wm_window_rect(i32*,i32*,i32*,i32*);
 
 static bool wm_click_enabled(void) {
@@ -92,10 +96,10 @@ static void wm_raise(i32 index) {
     if (index<0||index>=wm_slot_count)return;
     wm_store_top();
     if(index==wm_slot_count-1){
-        wm_slots[index].minimized=false;wm_load_top();return;
+        wm_slots[index].minimized=false;wm_slots[index].desktop_hidden=false;wm_load_top();return;
     }
     wm_slot_t raised=wm_slots[index];
-    raised.minimized=false;
+    raised.minimized=false;raised.desktop_hidden=false;
     for(i32 j=index;j<wm_slot_count-1;j++) wm_slots[j]=wm_slots[j+1];
     wm_slots[wm_slot_count-1]=raised;
     wm_load_top();
@@ -106,7 +110,7 @@ static void wm_minimize_top(void) {
     if(wm_slot_count<=0 || active_app<0)return;
     wm_store_top();
     wm_slot_t hidden=wm_slots[wm_slot_count-1];
-    hidden.minimized=true;
+    hidden.minimized=true;hidden.desktop_hidden=false;
     for(i32 j=wm_slot_count-1;j>0;j--)wm_slots[j]=wm_slots[j-1];
     wm_slots[0]=hidden;
     minimized_app=hidden.app;
@@ -115,11 +119,14 @@ static void wm_minimize_top(void) {
 }
 void apps_window_minimize(void){wm_minimize_top();}
 void apps_show_desktop(void){
-    wm_store_top();
-    for(i32 j=0;j<wm_slot_count;j++)wm_slots[j].minimized=true;
-    if(active_app>=0)minimized_app=active_app;
-    wm_load_top();
-    wm_dragging=wm_resizing=false;
+    wm_store_top();bool visible=false;for(i32 j=0;j<wm_slot_count;j++)if(!wm_slots[j].minimized)visible=true;
+    if(visible){for(i32 j=0;j<wm_slot_count;j++)if(!wm_slots[j].minimized){wm_slots[j].minimized=true;wm_slots[j].desktop_hidden=true;}}
+    else{
+        for(i32 j=0;j<wm_slot_count;j++)if(wm_slots[j].desktop_hidden){wm_slots[j].desktop_hidden=false;wm_slots[j].minimized=false;}
+        /* Restore focus to the top visible window. */
+        for(i32 j=wm_slot_count-1;j>=0;j--)if(!wm_slots[j].minimized){wm_raise(j);break;}
+    }
+    wm_load_top();wm_dragging=wm_resizing=false;wm_snap_hint=0;
 }
 i32 apps_window_count(void) {return wm_slot_count;}
 i32 apps_window_id(i32 j){return j>=0&&j<wm_slot_count?wm_slots[j].app:-1;}
@@ -184,6 +191,7 @@ static void apps_open_window(i32 app) {
 void apps_close(void) {
     if(active_app==21)nc_wipe();
     if(wm_slot_count>0&&active_app>=0)wm_slot_count--;
+    if(minimized_app==active_app)minimized_app=-1;
     wm_load_top();
     wm_dragging=wm_resizing=false;
 }
@@ -4384,6 +4392,7 @@ static i32 web_download_list(i32 wanted,char*name,u32*bytes,const char**where){
 static void chrome_input_key(i32 key){
     if(web_downloads){
         if(key==KEY_ESC||key==KEY_F9){web_downloads=false;return;}
+        if(key==KEY_F8){apps_open(22);return;}
         i32 count=web_download_list(-1,0,0,0);
         if(key==KEY_UP&&web_dl_cursor>0)web_dl_cursor--;
         if(key==KEY_DOWN&&web_dl_cursor+1<count)web_dl_cursor++;
@@ -4510,7 +4519,7 @@ static i32 browser_miniweb_layout(i32 x,i32 y,i32 w,i32 h,bool paint){
 }
 static void render_web_downloads(i32 x,i32 y,i32 w,i32 h){
     if(w<220||h<120)return;gfx_rect(x,y,w,h,0xf0f5fbu);gfx_text_lg(x+16,y+14,"Downloads",0x163b65u);
-    gfx_text(x+16,y+48,"Up / Down | F9 or Esc: Back",0x345678u);
+    gfx_text(x+16,y+48,"Up / Down | F8: WinPack | F9: Back",0x345678u);
     i32 rows=(h-98)/32;if(rows<1)rows=1;i32 count=web_download_list(-1,0,0,0);
     if(web_dl_cursor>=count)web_dl_cursor=count?count-1:0;if(web_dl_cursor<web_dl_scroll)web_dl_scroll=web_dl_cursor;
     if(web_dl_cursor>=web_dl_scroll+rows)web_dl_scroll=web_dl_cursor-rows+1;
@@ -5684,6 +5693,103 @@ static void render_network_center(i32 x,i32 y,i32 w,i32 h,u32 frame){
     gfx_text(x+20,y+h-24,T("Scan disconnects current Wi-Fi. Passwords are not saved to disk.","Tarama mevcut Wi-Fi'yi keser. Parola diske kaydedilmez."),aero_dim());
 }
 
+/* WinPack application: real source enumeration and PE validation. Output
+ * is a byte-preserving FEXE/1 .app.pkg, never a runnable native FAPP. */
+static i32 wp_selected,wp_scroll;
+static char wp_status[120]="Select a downloaded Windows EXE, Enter to inspect, F8 to package";
+static u8 wp_source[FH_BODY],wp_output[FH_BODY];
+typedef struct{char path[SHFS_PATH];u32 size;bool large;} wp_src;
+typedef struct{bool large;u32 used;} wp_dst;
+static bool suffix_exe(const char*s){
+    u32 n=(u32)k_strlen(s);if(n<4||s[n-4]!='.')return false;
+    return (s[n-3]=='e'||s[n-3]=='E')&&(s[n-2]=='x'||s[n-2]=='X')&&(s[n-1]=='e'||s[n-1]=='E');
+}
+static i32 wp_list(i32 wanted,char*path,u32*len,const char**store){
+    i32 total=web_download_list(-1,0,0,0),count=0;
+    for(i32 i=0;i<total;i++){char p[SHFS_PATH];u32 n;const char*w;
+        if(!web_download_list(i,p,&n,&w)||!suffix_exe(p))continue;
+        if(count++==wanted){k_strcpy(path,p);*len=n;*store=w;return count;}
+    }return count;
+}
+static bool wp_open(wp_src*s,const char*path,u32 n,const char*store){
+    k_strcpy(s->path,path);s->size=n;s->large=k_strcmp(store,"LFS")==0;
+    if(s->large)return true;
+    if(n>sizeof wp_source)return false;
+    if(k_strcmp(store,"Files")==0){shfs_ent_t*f=shfs_lookup(path);if(!f||f->is_dir||f->len!=n)return false;k_memcpy(wp_source,f->data,n);return true;}
+    if(k_strcmp(store,"Disk")==0)return jfs_read(path,wp_source,sizeof wp_source)==(i32)n;
+    for(u32 i=0;i<4;i++)if(web_ram[i].used&&web_ram[i].size==n&&k_strcmp(web_ram[i].path,path)==0){k_memcpy(wp_source,web_ram[i].data,n);return true;}
+    return false;
+}
+static i32 wp_read(void*ctx,u32 off,u8*p,u32 n){
+    wp_src*s=ctx;if(off>s->size||n>s->size-off)return -1;
+    if(s->large)return lfs_read_at(s->path,off,p,n);k_memcpy(p,wp_source+off,n);return (i32)n;
+}
+static bool wp_write(void*ctx,const u8*p,u32 n){
+    wp_dst*d=ctx;
+    i32 key;while((key=kbd_poll())!=-1)if(key==KEY_ESC)return false;
+    if(d->large){if(!lfs_append(p,n))return false;}else{
+        if(n>sizeof wp_output-d->used)return false;k_memcpy(wp_output+d->used,p,n);
+    }d->used+=n;return true;
+}
+static bool wp_exists(const char*p){
+    if(shfs_lookup(p)||jfs_lookup_size(p,0)||lfs_exists(p))return true;
+    for(u32 i=0;i<4;i++)if(web_ram[i].used&&k_strcmp(web_ram[i].path,p)==0)return true;return false;
+}
+static void wp_action(bool convert){
+    char path[SHFS_PATH];u32 n;const char*store;
+    if(wp_selected<0||wp_selected>=wp_list(-1,0,0,0)||!wp_list(wp_selected,path,&n,&store)){k_strcpy(wp_status,"No downloaded EXE selected");return;}
+    wp_src src;pe_info_t pe;
+    if(!wp_open(&src,path,n,store)||!winpack_pe(wp_read,&src,n,&pe)){k_strcpy(wp_status,"Invalid or unsupported x86/x64 Windows PE executable");return;}
+    if(!convert){char num[16];k_strcpy(wp_status,pe.x64?"Valid PE32+ x64 EXE | sections: ":"Valid PE32 x86 EXE | sections: ");k_itoa(pe.sections,num,10);k_strcat(wp_status,num);k_strcat(wp_status," | F8 to package");return;}
+    const char*name=path+23;u32 len=(u32)k_strlen(name);
+    if(len<5||len-4+8>32||n>LFS_MAX_BYTES-FEXE_HEADER-FEXE_TRAILER){k_strcpy(wp_status,"Name or package size exceeds format limit");return;}
+    char dest[SHFS_PATH];k_strcpy(dest,"/home/falcon/Downloads/");u32 off=(u32)k_strlen(dest);
+    for(u32 i=0;i<len-4;i++)dest[off+i]=name[i];dest[off+len-4]=0;k_strcat(dest,".app.pkg");
+    if(wp_exists(dest)){k_strcpy(wp_status,"Package already exists; no overwrite");return;}
+    if(src.large&&!lfs_verify(src.path)){k_strcpy(wp_status,"Source disk SHA-256 verification failed");return;}
+    u32 total=n+FEXE_HEADER+FEXE_TRAILER;wp_dst dst={total>FH_BODY,0};
+    if(dst.large&&!lfs_begin(dest,total)){k_strcpy(wp_status,"Large package requires free FalconFS disk");return;}
+    if(!winpack_create(wp_read,&src,n,name,wp_write,&dst)||dst.used!=total){if(dst.large)lfs_abort();k_strcpy(wp_status,"Packaging cancelled or failed");return;}
+    if(dst.large){if(!lfs_finish()){k_strcpy(wp_status,"Package commit failed");return;}}
+    else if(!jfs_ready()||!jfs_write(dest,wp_output,total)){
+        i32 slot=-1;for(i32 i=0;i<4;i++)if(!web_ram[i].used){slot=i;break;}
+        if(slot<0){k_strcpy(wp_status,"No package storage space");return;}
+        k_strcpy(web_ram[slot].path,dest);web_ram[slot].size=total;k_memcpy(web_ram[slot].data,wp_output,total);web_ram[slot].used=true;
+    }
+    k_strcpy(wp_status,"FEXE/1 .app.pkg created in Downloads; Windows runtime not implemented");
+}
+static void winpack_input(i32 key){
+    i32 count=wp_list(-1,0,0,0);
+    if(key==KEY_UP&&wp_selected>0)wp_selected--;
+    if(key==KEY_DOWN&&wp_selected+1<count)wp_selected++;
+    if(key==KEY_F5){wp_selected=wp_scroll=0;k_strcpy(wp_status,"Download list refreshed");}
+    if(key==KEY_ENTER)wp_action(false);
+    if(key==KEY_F8)wp_action(true);
+}
+static void render_winpack(i32 x,i32 y,i32 w,i32 h,u32 frame){
+    (void)frame;gfx_rect(x+2,y,w-4,h-3,aero_dark()?0x182438u:0xEDF3FFu);
+    gfx_text_lg(x+20,y+14,"WinPack",aero_text());
+    gfx_text(x+20,y+52,"Windows EXE -> FalconOS FEXE/1 .app.pkg",aero_dim());
+    gfx_text(x+20,y+75,"Preserves original PE bytes; does not execute Windows code.",aero_dim());
+    i32 mx,my;bool held;mouse_get(&mx,&my,&held);
+    i32 bw=(w-48)/2;const char*buttons[]={"Inspect / Enter","Package / F8"};
+    for(i32 i=0;i<2;i++){i32 bx=x+20+i*(bw+8);aero_card(bx,y+102,bw,36,8,false);gfx_text_centered(bx+bw/2,y+112,buttons[i],aero_text());
+        if(wm_click_enabled()&&mx>=bx&&mx<bx+bw&&my>=y+102&&my<y+138){(void)mouse_consume_click();wp_action(i==1);return;}}
+    i32 count=wp_list(-1,0,0,0),rows=(h-202)/34;if(rows<1)rows=1;
+    if(wp_selected>=count)wp_selected=count?count-1:0;
+    if(wp_selected<wp_scroll)wp_scroll=wp_selected;if(wp_selected>=wp_scroll+rows)wp_scroll=wp_selected-rows+1;
+    for(i32 i=0;i<rows&&i+wp_scroll<count;i++){char p[SHFS_PATH],num[16],label[48];u32 n;const char*store;
+        wp_list(i+wp_scroll,p,&n,&store);i32 yy=y+150+34*i;
+        aero_card(x+20,yy,w-40,30,6,i+wp_scroll==wp_selected);
+        gfx_text(x+30,yy+7,p+23,aero_text());k_itoa(n/1024u,num,10);k_strcpy(label,num);k_strcat(label," KiB ");k_strcat(label,store);
+        if(w>430)gfx_text(x+w-150,yy+7,label,aero_dim());
+        if(wm_click_enabled()&&mx>=x+20&&mx<x+w-20&&my>=yy&&my<yy+30){(void)mouse_consume_click();wp_selected=i+wp_scroll;return;}
+    }
+    if(!count)gfx_text(x+20,y+160,"Download an .exe with Browser F7 first.",aero_dim());
+    gfx_text(x+20,y+h-38,wp_status,aero_text());
+    gfx_text(x+20,y+h-18,"FEXE packages cannot be installed as native FAPP apps.",aero_dim());
+}
+
 static app_def_t APPS[] = {
     { "Home",       "quick links",         0x3070FF, render_home,     NULL,             icon_home     },
     { "Files",      "live guest RAM files", 0xF59F1A, render_files,    files_input_key,  icon_files    },
@@ -5708,6 +5814,7 @@ static app_def_t APPS[] = {
     { "FAPP Runner","user-launched .app.pkg",0x208D66,render_fapp_runner,fapp_gui_input,icon_fapp_runner },
     { "Capture Studio","first-party screen recorder",0x346DDA,capture_studio_render,capture_studio_input,capture_studio_icon },
     { "Network Center","Wi-Fi and Ethernet",0x087EC2,render_network_center,nc_input,icon_settings },
+    { "WinPack","Windows PE package converter",0x8052CF,render_winpack,winpack_input,icon_files },
 };
 
 static i32 builtin_app_count(void) { return (i32)(sizeof APPS / sizeof *APPS); }
@@ -5717,9 +5824,9 @@ static i32 builtin_app_count(void) { return (i32)(sizeof APPS / sizeof *APPS); }
  * connected AI) are deliberately absent rather than mislabeled as working.
  * USB UVC camera is not yet implemented and is never faked.
  */
-static const i32 LAUNCH_FAVORITES[] = {1,14,21,2,4,13,18,7,3,5,20};
-static const i32 LAUNCH_SYSTEM[] = {21,3,9,4,17,18,20,5};
-static const i32 LAUNCH_ALL[] = {1,14,21,13,20,6,7,3,5,2,8,9,4,17,18,10};
+static const i32 LAUNCH_FAVORITES[] = {1,14,21,22,2,4,13,18,7,3,5,20};
+static const i32 LAUNCH_SYSTEM[] = {21,22,3,9,4,17,18,20,5};
+static const i32 LAUNCH_ALL[] = {1,14,21,22,13,20,6,7,3,5,2,8,9,4,17,18,10};
 i32 apps_launcher_count(i32 group) {
     if(group==0) return (i32)(sizeof LAUNCH_FAVORITES/sizeof *LAUNCH_FAVORITES);
     if(group==1) return (i32)(sizeof LAUNCH_SYSTEM/sizeof *LAUNCH_SYSTEM);
@@ -5791,6 +5898,7 @@ const char *apps_display_name(i32 i)
         case 17: return "Hakkında";
         case 20: return "Capture Studio";
         case 21: return "Ag Merkezi";
+        case 22: return "WinPack";
         default: return APPS[i].name;
     }
 }
@@ -5911,6 +6019,11 @@ void apps_draw_icon(i32 i,i32 cx,i32 cy){
         gfx_line(cx-6,cy+2,cx,cy+8,white);
         gfx_line(cx+6,cy+2,cx,cy+8,white);
         break;
+    case 21: /* Network Center */
+        for(i32 j=0;j<4;j++)gfx_rect(cx-11+j*6,cy+9-j*5,4,5+j*5,white);
+        break;
+    case 22: /* WinPack */
+        gfx_round_rect(cx-11,cy-11,22,22,3,white);gfx_text_centered(cx,cy-7,"EXE",0x6740b0u);break;
     case 20: /* FalconOS Capture Studio */
         gfx_round_rect(cx-12,cy-8,20,16,5,white);
         gfx_circle(cx-2,cy,5,0x204176u);
@@ -5958,7 +6071,7 @@ void apps_input_active(i32 key)
         else apps_window_snap(key==KEY_LEFT?-1:1);
         return;
     }
-    if (key == KEY_ESC) { if(active_app==21&&nc_edit){nc_wipe();return;}if(active_app==21)nc_wipe();apps_close(); return; }
+    if (key == KEY_ESC) { if(active_app==21&&nc_edit){nc_wipe();return;}if(active_app==14&&web_downloads){web_downloads=false;return;}if(active_app==21)nc_wipe();apps_close(); return; }
     if(active_app>=builtin_app_count()||active_app==FAPP_RUNNER_APP_ID){fapp_select_context(active_app);fapp_gui_input(key);return;}
     if (APPS[active_app].input) APPS[active_app].input(key);
 }
@@ -5970,8 +6083,8 @@ static bool wm_window_rect(i32 *out_x, i32 *out_y, i32 *out_w, i32 *out_h)
     if (active_app < 0) return false;
     i32 W = (i32)FB.width, H = (i32)FB.height;
     if (wm_max) {
-        *out_x=24;*out_y=48;
-        *out_w=W-48;*out_h=H-164; /* floating Shelf remains visible */
+        *out_x=4;*out_y=34;
+        *out_w=W-8;*out_h=H-102; /* new full-width taskbar remains visible */
         return true;
     }
     i32 ww = W - 280; if (ww > 1180) ww = 1180; if (ww < 600) ww = 600;
@@ -5980,13 +6093,13 @@ static bool wm_window_rect(i32 *out_x, i32 *out_y, i32 *out_w, i32 *out_h)
     if (ww < 480) ww = 480;
     if (wh < 300) wh = 300;
     if (ww > W - 32) ww = W - 32;
-    if (wh > H - 142) wh = H - 142;
+    if (wh > H - 102) wh = H - 102;
     i32 wx = (W - ww) / 2 + wm_dx;
     i32 wy = (H - wh) / 2 - 10 + wm_dy;
     if (wx < 4)  wx = 4;
     if (wy < 32) wy = 32;
     if (wx + ww > W - 4) wx = W - 4 - ww;
-    if (wy + wh > H - 106) wy = H - 106 - wh;
+    if (wy + wh > H - 68) wy = H - 68 - wh;
     *out_x = wx; *out_y = wy; *out_w = ww; *out_h = wh;
     return true;
 }
@@ -6000,18 +6113,18 @@ static void wm_set_rect(i32 x,i32 y,i32 w,i32 h){
     if(w<480)w=480;
     if(h<300)h=300;
     if(w>W-32)w=W-32;
-    if(h>H-142)h=H-142;
+    if(h>H-102)h=H-102;
     if(x<4)x=4;
     if(y<32)y=32;
     if(x+w>W-4)x=W-4-w;
-    if(y+h>H-106)y=H-106-h;
+    if(y+h>H-68)y=H-68-h;
     wm_max=false;wm_dw=w-basew;wm_dh=h-baseh;
     wm_dx=x-(W-w)/2;wm_dy=y-(H-h)/2+10;
 }
 void apps_window_snap(i32 side){
     if(active_app<0)return;
     i32 W=(i32)FB.width,H=(i32)FB.height,w=(W-36)/2;
-    wm_set_rect(side<0?12:W-12-w,44,w,H-162);
+    wm_set_rect(side<0?12:W-12-w,38,w,H-112);
     wm_dragging=wm_resizing=false;
 }
 
@@ -6043,6 +6156,21 @@ static bool wm_focus_click(i32 mx,i32 my) {
     return false;
 }
 
+static i32 wm_target(i32 mx,i32 my){
+    i32 W=(i32)FB.width,H=(i32)FB.height;
+    if(H>=730&&W>=1024){
+        if(mx<24&&my<72)return 3;if(mx>W-24&&my<72)return 4;
+        if(mx<24&&my>H-108)return 5;if(mx>W-24&&my>H-108)return 6;
+    }
+    if(my<38)return 7;if(mx<20)return 1;if(mx>W-20)return 2;return 0;
+}
+static void wm_target_rect(i32 hint,i32*x,i32*y,i32*w,i32*h){
+    i32 W=(i32)FB.width,H=(i32)FB.height;
+    *x=12;*y=38;*w=(W-36)/2;*h=H-112;
+    if(hint==2||hint==4||hint==6)*x=W-12-*w;
+    if(hint>=3&&hint<=6){*h=(H-118)/2;if(hint>=5)*y=H-74-*h;}
+    if(hint==7){*x=4;*y=34;*w=W-8;*h=H-102;}
+}
 bool apps_wm_handle_mouse(i32 mx, i32 my, bool left_held, bool click_edge)
 {
     if (active_app < 0) return false;
@@ -6053,21 +6181,24 @@ bool apps_wm_handle_mouse(i32 mx, i32 my, bool left_held, bool click_edge)
     /* Continue an in-flight gesture first.                              */
     if (wm_dragging) {
         if (!left_held) {
-            wm_dragging=false;
-            if(my<40)wm_max=true;
-            else if(mx<20)apps_window_snap(-1);
-            else if(mx>(i32)FB.width-20)apps_window_snap(1);
+            wm_dragging=false;i32 target=wm_target(mx,my);wm_snap_hint=0;
+            if(target==7)wm_max=true;
+            else if(target){i32 x,y,w,h;wm_target_rect(target,&x,&y,&w,&h);wm_set_rect(x,y,w,h);}
             return true;
         }
         wm_set_rect(wx+mx-wm_drag_grab_x,wy+my-wm_drag_grab_y,ww,wh);
-        wm_drag_grab_x = mx; wm_drag_grab_y = my;
+        wm_drag_grab_x = mx; wm_drag_grab_y = my;wm_snap_hint=wm_target(mx,my);
         return true;
     }
     if (wm_resizing) {
         if (!left_held) { wm_resizing = false; return true; }
-        wm_set_rect(wm_resize_left,wm_resize_top,
-                    wm_resize_start_w+mx-wm_resize_grab_x,
-                    wm_resize_start_h+my-wm_resize_grab_y);
+        i32 dx=mx-wm_resize_grab_x,dy=my-wm_resize_grab_y;
+        i32 x=wm_resize_left,y=wm_resize_top,w=wm_resize_start_w,h=wm_resize_start_h;
+        if(wm_resize_edges&1){if(dx>w-480)dx=w-480;x+=dx;w-=dx;}
+        if(wm_resize_edges&2)w+=dx;
+        if(wm_resize_edges&4){if(dy>h-300)dy=h-300;y+=dy;h-=dy;}
+        if(wm_resize_edges&8)h+=dy;
+        wm_set_rect(x,y,w,h);
         return true;
     }
 
@@ -6085,7 +6216,7 @@ bool apps_wm_handle_mouse(i32 mx, i32 my, bool left_held, bool click_edge)
 #endif
     /* Focus background windows on first click; the next click manipulates
      * their titlebar. The gesture may also start over any visible header. */
-    if (wm_focus_click(mx,my)) return true;
+    if (wm_focus_click(mx,my)) {if(!wm_window_rect(&wx,&wy,&ww,&wh))return true;}
 
     /* Match the *painted* titlebar hitboxes, including rounded corners:
      * paint uses y+7..y+37. Earlier y+5..y+35 left the bottom edge dead.
@@ -6105,15 +6236,12 @@ bool apps_wm_handle_mouse(i32 mx, i32 my, bool left_held, bool click_edge)
         }
     }
 
-    /* Resize only the actual visible bottom-right grip. */
-    if (!wm_max &&
-        mx >= wx + ww - 25 && mx < wx + ww &&
-        my >= wy + wh - 25 && my < wy + wh) {
-        wm_resizing=true;
-        wm_resize_grab_x=mx;wm_resize_grab_y=my;
-        wm_resize_start_w=ww;wm_resize_start_h=wh;
-        wm_resize_left=wx;wm_resize_top=wy;
-        return true;
+    /* Eight-way edge/corner resize. All hit targets use actual geometry. */
+    if(!wm_max&&mx>=wx&&mx<wx+ww&&my>=wy&&my<wy+wh){
+        u8 edge=0;if(mx<wx+9)edge|=1;if(mx>=wx+ww-9)edge|=2;
+        if(my<wy+5)edge|=4;if(my>=wy+wh-10)edge|=8;
+        if(mx>=wx+ww-25&&my>=wy+wh-25)edge|=10;
+        if(edge){wm_resizing=true;wm_resize_edges=edge;wm_resize_grab_x=mx;wm_resize_grab_y=my;wm_resize_start_w=ww;wm_resize_start_h=wh;wm_resize_left=wx;wm_resize_top=wy;return true;}
     }
 
     /* Drag from the complete titlebar, including its app name. Additional
@@ -6157,14 +6285,13 @@ static void wm_paint_window(u32 frame,bool focused) {
     /* AeroFlow top-level chrome. WM targets stay byte-for-byte aligned with
      * the original 40px hit rectangles; native application ABI unchanged. */
     aero_panel(wx,wy,ww,wh,12);
-    gfx_round_rect_a(wx+8,wy+5,ww-16,36,16,PAL_PANEL_HI,
-                     focused?(aero_dark()?154:165):95);
+    gfx_round_rect(wx+4,wy+4,ww-8,38,8,focused?(aero_dark()?0x233a55u:0xDCEAFFu):(aero_dark()?0x26313fu:0xE7ECF4u));
     gfx_rect(wx+13,wy+42,ww-26,1,aero_line());
-    gfx_round_rect(wx+14,wy+8,28,28,9,a->tint);
+    gfx_round_rect(wx+12,wy+6,32,32,8,a->tint);
     apps_draw_icon(active_app,wx+28,wy+22);
     gfx_text(wx+54,wy+13,apps_display_name(active_app),
              focused?aero_text():aero_dim());
-    if(focused)gfx_rect(wx+54,wy+39,88,3,aero_accent());
+    if(focused)gfx_rect(wx+5,wy+3,ww-10,2,aero_accent());
     i32 mx,my;bool down;mouse_get(&mx,&my,&down);(void)down;
     const bool hover_min=focused && mx>=wx+ww-134&&mx<wx+ww-90&&
                          my>=wy+5&&my<wy+42;
@@ -6208,4 +6335,5 @@ void apps_render_active(u32 frame) {
     }
     wm_passive_paint=false;
     wm_load_top();
+    if(wm_dragging&&wm_snap_hint){i32 x,y,w,h;wm_target_rect(wm_snap_hint,&x,&y,&w,&h);gfx_round_rect_a(x,y,w,h,8,0x278CFFu,48);gfx_round_outline(x,y,w,h,8,0x3FA8FFu);}
 }
