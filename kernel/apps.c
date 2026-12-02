@@ -195,6 +195,18 @@ void apps_close(void) {
     wm_load_top();
     wm_dragging=wm_resizing=false;
 }
+bool apps_close_id(i32 id){
+    if(id==active_app&&id>=0){apps_close();return true;}
+    wm_store_top();
+    for(i32 j=0;j<wm_slot_count;j++)if(wm_slots[j].app==id){
+        if(id==21)nc_wipe();
+        for(i32 k=j;k+1<wm_slot_count;k++)wm_slots[k]=wm_slots[k+1];
+        wm_slot_count--;wm_load_top();wm_dragging=wm_resizing=false;
+        if(minimized_app==id)minimized_app=-1;
+        return true;
+    }
+    return false;
+}
 i32 apps_active(void) {return active_app;}
 i32 apps_minimized(void) {return minimized_app;}
 void apps_close_all(void) {
@@ -6193,8 +6205,8 @@ void apps_window_snap(i32 side){
  * app shouldn't see it).                                              */
 /* Focus lower windows only when the pointer is not occluded by a
  * window above them; clicks on background chrome go to the WM. */
-static bool wm_focus_click(i32 mx,i32 my) {
-    if(wm_slot_count<2)return false;
+static i32 wm_hit_slot(i32 mx,i32 my) {
+    if(!wm_slot_count)return -1;
     wm_store_top();
     i32 selected=-1;
     for(i32 j=wm_slot_count-1;j>=0;j--) {
@@ -6209,6 +6221,11 @@ static bool wm_focus_click(i32 mx,i32 my) {
         }
     }
     wm_load_top();
+    return selected;
+}
+bool apps_window_hit(i32 mx,i32 my){return wm_hit_slot(mx,my)>=0;}
+static bool wm_focus_click(i32 mx,i32 my){
+    i32 selected=wm_hit_slot(mx,my);
     if(selected>=0&&selected<wm_slot_count-1) {
         wm_raise(selected);return true;
     }

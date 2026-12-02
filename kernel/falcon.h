@@ -846,3 +846,17 @@ void   net_tools_dispatch(const char *cmd, char *out);
 extern volatile u32 g_tick;
 
 #endif /* FALCON_H */
+
+/* Desktop context menus and focus-safe shell actions. */
+void mode_personal_reset(void);
+i32 desktop_pins_hit(i32,i32);
+bool desktop_pins_key(i32);
+void desktop_pins_reset(void);
+bool desktop_menu_active(void);
+void desktop_menu_close(void);
+void desktop_menu_show(i32,i32,i32);
+bool desktop_menu_input(i32);
+void desktop_menu_pointer(i32,i32,bool,bool);
+void desktop_menu_render(void);
+bool apps_window_hit(i32,i32);
+bool apps_close_id(i32);

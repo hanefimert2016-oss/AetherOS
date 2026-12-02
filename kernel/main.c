@@ -640,6 +640,7 @@ void long_start(u64 magic, u64 info_ptr)
         if (!lockscreen_is_unlocked()) {
             /* Network is device-level and stays connected through lock/sleep.
              * The single PMK is volatile and cleared on explicit disconnect. */
+            mode_personal_reset();
             apps_close_all();
             if (launchpad_is_open()) launchpad_close();
             power_menu_close();
@@ -671,16 +672,19 @@ void long_start(u64 magic, u64 info_ptr)
             }
             /* F1 now opens/closes contextual Help; never exits desktop. */
             if (k == KEY_F1) {
+                desktop_menu_close();
                 if (helppanel_is_open())helppanel_close();
                 else helppanel_open();
                 continue;
             }
             if (k == KEY_F2) {
+                desktop_menu_close();
                 if (launchpad_is_open()) launchpad_close();
                 else                     launchpad_open();
                 continue;
             }
             if (k == KEY_F12) {
+                desktop_menu_close();
                 if (launchpad_is_open()) launchpad_close();
                 power_menu_open();
                 continue;

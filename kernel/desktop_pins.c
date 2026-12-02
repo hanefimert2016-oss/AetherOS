@@ -3,10 +3,15 @@
  * This is shell configuration, not an OS security boundary. */
 #include "falcon.h"
 #include "shfs.h"
+#include "aeroflow.h"
 #define LIMIT 32
 typedef struct {char key[36],label[48];u8 flags;} pin_t;
 static pin_t pins[LIMIT];
 static i32 owner=-999;
+static i32 selected=-1,last_click=-1;
+static u32 click_ms;
+static i32 popup, target=-1, choice, px,py,pw,ph;
+static char rename[48];static i32 rename_len;
 static char config[SHFS_PATH];
 static bool printable(const char *s,u32 cap){for(u32 i=0;i<cap;i++){u8 c=s[i];if(!c)return i>0;if(c<32||c==127)return false;}return false;}
 static void save(void){
@@ -20,7 +25,7 @@ static void save(void){
 }
 static void load(void){
     if(owner==SET.active_user)return;
-    owner=SET.active_user;k_memset(pins,0,sizeof pins);
+    owner=SET.active_user;selected=last_click=-1;popup=0;k_memset(pins,0,sizeof pins);
     char num[16];k_itoa(owner>=0?(u32)owner:0,num,10);
     k_strcpy(config,"/home/falcon/.shortcuts-");k_strcat(config,num);
     shfs_ent_t*f=shfs_lookup(config);
@@ -42,7 +47,7 @@ static void load(void){
         return;
     }
     const i32 defaults[]={1,14,21,22,2,4,18,7,3};
-    for(i32 i=0;i<9;i++)if(apps_shortcut_key(defaults[i],pins[i].key))pins[i].flags=2;
+    for(i32 i=0;i<9;i++)if(apps_shortcut_key(defaults[i],pins[i].key))pins[i].flags=(i<3)?3:2;
 }
 static i32 find(i32 id,bool create){
     load();char key[36];if(!apps_shortcut_key(id,key))return -1;
@@ -67,6 +72,7 @@ bool taskbar_pin_is_pinned(i32 id){i32 i=find(id,false);return i>=0&&(pins[i].fl
 const char* desktop_pin_label(i32 id){i32 i=find(id,false);return i>=0&&pins[i].label[0]?pins[i].label:apps_display_name(id);}
 bool desktop_pin_rename(i32 id,const char *label){
     if(!label||!printable(label,48))return false;
+    for(const char *s=label;*s;s++)if(*s=='|')return false;
     i32 i=find(id,true);if(i<0)return false;
     pins[i].flags|=1;k_strcpy(pins[i].label,label);save();return true;
 }
@@ -82,20 +88,132 @@ void desktop_pins_render(u32 frame){
     for(i32 i=0;i<LIMIT;i++)if(pins[i].flags&1){
         i32 id=id_for(&pins[i]);if(id<0)continue;
         i32 x,y;geometry(slot++,&x,&y);if(x+108>(i32)FB.width)break;
+        if(id==selected){gfx_round_rect_a(x,y,108,85,8,0x477CBEu,130);gfx_round_outline(x,y,108,85,8,0x76B8FFu);}
         gfx_round_rect_a(x+20,y+3,64,56,11,PAL_PANEL,220);
         apps_draw_icon(id,x+52,y+31);
-        char label[14];const char *name=desktop_pin_label(id);i32 n=0;
-        while(name[n]&&n<12){label[n]=name[n];n++;}label[n]=0;
+        char label[48];const char *name=desktop_pin_label(id);i32 n=0;
+        while(name[n]&&n<47){label[n]=name[n];n++;}label[n]=0;
+        while(n>0&&gfx_text_width(label)>104){do{n--;}while(n>0&&((u8)label[n]&0xC0u)==0x80u);label[n]=0;}
         gfx_round_rect_a(x,y+62,108,20,5,0x182C48u,180);
         gfx_text_centered(x+54,y+64,label,0xFFFFFFu);
     }
 }
-bool desktop_pins_input_click(i32 mx,i32 my){
+i32 desktop_pins_hit(i32 mx,i32 my){
     load();i32 slot=0;
     for(i32 i=0;i<LIMIT;i++)if(pins[i].flags&1){
         i32 id=id_for(&pins[i]);if(id<0)continue;
         i32 x,y;geometry(slot++,&x,&y);
-        if(mx>=x&&mx<x+108&&my>=y&&my<y+84){apps_open(id);return true;}
+        if(mx>=x&&mx<x+108&&my>=y&&my<y+84)return id;
     }
+    return -1;
+}
+
+/* The selected shortcut is independent of application/window focus. */
+bool desktop_pins_input_click(i32 mx,i32 my){
+    i32 id=desktop_pins_hit(mx,my);u32 now=pit_ms();
+    if(id<0){selected=last_click=-1;return false;}
+    bool open=id==selected&&id==last_click&&now-click_ms<=450u;
+    selected=id;last_click=open?-1:id;click_ms=now;
+    (void)mouse_consume_double();
+    if(open)apps_open(id);
+    return true;
+}
+bool desktop_menu_active(void){return popup!=0;}
+void desktop_menu_close(void){popup=0;target=-1;choice=0;rename_len=0;rename[0]=0;last_click=-1;}
+void desktop_pins_reset(void){desktop_menu_close();selected=-1;}
+static i32 rows(void){return target<0?4:(apps_is_open(target)?5:4);}
+static void place(i32 x,i32 y,i32 w,i32 h){
+    pw=w;ph=h;if(pw>(i32)FB.width-12)pw=(i32)FB.width-12;
+    px=x;py=y;if(px+pw>(i32)FB.width-6)px=(i32)FB.width-pw-6;
+    if(py+ph>(i32)FB.height-70)py=(i32)FB.height-70-ph;
+    if(px<6)px=6;if(py<36)py=36;
+}
+void desktop_menu_show(i32 id,i32 mx,i32 my){
+    load();desktop_menu_close();target=id;
+    if(id>=0&&desktop_pin_is_pinned(id))selected=id;
+    popup=1;place(mx,my,250,42+rows()*34+8);
+}
+static void begin_rename(i32 id){
+    target=id;popup=2;rename_len=0;const char*s=desktop_pin_label(id);
+    while(*s&&rename_len<47)rename[rename_len++]=*s++;
+    rename[rename_len]=0;
+    place(((i32)FB.width-400)/2,((i32)FB.height-158)/2,400,158);
+}
+static const char* item(i32 i){
+    if(target<0){switch(i){
+        case 0:return T("Open launcher","Uygulamalari ac");
+        case 1:return T("Settings","Ayarlar");
+        case 2:return T("Network center","Ag merkezi");
+        default:return T("Show desktop","Masaustunu goster");
+    }}
+    switch(i){
+        case 0:return T("Open","Ac");
+        case 1:return desktop_pin_is_pinned(target)?T("Remove shortcut","Kisayolu kaldir"):T("Add desktop shortcut","Masaustune kisayol ekle");
+        case 2:return taskbar_pin_is_pinned(target)?T("Unpin from taskbar","Gorev cubugundan kaldir"):T("Pin to taskbar","Gorev cubuguna sabitle");
+        case 3:return T("Rename shortcut","Kisayolu yeniden adlandir");
+        default:return T("Close window","Pencereyi kapat");
+    }
+}
+static void action(i32 i){
+    i32 id=target;
+    if(id>=0&&i==3){begin_rename(id);return;}
+    desktop_menu_close();
+    if(id<0){if(i==0)launchpad_open();else if(i==1)apps_open(3);else if(i==2)apps_open(21);else apps_show_desktop();return;}
+    if(i==0)apps_open(id);
+    else if(i==1){if(!desktop_pin_toggle(id)&&selected==id)selected=-1;}
+    else if(i==2)(void)taskbar_pin_toggle(id);
+    else if(i==4)(void)apps_close_id(id);
+}
+bool desktop_menu_input(i32 key){
+    if(!popup)return false;
+    if(key==KEY_ESC){desktop_menu_close();return true;}
+    if(popup==2){
+        if(key==KEY_ENTER){if(rename_len&&desktop_pin_rename(target,rename)){selected=target;desktop_menu_close();}return true;}
+        if((key=='a'||key=='A')&&(kbd_mod_state()&KMOD_CTRL)){rename_len=0;rename[0]=0;return true;}
+        if(key==KEY_BACKSPACE){if(rename_len){do{rename_len--;}while(rename_len&&((u8)rename[rename_len]&0xC0u)==0x80u);rename[rename_len]=0;}return true;}
+        char b[4];i32 n=key_to_utf8(key,b);
+        if(n>0&&rename_len+n<48&&b[0]!='|'&&(u8)b[0]>=32){for(i32 j=0;j<n;j++)rename[rename_len++]=b[j];rename[rename_len]=0;}
+        return true;
+    }
+    if(key==KEY_UP)choice=(choice+rows()-1)%rows();
+    else if(key==KEY_DOWN)choice=(choice+1)%rows();
+    else if(key==KEY_ENTER)action(choice);
+    return true;
+}
+bool desktop_pins_key(i32 key){
+    load();if(selected<0||!desktop_pin_is_pinned(selected))return false;
+    if(key==KEY_ENTER){apps_open(selected);return true;}
+    if(key==KEY_F4){begin_rename(selected);return true;}
+    if(key==KEY_DEL){(void)desktop_pin_toggle(selected);selected=last_click=-1;return true;}
     return false;
+}
+void desktop_menu_pointer(i32 mx,i32 my,bool click,bool right){
+    if(!popup)return;
+    if(right){desktop_menu_close();return;}
+    if(!click)return;
+    if(mx<px||mx>=px+pw||my<py||my>=py+ph){desktop_menu_close();return;}
+    if(popup==1&&my>=py+42&&my<py+42+rows()*34){action((my-py-42)/34);}
+    else if(popup==2&&my>=py+112){if(mx>=px+pw/2)desktop_menu_input(KEY_ENTER);else desktop_menu_close();}
+}
+void desktop_menu_render(void){
+    if(!popup)return;
+    aero_panel(px,py,pw,ph,12);
+    if(popup==2){
+        gfx_text(px+16,py+14,T("Rename shortcut","Kisayol adi"),aero_text());
+        aero_card(px+14,py+44,pw-28,43,7,true);
+        const char*s=rename;while(*s&&gfx_text_width(s)>pw-52){s++;while(((u8)*s&0xC0u)==0x80u)s++;}
+        gfx_text(px+25,py+58,s,aero_text());
+        aero_chip(px+14,py+112,pw/2-20,34,T("Cancel","Iptal"),false);
+        aero_chip(px+pw/2+4,py+112,pw/2-18,34,T("Save","Kaydet"),true);
+        return;
+    }
+    gfx_text(px+16,py+14,target<0?T("Desktop","Masaustu"):apps_display_name(target),aero_text());
+    gfx_rect(px+12,py+38,pw-24,1,aero_line());
+    i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
+    for(i32 i=0;i<rows();i++){
+        i32 y=py+42+i*34;
+        bool hot=(mx>=px&&mx<px+pw&&my>=y&&my<y+34);
+        if(hot||i==choice)aero_card(px+5,y,pw-10,32,6,hot||i==choice);
+        gfx_text(px+15,y+8,item(i),aero_text());
+    }
 }

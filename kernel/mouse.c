@@ -19,6 +19,7 @@ static volatile bool m_r  = false;
 static volatile bool m_r_edge = false;
 static volatile bool m_l_double_edge = false;
 static volatile u32  m_last_click_ms = 0;
+static volatile i32 m_last_click_x,m_last_click_y;
 
 /* Driver telemetry — surfaced in Settings ▸ Suruculer alongside the
  * keyboard / disk counters so we have one glance-able health view.    */
@@ -82,8 +83,10 @@ void mouse_receive_byte(u8 b)
         m_l_edge = true;
         m_clicks++;
         u32 now = pit_ms();
-        if (m_clicks>1&&now - m_last_click_ms < DOUBLE_CLICK_MS) m_l_double_edge = true;
-        m_last_click_ms = now;
+        i32 x=m_x+mouse_scale(dx),y=m_y-mouse_scale(dy);
+        i32 ox=x-m_last_click_x,oy=y-m_last_click_y;
+        m_l_double_edge=m_clicks>1&&now-m_last_click_ms<DOUBLE_CLICK_MS&&ox>=-8&&ox<=8&&oy>=-8&&oy<=8;
+        m_last_click_ms=now;m_last_click_x=x;m_last_click_y=y;
     }
     if (rn && !m_r) m_r_edge = true;
     m_l = ln;

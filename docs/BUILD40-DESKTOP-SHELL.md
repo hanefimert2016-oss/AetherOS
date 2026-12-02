@@ -1,0 +1,3 @@
+# Build40 desktop interaction
+
+Desktop shortcuts support selection, double click, Enter, F4 rename, Delete to remove shortcut (not application). New profiles receive three real shortcuts; existing saved pins are preserved. Right-click a shortcut/taskbar icon to open, pin/unpin, rename or close its window; right-click unused desktop for launcher/settings/network/show desktop. Context menus are modal for app input, including overlapping windows. Mouse double-click recognition now requires spatial proximity and clears the flag on unrelated presses. The PS/2 regression test covers same-target and distant clicks. Rename uses the existing per-account FSC2 storage and does not rename an executable. No separate instance of the same native app is created yet.

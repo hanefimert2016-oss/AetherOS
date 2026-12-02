@@ -22,6 +22,8 @@ int main(void){
  mouse_receive_byte(0x08);now+=100;packet(0x08,3,0);pos(545,400,false);
  mouse_receive_byte(0x08);mouse_reset_packet();packet(0x09,0,0);
  pos(545,400,true);assert(mouse_consume_click());assert(!mouse_consume_double());
+ packet(0x08,0,0);now+=100;packet(0x09,1,0);assert(mouse_consume_click());assert(mouse_consume_double());
+ packet(0x08,30,0);now+=100;packet(0x09,0,0);assert(mouse_consume_click());assert(!mouse_consume_double());
  mouse_set_protocol(3);pos(500,400,false);
  packet(0x08,7,2);pos(500,400,false);
  mouse_receive_byte(0x0f);pos(507,398,false);

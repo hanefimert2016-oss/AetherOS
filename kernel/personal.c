@@ -34,7 +34,9 @@ static u32 ink(void){return is_dark()?0xF0F5FFu:0x172E53u;}
 static u32 muted(void){return is_dark()?0xB1BCD0u:0x637794u;}
 static u32 surface(void){return is_dark()?0x29344Cu:0xFBFDFFu;}
 static void use_app(i32 id){if(id>=0&&id<apps_count())apps_open(id);}
+void mode_personal_reset(void){desktop_pins_reset();overview_set(false);}
 void mode_personal_input(i32 key){
+    if(desktop_menu_input(key))return;
     if(key==KEY_F3){overview_set(!window_overview);return;}
     if((kbd_mod_state()&(KMOD_CTRL|KMOD_ALT))==(KMOD_CTRL|KMOD_ALT)&&(key=='d'||key=='D')){
         overview_set(false);apps_show_desktop();return;
@@ -51,6 +53,7 @@ void mode_personal_input(i32 key){
         return;
     }
     if(apps_active()>=0){apps_input_active(key);return;}
+    if(desktop_pins_key(key))return;
     shelf_collect();
     if(key==KEY_LEFT&&shelf_cursor>0)shelf_cursor--;
     if(key==KEY_RIGHT&&shelf_cursor<shelf_count-1)shelf_cursor++;
@@ -103,7 +106,7 @@ static void backdrop(void){
         T("Network","Ag bagli"):T("Offline","Cevrimdisi"),aero_dim());
 }
 /* Real calendar and runtime status widgets. No placeholder weather/CPU. */
-static void real_status_widgets(void){
+static void real_status_widgets(bool input){
     const i32 W=(i32)FB.width,H=(i32)FB.height;
     if(W<1660)return; /* keep smaller monitors uncluttered */
     const i32 x=32, y=214, w=296;
@@ -121,7 +124,7 @@ static void real_status_widgets(void){
     aero_chip(x+22,y+147,w-44,39,
               T("Open calendar >","Takvimi ac >"),false);
     i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
-    if(mouse_peek_click()&&within(mx,my,x+22,y+147,w-44,39)){
+    if(input&&mouse_peek_click()&&within(mx,my,x+22,y+147,w-44,39)){
         (void)mouse_consume_click();use_app(10);return;
     }
     aero_panel(x,y+221,w,164,22);
@@ -136,10 +139,10 @@ static void real_status_widgets(void){
     gfx_text(x+22,y+327,ram,aero_text());
     gfx_text(x+22,y+352,T("Real firmware memory map","Gercek bellek haritasi"),aero_dim());
 }
-static void quick_cards(void){
+static void quick_cards(bool input){
     if(window_overview||!SET.widgets_shown||apps_active()>=0||launchpad_is_open())return;
     const i32 W=(i32)FB.width,H=(i32)FB.height;
-    real_status_widgets();
+    real_status_widgets(input);
     i32 content=W-88;
     if(content>1050)content=1050;
     const i32 x=(W-content)/2;
@@ -155,7 +158,7 @@ static void quick_cards(void){
     const i32 gap=13;
     const i32 tw=(content-gap*5)/6;
     i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
-    bool click=mouse_peek_click();
+    bool click=input&&mouse_peek_click();
     for(i32 i=0;i<6;i++){
         const i32 bx=x+i*(tw+gap);
         const bool hover=within(mx,my,bx,y+15,tw,161);
@@ -189,9 +192,9 @@ static void quick_cards(void){
         {(void)mouse_consume_click();use_app(3);}
 }
 /* Windows-style full width taskbar; paged pins/running apps, real tray. */
-static void shelf(void){
+static void shelf(bool input,bool right){
     i32 W=(i32)FB.width,H=(i32)FB.height,y=H-64;shelf_collect();
-    i32 mx,my;bool held;mouse_get(&mx,&my,&held);bool click=!window_overview&&!launchpad_is_open()&&mouse_peek_click();
+    i32 mx,my;bool held;mouse_get(&mx,&my,&held);bool click=input&&!window_overview&&!launchpad_is_open()&&mouse_peek_click();
     u32 bg=aero_dark()?0x152536u:0xE4EDFAu;
     gfx_rect(0,y,W,64,bg);gfx_rect(0,y,W,1,aero_line());
     bool hot=within(mx,my,8,y+7,48,49);
@@ -221,12 +224,12 @@ static void shelf(void){
         if(hover||running||i==shelf_cursor)aero_card(bx,y+5,tile,54,7,hover||apps_active()==id);
         apps_draw_icon(id,bx+tile/2,y+28);
         if(running)gfx_round_rect(bx+tile/2-10,y+55,20,4,2,apps_active()==id?0x178CFFu:aero_dim());
-        if(hover&&!window_overview&&!launchpad_is_open()){
+        if(input&&hover&&!window_overview&&!launchpad_is_open()){
             const char*name=apps_display_name(id);i32 tw=gfx_text_width(name)+24;if(tw>240)tw=240;
             i32 tx=bx+tile/2-tw/2;if(tx<0)tx=0;if(tx+tw>W)tx=W-tw;
             gfx_round_rect(tx,y-33,tw,29,6,aero_dark()?0x344961u:0xffffffu);
             gfx_text_centered(tx+tw/2,y-27,name,aero_text());
-            if(mouse_consume_right()){taskbar_pin_toggle(id);return;}
+            if(right){desktop_menu_show(id,mx,y-12);click=false;right=false;}
         }
         if(hover&&click){(void)mouse_consume_click();shelf_cursor=i;if(apps_active()==id)apps_window_minimize();else use_app(id);click=false;}
     }
@@ -273,39 +276,35 @@ static void draw_window_overview(void){
     if(click){(void)mouse_consume_click();if(!within(mx,my,x,y,w,h))overview_set(false);}
 }
 void mode_personal_render(u32 frame){
-    (void)frame;
-    /* A PS/2 click can arrive during expensive 2K framebuffer painting.
-     * Only drain an unhandled click if it existed BEFORE this frame began.
-     * Otherwise keep the edge queued so the next frame's WM hit-test sees it. */
-    bool click_pending_at_frame_start = mouse_peek_click();
+    static bool previous_held;
+    i32 mx,my;bool held;mouse_get(&mx,&my,&held);
+    bool pending=mouse_peek_click(),edge=pending||(held&&!previous_held);
+    previous_held=held;
+    bool overlay=launchpad_is_open()||power_menu_is_open()||helppanel_is_open();
+    bool popup=desktop_menu_active(),blocked=overlay||popup||window_overview;
+    bool right=false;
+    if(!overlay)right=mouse_consume_right();
+    if(popup&&!overlay){
+        if(pending)(void)mouse_consume_click();
+        desktop_menu_pointer(mx,my,pending,right);
+        right=false;
+    }
+    apps_window_modal(blocked);
     backdrop();
-    quick_cards();
-    /* Persistent shortcuts are user-controlled and never auto-filled. */
+    if(!blocked&&my>=34&&my<(i32)FB.height-64&&!apps_window_hit(mx,my)){
+        if(right){desktop_menu_show(desktop_pins_hit(mx,my),mx,my);right=false;blocked=true;}
+        else if(pending&&desktop_pins_input_click(mx,my)){(void)mouse_consume_click();edge=false;}
+    }
+    quick_cards(!blocked);
     if(!window_overview)desktop_pins_render(frame);
-    {
-        static bool previous_held;
-        i32 mx,my;bool held;mouse_get(&mx,&my,&held);
-        /* Preserve a click even if the PS/2 edge was consumed earlier in
-         * the frame. Held-button detection also supports drag gestures. */
-        bool edge=mouse_peek_click() || (held && !previous_held);
-        previous_held=held;
-        if(!window_overview&&apps_active()>=0&&!launchpad_is_open()) {
-            bool wm_used=apps_wm_handle_mouse(mx,my,held,edge);
-            if(edge&&wm_used)(void)mouse_consume_click();
-        }
+    if(!blocked&&apps_active()>=0){
+        bool wm_used=apps_wm_handle_mouse(mx,my,held,edge&&mouse_peek_click());
+        if(edge&&wm_used)(void)mouse_consume_click();
     }
-    if(!window_overview&&apps_active()<0&&mouse_peek_click()&&!launchpad_is_open()){
-        i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
-        if(my>70&&my<(i32)FB.height-110&&
-           (!SET.widgets_shown||!within(mx,my,
-              ((i32)FB.width-1060)/2,(i32)FB.height/2-178,
-              1060,330))){
-            if(desktop_pins_input_click(mx,my))(void)mouse_consume_click();
-        }
-    }
+    apps_window_modal(blocked||desktop_menu_active());
     apps_render_active(frame);
-    shelf();
+    shelf(!blocked,right);
     if(window_overview)draw_window_overview();
-    if(click_pending_at_frame_start && apps_active()>=0 && mouse_peek_click())
-        (void)mouse_consume_click();
+    if(desktop_menu_active()&&!overlay)desktop_menu_render();
+    if(!overlay&&pending&&mouse_peek_click())(void)mouse_consume_click();
 }
