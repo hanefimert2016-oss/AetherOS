@@ -1,0 +1,3 @@
+# Build41: real desktop verification
+
+Extend the existing no-disk installer test to finish setup using a disposable passwordless test account, capture the first desktop, inject a real QMP right button event into the PS/2 mouse, navigate the context menu, open Settings and Files as two native windows, and capture the window overview. Assert observed guest shell markers rather than mock desktop screenshots. Also preserve the held-button edge fallback and clear stale menu/right-click state before power/help overlays. This does not exercise physical touchpads, rename persistence on a real disk or multiple instances of one application.

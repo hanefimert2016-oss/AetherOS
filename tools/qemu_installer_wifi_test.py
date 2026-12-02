@@ -6,7 +6,7 @@ import socket
 import time
 from PIL import Image
 
-def send_key(monitor,key):
+def command(monitor,name,args):
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(10)
         sock.connect(str(monitor))
@@ -31,7 +31,15 @@ def send_key(monitor,key):
                         raise RuntimeError("Missing QMP response")
                     break
             execute("qmp_capabilities","cap")
-            execute("send-key","key",{"keys":[{"type":"qcode","data":key}],"hold-time":80})
+            execute(name,"action",args)
+
+def send_key(monitor,key):
+    command(monitor,"send-key",{"keys":[{"type":"qcode","data":key}],"hold-time":80})
+
+def click_right(monitor):
+    for down in (True,False):
+        command(monitor,"input-send-event",{"events":[{"type":"btn","data":{"button":"right","down":down}}]})
+        time.sleep(.2)
 
 def send_enter(monitor):
     send_key(monitor,"ret")
@@ -79,3 +87,62 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
         image.save("dist/FalconOS-Installer-After-WiFi-Skip.png")
     print("PASS: actual installer reaches Wi-Fi and skips to disk selection (no RF test)")
     if failures:raise RuntimeError("; ".join(failures))
+
+    # Finish the same no-disk, disposable VM. Explicitly create a
+    # passwordless test account: initial login must be genuine.
+    send_enter(monitor)
+    wait_step("NAME")
+    for ch in "falcon":
+        send_key(monitor,ch)
+        time.sleep(.18)
+    send_enter(monitor)
+    wait_step("PASS")
+    send_enter(monitor)
+    wait_step("PASS2")
+    send_enter(monitor)
+    wait_step("MORE")
+    send_enter(monitor)
+    def wait_marker(marker,offset=0,timeout=30):
+        until=time.monotonic()+timeout
+        while time.monotonic()<until:
+            if proc.poll() is not None:
+                raise RuntimeError("QEMU exited before "+str(marker))
+            if marker in debug.read_bytes()[offset:]:
+                time.sleep(.35)
+                return
+            time.sleep(.15)
+        raise RuntimeError("Desktop marker missing: "+str(marker)+" log "+debug.read_bytes()[-300:].decode(errors="replace"))
+    wait_marker(b"SHELL:DESKTOP\n",timeout=90)
+    capture(monitor,shot)
+    with Image.open(shot) as image:
+        image.save("dist/FalconOS-Desktop.png")
+    # QMP button events must traverse the guest PS/2 device. A real right
+    # click on unused desktop (the pointer starts in the middle) opens menu.
+    offset=len(debug.read_bytes())
+    click_right(monitor)
+    wait_marker(b"SHELL:MENU\n",offset)
+    capture(monitor,shot)
+    with Image.open(shot) as image:
+        image.save("dist/FalconOS-Desktop-Menu.png")
+    # Choose Settings in the actual context menu, then use the launcher
+    # to open Files as a second window. Assert actual WM slot counts.
+    send_key(monitor,"down")
+    time.sleep(.25)
+    offset=len(debug.read_bytes())
+    send_enter(monitor)
+    wait_marker(b"zDn1",offset)
+    send_key(monitor,"f2")
+    time.sleep(.55)
+    offset=len(debug.read_bytes())
+    send_enter(monitor)
+    wait_marker(b"zBn2",offset)
+    capture(monitor,shot)
+    with Image.open(shot) as image:
+        image.save("dist/FalconOS-Desktop-Two-Windows.png")
+    offset=len(debug.read_bytes())
+    send_key(monitor,"f3")
+    wait_marker(b"SHELL:OVERVIEW\n",offset)
+    capture(monitor,shot)
+    with Image.open(shot) as image:
+        image.save("dist/FalconOS-Desktop-Overview.png")
+    print("PASS: actual first-boot desktop, PS/2 right-click menu, two native windows and overview")

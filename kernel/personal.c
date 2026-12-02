@@ -284,6 +284,7 @@ void mode_personal_render(u32 frame){
     bool popup=desktop_menu_active(),blocked=overlay||popup||window_overview;
     bool right=false;
     if(!overlay)right=mouse_consume_right();
+    else if(!launchpad_is_open())(void)mouse_consume_right();
     if(popup&&!overlay){
         if(pending)(void)mouse_consume_click();
         desktop_menu_pointer(mx,my,pending,right);
@@ -298,13 +299,16 @@ void mode_personal_render(u32 frame){
     quick_cards(!blocked);
     if(!window_overview)desktop_pins_render(frame);
     if(!blocked&&apps_active()>=0){
-        bool wm_used=apps_wm_handle_mouse(mx,my,held,edge&&mouse_peek_click());
+        bool wm_used=apps_wm_handle_mouse(mx,my,held,edge&&(!pending||mouse_peek_click()));
         if(edge&&wm_used)(void)mouse_consume_click();
     }
     apps_window_modal(blocked||desktop_menu_active());
     apps_render_active(frame);
     shelf(!blocked,right);
     if(window_overview)draw_window_overview();
+    static bool overview_reported=false;
+    if(window_overview&&!overview_reported){const char*s="\nSHELL:OVERVIEW\n";while(*s)outb(0xE9,(u8)*s++);}
+    overview_reported=window_overview;
     if(desktop_menu_active()&&!overlay)desktop_menu_render();
     if(!overlay&&pending&&mouse_peek_click())(void)mouse_consume_click();
 }

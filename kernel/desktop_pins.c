@@ -11,6 +11,7 @@ static i32 owner=-999;
 static i32 selected=-1,last_click=-1;
 static u32 click_ms;
 static i32 popup, target=-1, choice, px,py,pw,ph;
+static bool menu_reported;
 static char rename[48];static i32 rename_len;
 static char config[SHFS_PATH];
 static bool printable(const char *s,u32 cap){for(u32 i=0;i<cap;i++){u8 c=s[i];if(!c)return i>0;if(c<32||c==127)return false;}return false;}
@@ -119,7 +120,7 @@ bool desktop_pins_input_click(i32 mx,i32 my){
     return true;
 }
 bool desktop_menu_active(void){return popup!=0;}
-void desktop_menu_close(void){popup=0;target=-1;choice=0;rename_len=0;rename[0]=0;last_click=-1;}
+void desktop_menu_close(void){menu_reported=false;popup=0;target=-1;choice=0;rename_len=0;rename[0]=0;last_click=-1;}
 void desktop_pins_reset(void){desktop_menu_close();selected=-1;}
 static i32 rows(void){return target<0?4:(apps_is_open(target)?5:4);}
 static void place(i32 x,i32 y,i32 w,i32 h){
@@ -198,6 +199,7 @@ void desktop_menu_pointer(i32 mx,i32 my,bool click,bool right){
 void desktop_menu_render(void){
     if(!popup)return;
     aero_panel(px,py,pw,ph,12);
+    if(!menu_reported){const char*s="\nSHELL:MENU\n";while(*s)outb(0xE9,(u8)*s++);menu_reported=true;}
     if(popup==2){
         gfx_text(px+16,py+14,T("Rename shortcut","Kisayol adi"),aero_text());
         aero_card(px+14,py+44,pw-28,43,7,true);

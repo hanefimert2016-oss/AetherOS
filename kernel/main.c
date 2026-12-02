@@ -714,9 +714,11 @@ void long_start(u64 magic, u64 info_ptr)
                 (void)power_menu_handle_mouse(mx, my, edge);
             } else if (mouse_peek_click() && menu_bar_power_hit(mx, my)) {
                 (void)mouse_consume_click();   /* swallow */
+                desktop_menu_close();
                 power_menu_open();
             } else if (mouse_peek_click() && main_help_glyph_hit(mx, my)) {
                 (void)mouse_consume_click();
+                desktop_menu_close();
                 if (helppanel_is_open()) helppanel_close();
                 else                     helppanel_open();
             } else if (helppanel_is_open()) {
@@ -752,6 +754,8 @@ void long_start(u64 magic, u64 info_ptr)
         draw_cursor();
 
         gfx_present();
+        static bool desktop_reported=false;
+        if(!desktop_reported){const char*s="\nSHELL:DESKTOP\n";while(*s)outb(0xE9,(u8)*s++);desktop_reported=true;}
         /* Capture exactly the COMPOSITED frame, including the real Falco
          * browser and mouse cursor, and maintain a bounded native replay. */
         capture_studio_after_present();
