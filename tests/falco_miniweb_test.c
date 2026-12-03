@@ -255,5 +255,8 @@ int main(void){
     assert(fmw_render_update(&page,hero_idx,"hero","hero",false,"opacity: 1;"));assert(fmw_render_restyle(&page));assert(node(&page,"hero")->opacity==255);
     assert(fmw_render_update(&page,hero_idx,"hero","hero",false,""));assert(fmw_render_restyle(&page));assert(node(&page,"hero")->opacity==0);
     puts("PASS range breakpoints, scoped variables, full-width grid span, invalid width retention, important cascade and real style recascade");
+    assert(falco_miniweb_parse_viewport(&page,"<style>test-app[data-state=ready] > h1{font-size:48px;color:#123456}</style><test-app id='wrapper' data-state='ready'><h1 id='real-hero'>Heading</h1></test-app>",0,0,1150));
+    assert(!strcmp(node(&page,"wrapper")->tag,"test-app")&&node(&page,"real-hero")->parent==node(&page,"wrapper")-page.nodes&&node(&page,"real-hero")->font_px==48&&node(&page,"real-hero")->color==0x123456);
+    puts("PASS native custom element ancestry and scoped CSS selector");
     return 0;
 }

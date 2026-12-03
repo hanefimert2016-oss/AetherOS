@@ -61,7 +61,9 @@ static inline unsigned fj_native_heap_bytes(void){
 #define FJ_DATA_ATTR 512u
 #define FJ_DATA_POOL (256u*1024u)
 #define FJ_COOKIE 4096u
-typedef struct {unsigned offset,size;char attrs[FJ_DATA_ATTR];} fj_data_script;
+/* Parent reference: 0=head, 1=body, >=2=native node index+2.
+ * before is the first subsequent native index in document order. */
+typedef struct {unsigned offset,size,parent_ref,before;char attrs[FJ_DATA_ATTR];} fj_data_script;
 typedef struct {unsigned offset,size;char url[FJ_MODULE_URL];} fj_module;
 typedef struct {int x,y,w,h;unsigned valid,clip;unsigned pad_top,pad_right,pad_bottom,pad_left,color,bg,font_px,opacity,display,position,inline_run;} fj_rect;
 typedef struct {unsigned offset,size,status;char url[FJ_MODULE_URL],content_type[FJ_CONTENT_TYPE];} fj_fetch;

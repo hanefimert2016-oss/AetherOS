@@ -83,7 +83,7 @@ bool falco_miniweb_action(fmw_page_t*,u32);
 #ifdef FALCON_QUICKJS_WORKER
 void fmw_quickjs_set_viewport_height(u32);
 void fmw_quickjs_set_document(const char*,u32,const char*,const char*,const char*,u32,u32);
-void fmw_quickjs_set_data_scripts(const char*const*,const u32*,const char*,u32);
+void fmw_quickjs_set_data_scripts(const char*const*,const u32*,const char*,const u32*,const u32*,u32);
 bool fmw_quickjs_run(fmw_page_t*,const char*,u32);
 /* Generated content has no executable handlers or automatic network loads. */
 bool fmw_js_append_render_node(fmw_page_t*,i32,const char*,const char*,const char*,const char*,bool);
@@ -91,6 +91,7 @@ bool fmw_quickjs_module(fmw_page_t*,const char*,u32);
 typedef i32 (*fmw_module_resource_fn)(void*,const char*,char*,u32);
 void fmw_set_module_loader(fmw_module_resource_fn,void*,const char*);
 bool fmw_quickjs_graph(fmw_page_t*,const char*,const char*,const char*,u32,const char*,fmw_module_resource_fn,void*,bool);
+bool fmw_quickjs_graph_batch(fmw_page_t*,const char*,const char (*)[1024],const char (*)[256],u32,fmw_module_resource_fn,void*);
 #endif
 u32 fmw_js_run(fmw_page_t*,const char*,u32);
 bool fmw_js_click(fmw_page_t*,u32);

@@ -961,6 +961,8 @@ static bool attr_present(const char*b,const char*end,const char*key){
     }return false;
 }
 static bool is_node(const char*t){
+    /* Autonomous custom elements participate in DOM ancestry and CSS. */
+    if(alpha(*t)){bool dash=false,valid=true;u32 len=0;for(const char*q=t;*q;q++,len++){if(*q=='-')dash=true;if(!tag_char(*q)||*q==':')valid=false;}if(dash&&valid&&len<31)return true;}
     return eq(t,"svg")||eq(t,"span")||eq(t,"strong")||eq(t,"em")||eq(t,"b")||eq(t,"i")||eq(t,"small")||eq(t,"h5")||eq(t,"h6")||eq(t,"figure")||eq(t,"figcaption")||eq(t,"details")||eq(t,"summary")||eq(t,"img")||eq(t,"video")||eq(t,"audio")||eq(t,"iframe")||eq(t,"h1")||eq(t,"h2")||eq(t,"h3")||eq(t,"p")||eq(t,"div")||
            eq(t,"section")||eq(t,"article")||eq(t,"li")||eq(t,"button")||
            eq(t,"a")||eq(t,"blockquote")||eq(t,"label")||eq(t,"h4")||eq(t,"pre")||eq(t,"code")||eq(t,"main")||eq(t,"header")||eq(t,"footer")||eq(t,"nav")||eq(t,"aside")||eq(t,"ul")||eq(t,"ol")||eq(t,"dl")||eq(t,"dt")||eq(t,"dd")||eq(t,"form")||eq(t,"table")||eq(t,"tbody")||eq(t,"thead")||eq(t,"tfoot")||eq(t,"tr")||eq(t,"td")||eq(t,"th");
@@ -1074,7 +1076,8 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
     static char integrities[FMW_SCRIPTS][256];
     static char js_attrs[FJ_NODES][FJ_ATTR],root_attrs[3][FJ_ROOT_ATTR],meta_attrs[FJ_HEAD_META][FJ_META_ATTR];
     const char*import_map=0;u32 import_map_size=0,meta_count=0;
-    static const char*data_scripts[FJ_DATA_SCRIPTS];static u32 data_sizes[FJ_DATA_SCRIPTS];static char data_attrs[FJ_DATA_SCRIPTS][FJ_DATA_ATTR];
+    static const char*data_scripts[FJ_DATA_SCRIPTS];static u32 data_sizes[FJ_DATA_SCRIPTS],data_parents[FJ_DATA_SCRIPTS],data_before[FJ_DATA_SCRIPTS];
+    bool in_body=false;static char data_attrs[FJ_DATA_SCRIPTS][FJ_DATA_ATTR];
     u32 data_count=0,data_used=0;
     k_memset(js_attrs,0,sizeof js_attrs);k_memset(root_attrs,0,sizeof root_attrs);
 #endif
@@ -1102,6 +1105,9 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         }
         if(*gt!='>')break;
         i=(u32)(gt-p)+1u;
+        #ifdef FALCON_QUICKJS_WORKER
+        if(eq(node_tag,"body"))in_body=!closing;
+        #endif
         if(!closing&&(eq(node_tag,"template")||eq(node_tag,"noscript"))){
             const char*end=find_ci(p+i,eq(node_tag,"template")?"</template>":"</noscript>");if(!end)break;i=(u32)(end-p)+11u;continue;
         }
@@ -1127,6 +1133,7 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
                     if(!src[0]&&(eq(type,"application/json")||eq(type,"application/ld+json"))){
                         if(data_count<FJ_DATA_SCRIPTS&&count<=FJ_DATA_POOL-data_used){
                             data_scripts[data_count]=p+i;data_sizes[data_count]=count;
+                            data_parents[data_count]=cur>=0?(u32)cur+2u:in_body?1u:0u;data_before[data_count]=page->count;
                             slice(data_attrs[data_count],FJ_DATA_ATTR,tag,gt);data_used+=count;data_count++;
                         }else {page->script_limits++;page->limits_hit++;}
                     }
@@ -1243,7 +1250,7 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
     }
     #ifdef FALCON_QUICKJS_WORKER
     fmw_quickjs_set_document(import_map,import_map_size,&js_attrs[0][0],&root_attrs[0][0],&meta_attrs[0][0],meta_count,viewport);
-    fmw_quickjs_set_data_scripts(data_scripts,data_sizes,&data_attrs[0][0],data_count);
+    fmw_quickjs_set_data_scripts(data_scripts,data_sizes,&data_attrs[0][0],data_parents,data_before,data_count);
     #endif
     for(u32 j=0;j<script_count;j++){
         if(!work_ok()){
@@ -1254,6 +1261,13 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         }
         const char*src=scripts[j];u32 n=sizes[j];
 #ifdef FALCON_QUICKJS_WORKER
+        if(modules[j]&&sources[j][0]&&module_base&&module_load){
+            u32 end=j+1;while(end<script_count&&modules[end]&&sources[end][0])end++;
+            if(end-j>1){
+                if(!fmw_quickjs_graph_batch(page,module_base,sources+j,integrities+j,end-j,module_load,module_ctx))page->module_scripts+=end-j;
+                j=end-1;continue;
+            }
+        }
         if(modules[j]||(module_base&&module_load)){
             /* Native HTTPS inline and external scripts use QuickJS.
              * Non-network legacy documents retain their click-state VM. */

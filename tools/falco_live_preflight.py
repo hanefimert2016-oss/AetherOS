@@ -25,7 +25,7 @@ class Node(C.Structure):
 class Page(C.Structure):
     _fields_=[("count",U),("nodes",Node*N)]
 class DataScript(C.Structure):
-    _fields_=[("offset",U),("size",U),("attrs",S*512)]
+    _fields_=[("offset",U),("size",U),("parent_ref",U),("before",U),("attrs",S*512)]
 class Fetch(C.Structure):
     _fields_=[("offset",U),("size",U),("status",U),("url",S*2048),("content_type",S*128)]
 class Rect(C.Structure):
@@ -40,6 +40,8 @@ class Input(C.Structure):
         ("data_scripts",DataScript*32),("data_pool",S*(256*1024)),("cookie",S*4096),
         ("fetches",Fetch*8),("fetch_pool",B*(512*1024)),("inline_styles",(S*384)*N),("rects",Rect*N),
         ("modules",Module*120),("pool",S*(8*1024*1024))]
+class Output(C.Structure):
+    _fields_=[("status",U),("failure",U),("fetch_pending",U),("missing",S*2048),("detail",S*768),("cookie",S*4096),("page",Page),("style_used",U),("style_off",U*N),("style_pool",S*(256*1024))]
 VOID=set("area base br col embed hr img input link meta param source track wbr".split())
 IGNORED={"head","html","body","title","style","script","template","noscript"}
 def fit(s,cap):
@@ -77,7 +79,7 @@ class Snapshot(HTMLParser):
             if tag=="body":self.body=True
             return
         if tag=="script":
-            self.capture=[a,raw,[]];return
+            self.capture=[a,raw,[],self.stack[-1][1]+2 if self.stack else 1 if self.body else 0,len(self.nodes)];return
         if tag=="meta" and not self.body:
             if len(self.metas)<32:self.metas.append(raw)
             return
@@ -104,10 +106,10 @@ class Snapshot(HTMLParser):
             if tag==self.skip[-1]:self.skip.pop()
             return
         if tag=="script" and self.capture is not None:
-            a,raw,chunks=self.capture;self.capture=None
+            a,raw,chunks,parent_ref,before=self.capture;self.capture=None
             t=(a.get("type") or "").lower();src=a.get("src") or "";body="".join(chunks)
             if t=="importmap" and not self.importmap:self.importmap=body
-            elif t in ("application/json","application/ld+json") and not src:self.data.append((raw,body))
+            elif t in ("application/json","application/ld+json") and not src:self.data.append((raw,body,parent_ref,before))
             elif t in ("","module","text/javascript","application/javascript","text/ecmascript","application/ecmascript"):self.scripts.append((src,body,t=="module"))
             return
         if tag=="body":self.body=False;return
@@ -129,10 +131,10 @@ class Snapshot(HTMLParser):
             data=self.importmap.encode()
             if len(data)>=64*1024:raise RuntimeError("import map too large")
             job.import_map=data;job.import_map_size=len(data)
-        for raw,body in self.data:
+        for raw,body,parent_ref,before in self.data:
             b=body.encode()
             if job.data_count>=32 or len(b)>256*1024-job.data_used:raise RuntimeError("JSON scripts exceed native IPC bounds")
-            d=job.data_scripts[job.data_count];d.offset=job.data_used;d.size=len(b);d.attrs=fit(raw,512)
+            d=job.data_scripts[job.data_count];d.offset=job.data_used;d.size=len(b);d.parent_ref=parent_ref;d.before=before;d.attrs=fit(raw,512)
             put(job,"data_pool",job.data_used,b,256*1024);job.data_used+=len(b);job.data_count+=1
         return job
 
@@ -172,6 +174,16 @@ def add_fetch(job,url,origin):
         status,mime,data=0,"",b""
     f.status=status;f.content_type=fit(mime,128);f.size=len(data)
     put(job,"fetch_pool",job.fetch_used,data,512*1024);job.fetch_used+=len(data);job.fetch_count+=1
+def group_scripts(scripts):
+    # Match the native parser: preserve barriers for classic/inline roots.
+    groups=[]
+    for i,(src,text,module) in enumerate(scripts):
+        if not src and not text.strip():continue
+        if module and src and groups and all(x[3] and x[1] for x in groups[-1]):
+            groups[-1].append((i,src,text,module))
+        else:groups.append([(i,src,text,module)])
+    return groups
+
 def run(binary,url,fixtures):
     origin=urlsplit(url).hostname;hosts={origin}
     if origin=="github.com":hosts.add("github.githubassets.com")
@@ -182,28 +194,44 @@ def run(binary,url,fixtures):
     failures=[];results=[]
     with tempfile.TemporaryDirectory() as tmp:
         file=Path(tmp)/"snapshot.bin"
-        for idx,(src,text,module) in enumerate(doc.scripts):
-            job=None
+        for group in group_scripts(doc.scripts):
+            idx,src,text,module=group[0];job=None
+            roots=[urljoin(url,x[1]) if x[1] else url for x in group]
             try:
-                if not src and not text.strip():continue
-                job=doc.make(url);job.module=int(module);job.root=fit(urljoin(url,src) if src else url,2048);job.external_root=int(bool(src))
-                if src:add_module(job,job.root.decode(),hosts)
-                else:
-                    b=text.encode()
-                    if len(b)>256*1024:raise RuntimeError("Inline script capacity")
+                job=doc.make(url);job.module=int(module)
+                if len(group)>1:
+                    job.root=fit(url,2048);job.external_root=0
+                    for u in dict.fromkeys(roots):add_module(job,u,hosts)
+                    b=("\n".join("import "+json.dumps(u)+";" for u in roots)).encode()
+                    if len(b)>=256*1024:raise RuntimeError("Module root list capacity")
                     job.source=b;job.size=len(b)
+                else:
+                    job.root=fit(roots[0],2048);job.external_root=int(bool(src))
+                    if src:add_module(job,job.root.decode(),hosts)
+                    else:
+                        b=text.encode()
+                        if len(b)>256*1024:raise RuntimeError("Inline script capacity")
+                        job.source=b;job.size=len(b)
                 for attempt in range(129):
                     file.write_bytes(bytes(job))
-                    r=subprocess.run([binary,"--snapshot",str(file)],capture_output=True,text=True,timeout=30)
+                    result_file=Path(tmp)/"result.bin"
+                    r=subprocess.run([binary,"--snapshot",str(file),str(result_file)],capture_output=True,text=True,timeout=30)
                     out=r.stdout.strip()
                     if r.returncode==0 and out.startswith("PASS "):
-                        results.append({"index":idx,"root":job.root.decode(),"modules":job.module_count,"status":"PASS","elapsed":out});break
+                        result=Output.from_buffer_copy(result_file.read_bytes())
+                        changed=[j for j in range(result.page.count) if result.style_off[j]]
+                        report={"index":idx,"roots":roots,"modules":job.module_count,"status":"PASS","elapsed":out,"style_changes":len(changed),"class_changes":sum(job.page.nodes[j].klass!=result.page.nodes[j].klass for j in range(min(job.page.count,result.page.count)))}
+                        if fixtures is not None:
+                            fixtures.mkdir(parents=True,exist_ok=True)
+                            (fixtures/f"{origin}-{idx}.bin").write_bytes(bytes(job))
+                            (fixtures/f"{origin}-{idx}.output.bin").write_bytes(bytes(result))
+                        results.append(report);break
                     if r.returncode==10 and out.startswith("NEED_MODULE "):add_module(job,out.split(" ",1)[1],hosts);continue
                     if r.returncode==11 and out.startswith("NEED_FETCH "):add_fetch(job,out.split(" ",1)[1],origin);continue
                     raise RuntimeError((r.stderr.strip() or out or "worker exit "+str(r.returncode))[:1500])
                 else:raise RuntimeError("Graph replay ceiling")
             except Exception as e:
-                failure={"index":idx,"root":urljoin(url,src),"error":str(e)}
+                failure={"index":idx,"roots":roots,"error":str(e)}
                 # Capture only anonymous, public page inputs; no browser cookie or credentials.
                 if job is not None and not job.cookie and fixtures is not None:
                     name=f"{origin}-{idx}.bin"
@@ -212,7 +240,7 @@ def run(binary,url,fixtures):
                     failure["offline_fixture"]=name
                 failures.append(failure)
             print(json.dumps((results[-1] if results and results[-1]["index"]==idx else failures[-1]),ensure_ascii=True),flush=True)
-    return {"url":url,"nodes":len(doc.nodes),"scripts":len(doc.scripts),"results":results,"failures":failures,"status":"FAIL" if failures else "PASS","limitations":"Host DOM approximation; no native CSS layout or QEMU"}
+    return {"url":url,"nodes":len(doc.nodes),"scripts":len(doc.scripts),"results":results,"failures":failures,"status":"FAIL" if failures else "PASS","limitations":"Grouped initial module execution on host DOM approximation; no native CSS layout or QEMU"}
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("binary");p.add_argument("--report",default="build/falco-preflight.json");p.add_argument("--fixtures",type=Path,default=None);a=p.parse_args()
     binary=str(Path(a.binary).resolve())

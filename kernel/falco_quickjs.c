@@ -6,15 +6,15 @@ static fj_input job;
 static fj_output result;
 static const char *doc_map,*doc_attrs,*doc_roots,*doc_meta;
 static u32 doc_map_size,doc_meta_count,doc_viewport,doc_data_count;
-static const char*const*doc_data;static const u32*doc_data_sizes;static const char*doc_data_attrs;
+static const char*const*doc_data;static const u32*doc_data_sizes,*doc_data_parents,*doc_data_before;static const char*doc_data_attrs;
 static char doc_cookie[FJ_COOKIE];
 static u32 doc_viewport_height;
 static fmw_box_t snapshot_boxes[FMW_NODES];
 void fmw_quickjs_set_viewport_height(u32 height){doc_viewport_height=height;}
-void fmw_quickjs_set_data_scripts(const char*const*data,const u32*sizes,const char*attrs,u32 count){doc_data=data;doc_data_sizes=sizes;doc_data_attrs=attrs;doc_data_count=count;}
+void fmw_quickjs_set_data_scripts(const char*const*data,const u32*sizes,const char*attrs,const u32*parents,const u32*before,u32 count){doc_data=data;doc_data_sizes=sizes;doc_data_attrs=attrs;doc_data_parents=parents;doc_data_before=before;doc_data_count=count;}
 void fmw_quickjs_set_document(const char*map,u32 size,const char*attrs,const char*roots,const char*meta,u32 count,u32 viewport){
     doc_map=map;doc_map_size=size;doc_attrs=attrs;doc_roots=roots;doc_meta=meta;doc_meta_count=count;doc_viewport=viewport;
-    fmw_quickjs_set_data_scripts(0,0,0,0);doc_cookie[0]=0;
+    fmw_quickjs_set_data_scripts(0,0,0,0,0,0);doc_cookie[0]=0;
 }
 extern bool falco_quickjs_isolated(const fj_input*,fj_output*);
 static u64 epoch(void){
@@ -42,7 +42,7 @@ static bool prepare(fmw_page_t*p,const char*source,u32 size,bool module){
         for(u32 i=0;i<doc_data_count;i++){
             u32 n=doc_data_sizes[i];if(n>FJ_DATA_POOL-job.data_used)return false;
             fj_data_script*d=&job.data_scripts[job.data_count++];
-            d->offset=job.data_used;d->size=n;
+            d->offset=job.data_used;d->size=n;d->parent_ref=doc_data_parents[i];d->before=doc_data_before[i];
             bounded(d->attrs,sizeof d->attrs,doc_data_attrs+i*FJ_DATA_ATTR);
             k_memcpy(job.data_pool+job.data_used,doc_data[i],n);job.data_used+=n;
         }
@@ -196,6 +196,7 @@ static bool add_fetch(fmw_page_t*p,const char*base,const char*requested){
 #endif
     return true;
 }
+static bool replay_graph(fmw_page_t*p,const char*base,fmw_module_resource_fn load,void*ctx,u32 roots,u32 external_roots);
 bool fmw_quickjs_graph(fmw_page_t*p,const char*base,const char*ref,const char*source,u32 size,const char*integrity,fmw_module_resource_fn load,void*ctx,bool module){
     bool external=ref&&ref[0];
     if(!base||!prepare(p,external?0:source,external?0:size,module))return module_fail("DOM or source capacity");
@@ -207,6 +208,26 @@ bool fmw_quickjs_graph(fmw_page_t*p,const char*base,const char*ref,const char*so
     /* Root name without query/fragment: test-only diagnostics, not credentials. */
     char safe_url[FJ_MODULE_URL];bounded(safe_url,sizeof safe_url,url);for(char*s=safe_url;*s;s++)if(*s=='?'||*s=='#'){*s=0;break;}module_detail("root",safe_url);
     if(external){job.external_root=1;if(!add_module(p,url,integrity,load,ctx))return false;}
+    return replay_graph(p,base,load,ctx,external&&module?1u:0u,external?1u:0u);
+}
+/* Adjacent external module roots share one actual ECMAScript module graph.
+ * Load and check each root integrity before evaluating any module. */
+bool fmw_quickjs_graph_batch(fmw_page_t*p,const char*base,const char (*refs)[1024],const char (*integrities)[256],u32 count,fmw_module_resource_fn load,void*ctx){
+    if(!base||!refs||!integrities||!count||count>FMW_SCRIPTS||!prepare(p,0,0,true))return module_fail("batch capacity");
+    bounded(job.root,sizeof job.root,base);bounded(job.document_url,sizeof job.document_url,base);
+    for(u32 i=0;i<count;i++){
+        char url[FH_URL];if(!fh_resolve(base,refs[i],url,sizeof url))return module_fail("root URL");
+        for(char*q=url;*q;q++){if(*q=='#'){*q=0;break;}if((u8)*q<32u||*q=='"'||*q=='\\')return module_fail("root URL quoting");}
+        bool already=false;for(u32 j=0;j<job.module_count;j++)if(!k_strcmp(job.modules[j].url,url)){already=true;fj_module*m=&job.modules[j];if(!sri_matches(integrities[i],job.pool+m->offset,m->size))return module_fail("root integrity");break;}
+        if(!already&&!add_module(p,url,integrities[i],load,ctx))return false;
+        u32 n=(u32)k_strlen(url);if(job.size+n+12u>=FJ_SOURCE_MAX)return module_fail("root list capacity");
+        k_memcpy(job.source+job.size,"import \"",8);job.size+=8;k_memcpy(job.source+job.size,url,n);job.size+=n;
+        k_memcpy(job.source+job.size,"\";\n",3);job.size+=3;job.source[job.size]=0;
+    }
+    u32 roots=job.module_count;return replay_graph(p,base,load,ctx,count,roots);
+}
+static bool replay_graph(fmw_page_t*p,const char*base,fmw_module_resource_fn load,void*ctx,u32 roots,u32 external_roots){
+    char url[FH_URL];
     for(u32 attempt=0;attempt<=FJ_MODULES+FJ_FETCH_MAX;attempt++){
         k_memset(&result,0,sizeof result);
         if(!falco_quickjs_isolated(&job,&result))return module_fail("sandbox or budget");
@@ -216,8 +237,8 @@ bool fmw_quickjs_graph(fmw_page_t*p,const char*base,const char*ref,const char*so
         }
         if(result.status==FJ_OK){
             if(!apply(p))return module_fail("DOM output validation");
-            if(external&&module)p->module_loaded++;
-            p->module_dependencies+=job.module_count-(external?1u:0u);
+            p->module_loaded+=roots;
+            p->module_dependencies+=job.module_count-external_roots;
             return true;
         }
         if(result.status==FJ_NEED_FETCH){if(!add_fetch(p,base,result.missing))return module_fail("fetch origin or budget");continue;}
