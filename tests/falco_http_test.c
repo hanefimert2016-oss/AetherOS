@@ -68,6 +68,13 @@ int main(void){
     assert(fh_headers(large,strlen(large),&i)==FH_BAD);
     assert(fh_search_url("Falcon OS & wifi",url,sizeof url)&&strstr(url,"Falcon%20OS%20%26%20wifi"));
     assert(!fh_search_url("   ",url,sizeof url));assert(!fh_search_url("text",url,8));
+    assert(fh_search_url("yt FalconOS video & test",url,sizeof url)&&!strcmp(url,"https://www.youtube.com/results?search_query=FalconOS%20video%20%26%20test"));
+    assert(fh_youtube_host("www.youtube.com")&&fh_youtube_host("youtu.be")&&!fh_youtube_host("youtube.com.attacker.invalid"));
+    assert(fh_media_kind("/clips/film.mp4?key=1")==FH_MEDIA_MP4);
+    assert(fh_media_kind("/film.MP4")==FH_MEDIA_MP4);
+    assert(fh_media_kind("/film.mp4/page")==0&&fh_media_kind("/page?x=.mp4")==0);
+    assert(fh_media_kind("/sound.aac")==FH_MEDIA_AAC);
+    puts("PASS: YouTube search URLs and exact native media routing");
     puts("PASS: 3 MiB browser framing, 4 GiB minus 512 stream length, safe search encoding");
     puts("PASS: HTTP exact framing, chunk decoding, binary bytes, secure redirects, authenticated browser EOF and truncation rejection");return 0;
 }

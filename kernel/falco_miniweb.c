@@ -749,7 +749,7 @@ static void svg_read(fmw_node_t*n,const char*tag,const char*gt,const char*begin,
     }
 }
 static bool is_node(const char*t){
-    return eq(t,"svg")||eq(t,"span")||eq(t,"strong")||eq(t,"em")||eq(t,"b")||eq(t,"i")||eq(t,"small")||eq(t,"h5")||eq(t,"h6")||eq(t,"figure")||eq(t,"figcaption")||eq(t,"details")||eq(t,"summary")||eq(t,"img")||eq(t,"h1")||eq(t,"h2")||eq(t,"h3")||eq(t,"p")||eq(t,"div")||
+    return eq(t,"svg")||eq(t,"span")||eq(t,"strong")||eq(t,"em")||eq(t,"b")||eq(t,"i")||eq(t,"small")||eq(t,"h5")||eq(t,"h6")||eq(t,"figure")||eq(t,"figcaption")||eq(t,"details")||eq(t,"summary")||eq(t,"img")||eq(t,"video")||eq(t,"audio")||eq(t,"iframe")||eq(t,"h1")||eq(t,"h2")||eq(t,"h3")||eq(t,"p")||eq(t,"div")||
            eq(t,"section")||eq(t,"article")||eq(t,"li")||eq(t,"button")||
            eq(t,"a")||eq(t,"blockquote")||eq(t,"label")||eq(t,"h4")||eq(t,"pre")||eq(t,"code")||eq(t,"main")||eq(t,"header")||eq(t,"footer")||eq(t,"nav")||eq(t,"aside")||eq(t,"ul")||eq(t,"ol")||eq(t,"dl")||eq(t,"dt")||eq(t,"dd")||eq(t,"form");
 }
@@ -892,6 +892,15 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
             declarations(&body,style,(u32)k_strlen(style));
             page->root=body;page->page_bg=body.bg;page->page_fg=body.color;continue;
         }
+        if(eq(node_tag,"source")){
+            if(cur>=0){fmw_node_t*m=&page->nodes[cur];
+                if((eq(m->tag,"video")||eq(m->tag,"audio"))&&!m->href[0]){
+                    attr(tag,gt,"src",m->href,sizeof m->href);
+                    if(k_strlen(m->href)>=(i32)sizeof m->href-1)m->href[0]=0;
+                }
+            }
+            continue;
+        }
         if(!is_node(node_tag)||page->count>=FMW_NODES||depth>=16){if(is_node(node_tag)&&(page->count>=FMW_NODES||depth>=16))page->limits_hit++;if(svg_end)i=(u32)(svg_end-p)+6u;continue;}
         i32 parent=cur;cur=(i32)page->count++;depth++;
         fmw_node_t*n=&page->nodes[cur];node_defaults(n,(i16)parent,parent>=0?page->nodes[parent].color:page->page_fg);
@@ -908,6 +917,14 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         attr(tag,gt,"class",n->klass,sizeof n->klass);
         attr(tag,gt,"onclick",n->onclick,sizeof n->onclick);
         if(eq(node_tag,"a"))attr(tag,gt,"href",n->href,sizeof n->href);
+        if(eq(node_tag,"video")||eq(node_tag,"audio")||eq(node_tag,"iframe")){
+            attr(tag,gt,"src",n->href,sizeof n->href);
+            if(k_strlen(n->href)>=(i32)sizeof n->href-1)n->href[0]=0;
+            n->onclick[0]=0;n->button=1;n->padding=8;
+            for(u32 j=0;j<4;j++)n->pad[j]=8;
+            n->bg=0xe2edffu;n->color=0x173b6du;
+            strcopy(n->text,sizeof n->text,eq(node_tag,"iframe")?"Open embedded page (link)":eq(node_tag,"video")?"Open video in Falcon Media":"Open audio in Falcon Media");
+        }
         if(eq(node_tag,"img")){
             char dim[12];attr(tag,gt,"src",n->image_src,sizeof n->image_src);attr(tag,gt,"alt",n->text,sizeof n->text);
             attr(tag,gt,"width",dim,sizeof dim);n->width=(u16)number(dim,2560);
@@ -919,7 +936,11 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         declarations(n,inline_style,(u32)k_strlen(inline_style));
         if(n->button)page->buttons++;
         if(svg_end){svg_read(n,tag,gt,p+i,svg_end);i=(u32)(svg_end-p)+6u;if(!n->svg_count)n->hidden=1;cur=parent;depth--;}
-        else if(eq(node_tag,"img")||(gt>tag&&gt[-1]=='/')){cur=parent;depth--;}
+        else if(eq(node_tag,"iframe")){
+            const char*end=find_ci(p+i,"</iframe>");
+            if(end)i=(u32)(end-p)+9u;
+            cur=parent;depth--;
+        }else if(eq(node_tag,"img")||(gt>tag&&gt[-1]=='/')){cur=parent;depth--;}
     }
 #ifdef FALCON_QUICKJS_WORKER
     /* Experimental native full-language execution, bounded text DOM.

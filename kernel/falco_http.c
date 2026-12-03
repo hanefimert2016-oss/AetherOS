@@ -159,6 +159,7 @@ bool fh_resolve(const char*base,const char*ref,char*out,u32 cap){
 /* Explicit HTTPS search destination; URL-encode every non-unreserved byte. */
 bool fh_search_url(const char*q,char*out,u32 cap){
  const char*prefix="https://en.wikipedia.org/w/index.php?search=";
+ if(q&&q[0]=='y'&&q[1]=='t'&&q[2]==' '){prefix="https://www.youtube.com/results?search_query=";q+=3;}
  if(!q||!*q||!out||!cap)return false;u32 at=0;
  while(*prefix){if(at+1>=cap)return false;out[at++]=*prefix++;}
  const char*hexes="0123456789ABCDEF";bool nonspace=false;
@@ -169,4 +170,19 @@ bool fh_search_url(const char*q,char*out,u32 cap){
   if(safe)out[at++]=(char)c;else{out[at++]='%';out[at++]=hexes[c>>4];out[at++]=hexes[c&15u];}
  }
  out[at]=0;return nonspace;
+}
+
+bool fh_youtube_host(const char*h){
+ return h&&(!k_strcmp(h,"youtube.com")||!k_strcmp(h,"www.youtube.com")||!k_strcmp(h,"m.youtube.com")||!k_strcmp(h,"youtu.be")||!k_strcmp(h,"www.youtube-nocookie.com"));
+}
+u32 fh_media_kind(const char*p){
+ if(!p)return 0;const char*e=p,*dot=0;
+ while(*e&&*e!='?'&&*e!='#'){if(*e=='/')dot=0;else if(*e=='.')dot=e;e++;}
+ if(!dot)return 0;u32 n=(u32)(e-dot);
+ if(n==4&&eqn(dot,".mp4",4))return FH_MEDIA_MP4;
+ if(n==4&&eqn(dot,".mp3",4))return FH_MEDIA_MP3;
+ if(n==4&&eqn(dot,".wav",4))return FH_MEDIA_WAV;
+ if(n==4&&eqn(dot,".aac",4))return FH_MEDIA_AAC;
+ if(n==5&&eqn(dot,".fvid",5))return FH_MEDIA_FVID;
+ return 0;
 }

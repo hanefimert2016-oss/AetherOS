@@ -192,5 +192,12 @@ int main(void){
     assert(node(&page,"n799")->color==0x123456);
     assert(!strcmp(node(&page,"large-tail")->text,"Long script passed"));
     puts("PASS: HTML beyond 3 MiB, >1024 CSS rules, >768 nodes, inline JS beyond 128 KiB");
+    assert(falco_miniweb_parse(&page,"<video id='v' controls autoplay><source src='/clip.mp4'></video><audio id='a' src='/song.aac'></audio><iframe id='y' src='https://www.youtube.com/embed/M7lc1UVf-VE'><script>document.getElementById('v').textContent='fake';</script></iframe><p id='after'>After media</p>"));
+    assert(!strcmp(node(&page,"v")->href,"/clip.mp4")&&node(&page,"v")->button);
+    assert(!strcmp(node(&page,"a")->href,"/song.aac"));
+    assert(!strcmp(node(&page,"y")->href,"https://www.youtube.com/embed/M7lc1UVf-VE"));
+    assert(!strcmp(node(&page,"after")->text,"After media")&&!strstr(node(&page,"v")->text,"fake"));
+    assert(fmw_layout_viewport(&page,800,600,boxes)>0);
+    puts("PASS: explicit video/audio sources and inert YouTube embed links; no autoplay");
     return 0;
 }

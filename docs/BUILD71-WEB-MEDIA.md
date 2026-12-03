@@ -1,0 +1,3 @@
+# Build71 web media foundation
+
+Adds explicit HTML video/audio source links, inert iframe navigation, and `yt ` search queries at the official YouTube site. Complete native certificate-verified direct media entities up to 4 MiB are type-checked and passed to the existing isolated decoders in Falcon Media, using a temporary login-scoped buffer. No autoplay, extraction of YouTube media URLs or bypass of playback restrictions. YouTube interactive playback still requires active child browsing contexts, postMessage, network-capable persistent JS, MSE/SourceBuffer, adaptive fragmented streams, wider codecs and A/V synchronization. The new unit tests cover markup and URL routing; native media playback still requires verification.

@@ -4082,6 +4082,11 @@ static bool browser_host_gateway=true;
 #endif
 static bool browser_dhcp_attempted=false;
 static char browser_result[FH_BROWSER_RAW];
+static char web_media[FH_BROWSER_RAW],web_media_path[SHFS_PATH];
+static u32 web_media_size,web_media_at,browser_media_requested;
+static i32 web_media_owner=-1;
+static char browser_media_pending[FH_URL];
+static u32 browser_media_pending_kind;
 static char browser_base[FH_URL],browser_request[FH_URL];
 static char web_history[16][FH_URL];static i32 web_count,web_pos=-1;static bool web_replay;
 static char browser_text[65536];
@@ -4340,8 +4345,48 @@ static void web_record(const char*u){
     web_count=web_pos+1;if(web_count==16){for(i32 i=1;i<16;i++)k_strcpy(web_history[i-1],web_history[i]);web_count=15;}
     web_pos=web_count++;k_strcpy(web_history[web_pos],u);
 }
+static u32 browser_media_detect(const u8*p,u32 n){
+    if(n>=12&&fm_four(p+4,"ftyp"))return FH_MEDIA_MP4;
+    if(n>=12&&fm_four(p,"RIFF")&&fm_four(p+8,"WAVE"))return FH_MEDIA_WAV;
+    if(n>=24&&fm_four(p,"FVID")&&p[4]=='1')return FH_MEDIA_FVID;
+    u32 len,rate,ch;if(falco_adts_header(p,n,&len,&rate,&ch)&&len<=n)return FH_MEDIA_AAC;
+    if(n>=4&&((p[0]=='I'&&p[1]=='D'&&p[2]=='3')||(p[0]==255u&&(p[1]&0xe0u)==0xe0u)))return FH_MEDIA_MP3;
+    return 0;
+}
+static bool browser_media_fetch(const char*url,u32 want){
+#ifdef FALCON_BEARSSL
+    if(browser_host_gateway){k_strcpy(browser_status,"Media requires native verified TLS");return false;}
+    media_reset();browser_phase="Loading complete HTTPS media (up to 4 MiB)";
+    if(!native_https_browser_follow(url,web_media,sizeof web_media)){
+        k_strcpy(browser_status,native_https_status());return false;
+    }
+    u32 total=native_https_response_size();fh_info info={0};
+    if(total>=sizeof web_media||fh_browser_parse(web_media,total,&info)!=FH_DONE||info.head>total||info.len!=total-info.head||!info.len){
+        k_strcpy(browser_status,"Incomplete or invalid media entity");return false;
+    }
+    u32 kind=browser_media_detect((const u8*)web_media+info.head,info.len);
+    if(!kind||(want==FH_MEDIA_VIDEO_AUTO&&kind!=FH_MEDIA_MP4&&kind!=FH_MEDIA_FVID)||
+       (want==FH_MEDIA_AUDIO_AUTO&&kind!=FH_MEDIA_MP3&&kind!=FH_MEDIA_WAV&&kind!=FH_MEDIA_AAC)||
+       (want<=FH_MEDIA_FVID&&kind!=want)){
+        k_strcpy(browser_status,"Unsupported or mismatched media format");return false;
+    }
+    const char*ext=kind==FH_MEDIA_MP4?".mp4":kind==FH_MEDIA_MP3?".mp3":kind==FH_MEDIA_WAV?".wav":kind==FH_MEDIA_AAC?".aac":".fvid";
+    k_strcpy(web_media_path,"/__falco_https/media");k_strcat(web_media_path,ext);
+    web_media_at=info.head;web_media_size=info.len;web_media_owner=SET.active_user;
+    if(!media_open_path(web_media_path,false)){
+        web_media_size=0;web_media_owner=-1;web_media_path[0]=0;
+        k_strcpy(browser_status,"Media received, but decoder rejected its codec or structure");return false;
+    }
+    browser_tls_verified=true;k_strcpy(browser_status,"Verified HTTPS media opened in Falcon Media");
+    const char*tag="FALCO:HTTPS-MEDIA-OPEN\n";while(*tag)outb(0xe9,(u8)*tag++);
+    return true;
+#else
+    (void)url;(void)want;k_strcpy(browser_status,"Native TLS not built");return false;
+#endif
+}
 static void browser_load_inner(void){
     bool save_file=browser_download_requested;browser_download_requested=false;
+    u32 requested_media=browser_media_requested;browser_media_requested=0;
 #ifdef FALCON_QEMU_BROWSER_TEST
     outb(0xE9,'b'); /* user pressed Enter inside the real GUI */
 #endif
@@ -4428,6 +4473,8 @@ normalized_address:;
         return;
     }
     if(save_file){(void)browser_download_text(hostname,path);browser_request[0]=0;return;}
+    u32 media_kind=requested_media?requested_media:fh_media_kind(path);
+    if(media_kind){(void)browser_media_fetch(browser_request,media_kind);browser_request[0]=0;return;}
     browser_phase="Connecting: DNS / TCP / TLS";
     k_strcpy(browser_status,"Connecting: DNS / TCP / TLS / CA certificate...");
     /* User-triggered and synchronous; slow networks can delay this UI.
@@ -4551,6 +4598,11 @@ static void browser_load(void){
         k_strcpy(browser_status,"HTTPS page loaded partially: DOM, CSS or script budget reached.");
     else if(browser_loaded&&browser_miniweb&&(browser_resource_limited||browser_dom.resources_failed||browser_dom.js_errors))
         k_strcpy(browser_status,"HTTPS page loaded; some resources or scripts unsupported.");
+    if(browser_loaded&&!browser_cancelled&&!browser_timed_out){
+        char host[201],path[FH_PATH];
+        if(fh_split(browser_base,host,path)&&fh_youtube_host(host))
+            k_strcpy(browser_status,"YouTube page: interactive player / MSE not supported yet");
+    }
 }
 /* Native text-web view is shared by Falco and the Browser, not simulated.
  * F6 in Falco loads the requested site with the same certificate checks.
@@ -4690,7 +4742,9 @@ static void chrome_input_key(i32 key){
             if(key==KEY_F8){if(suffix_exe(path)&&winpack_select_path(path)){apps_open(22);return;}k_strcpy(browser_status,"Select a Windows EXE first");return;}
             if(key==KEY_F6){k_strcpy(browser_status,lfs_exists(path)&&lfs_verify(path)?"Disk payload SHA-256 verified":"No verified LFS payload");return;}
             files_scope=3;files_root[0]=0;files_scroll=0;files_search_mode=false;files_filter_len=0;files_filter[0]=0;
-            k_strcpy(files_selected,path);files_prepare_pkg(path);apps_open(1);return;
+            k_strcpy(files_selected,path);
+            if(media_suffix(path,".fvid")||media_suffix(path,".wav")||media_suffix(path,".mp3")||media_suffix(path,".mp4")||media_suffix(path,".aac")){(void)media_open_path(path,false);return;}
+            files_prepare_pkg(path);apps_open(1);return;
         }
         i32 count=web_download_list(-1,0,0,0);
         if(key==KEY_UP&&web_dl_cursor>0)web_dl_cursor--;
@@ -4914,6 +4968,13 @@ static i32 browser_miniweb_layout(i32 x,i32 y,i32 w,i32 h,bool paint){
 #ifdef FALCON_QEMU_UI_GALLERY
             outb(0xE9,'j');outb(0xE9,'Y');
 #endif
+        }else if(n->href[0]&&(!k_strcmp(n->tag,"video")||!k_strcmp(n->tag,"audio"))){
+            char url[FH_URL];
+            if(fh_resolve(browser_base,n->href,url,sizeof url)){
+                k_strcpy(browser_media_pending,url);
+                browser_media_pending_kind=!k_strcmp(n->tag,"video")?FH_MEDIA_VIDEO_AUTO:FH_MEDIA_AUDIO_AUTO;
+                web_ui_pending=115;
+            }else k_strcpy(browser_status,"Only a valid HTTPS media link is supported");
         }else if(n->href[0]&&!browser_follow_link(n->href))k_strcpy(browser_status,"Unsupported or unsafe link");
         break;
     }
@@ -5074,12 +5135,17 @@ static bool media_suffix(const char*p,const char*suf){
  return k_strcmp(p+n-m,suf)==0;
 }
 static bool media_length(const char*p,u32*n){
+ if(web_media_size&&web_media_owner==SET.active_user&&!k_strcmp(p,web_media_path)){*n=web_media_size;return true;}
  for(u32 j=0;j<LFS_SLOTS;j++){char path[SHFS_PATH];u32 len;if(lfs_info(j,path,&len)&&!k_strcmp(path,p)){*n=len;return true;}}
  if(jfs_lookup_size(p,n))return *n<FH_RAW;
  for(u32 j=0;j<4;j++)if(web_ram[j].used&&!k_strcmp(web_ram[j].path,p)){*n=web_ram[j].size;return true;}
  return false;
 }
 static bool media_read(const char*p,u32 offset,u8*out,u32 n){
+ if(web_media_size&&web_media_owner==SET.active_user&&!k_strcmp(p,web_media_path)){
+  if(offset>web_media_size||n>web_media_size-offset)return false;
+  k_memcpy(out,web_media+web_media_at+offset,n);return true;
+ }
  if(lfs_exists(p))return lfs_read_at(p,offset,out,n)==(i32)n;
  u32 size;if(jfs_lookup_size(p,&size)&&size<sizeof app_download_http&&offset<=size&&n<=size-offset){
   if(jfs_read(p,(u8*)app_download_http,sizeof app_download_http)!=(i32)size)return false;
@@ -5102,6 +5168,7 @@ static bool media_mp4_frame(const char*path,u32 id){
 #endif
 static void media_wallpaper_clear(void){media_background=false;}
 void media_reset(void){
+ web_media_size=0;web_media_owner=-1;web_media_path[0]=0;
  media_background=media_video_play=media_audio_play=media_audio_wait=media_mp3=mp3_decoded=media_mp4=false;
  media_video_path[0]=media_audio_path[0]=0;media_frame_id=0xffffffffu;media_owner=-1;
  media_message="Open MP4 (MJPEG/AVC), AAC, MP3, WAV or FVID";
@@ -6969,6 +7036,15 @@ void apps_render_active(u32 frame) {
         else if(action==112){if(browser_base[0])k_strcpy(browser_request,browser_base);browser_load();browser_request[0]=0;}
         else if(action==113)chrome_input_key(KEY_F7);
         else if(action==114)chrome_input_key(KEY_F9);
+        else if(action==115){
+            if(!browser_busy&&browser_media_pending[0]){
+                browser_media_requested=browser_media_pending_kind;
+                k_strcpy(browser_request,browser_media_pending);
+                k_strcpy(browser_address,browser_media_pending);
+                browser_address_len=k_strlen(browser_address);
+                browser_media_pending[0]=0;browser_load();browser_request[0]=0;
+            }
+        }
         else web_tab_action(action);
     }
     if(wm_dragging&&wm_snap_hint){i32 x,y,w,h;wm_target_rect(wm_snap_hint,&x,&y,&w,&h);gfx_round_rect_a(x,y,w,h,8,0x278CFFu,48);gfx_round_outline(x,y,w,h,8,0x3FA8FFu);}
