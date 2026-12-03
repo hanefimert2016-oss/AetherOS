@@ -8,11 +8,11 @@ const path=process.env.FALCON_REVIEW_FIXTURE;
 if(!path)throw Error("Fixture path not set");
 const mode=process.argv[2],account=process.env.CLOUDFLARE_ACCOUNT_ID||"",apiToken=process.env.CLOUDFLARE_API_TOKEN||"";
 const id="codedium-demo";
-const source="# app-id: "+id+"\n# app-name: Codedium Demo\n# app-version: 1.0.0\n# app-summary: Built inside FalconOS\nclear\necho Hello from Codedium\nuname\necho automated build78 integration test do not publish\n";
+const source="# app-id: "+id+"\n# app-name: Codedium Demo\n# app-version: 1.0.0\n# app-summary: Built inside FalconOS\nclear\necho Hello from Codedium\nuname\necho automated build80 integration test do not publish\n";
 const pkg="FAPP/1\nid="+id+"\nname=Codedium Demo\nversion=1.0.0\nsummary=Built inside FalconOS\n\n"+source;
 const hash=s=>createHash("sha256").update(s).digest("hex");
 const digest=hash(pkg);
-const baseline=hash(pkg.replace('echo automated build78 integration test do not publish\n',''));
+const baseline=hash(pkg.replace('echo automated build80 integration test do not publish\n',''));
 function write(o){writeFileSync(path,JSON.stringify(o),{mode:0o600,flag:"wx"});}
 if(!/^[a-f0-9]{32}$/i.test(account)||!apiToken){
  if(mode==="mint"){write({status:"SKIPPED"});console.log("No deployment credential; live review not run.");}

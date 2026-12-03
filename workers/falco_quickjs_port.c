@@ -15,18 +15,41 @@ static int interrupted(JSContext*rt,void*opaque){(void)rt;quota*q=opaque;return 
 static int prop(JSContext*c,JSValue o,const char*k,const char*v){return JS_SetPropertyStr(c,o,k,JS_NewString(c,v));}
 static const char bootstrap[]=
  "(function(nodes){"
+ " const parent=new WeakMap(),children=new WeakMap();"
+ " for(let i=0;i<nodes.length;i++){const e=nodes[i],j=e.__parent;delete e.__parent;"
+ " if(j>=0&&j<i){const p=nodes[j];parent.set(e,p);let a=children.get(p);if(!a)children.set(p,a=[]);a.push(e)}}"
  " const proto=Object.create(Object.prototype);"
+ " const parts=e=>String(e.className).trim().split(/\\s+/).filter(Boolean);"
+ " const own=(e,s)=>{let m=s.match(/^(\\*|[a-zA-Z][\\w-]*)?/),t=m[0];if(t&&t!=='*'&&e.tagName.toLowerCase()!==t.toLowerCase())return false;s=s.slice(t.length);"
+ " while(s){m=s.match(/^([.#])([\\w-]+)/);if(m){if(m[1]==='#'?e.id!==m[2]:!parts(e).includes(m[2]))return false;s=s.slice(m[0].length);continue;}"
+ " m=s.match(/^\\[(id|class|hidden)(?:=(?:\"([^\"]*)\"|'([^']*)'|([\\w-]+)))?\\]/);"
+ " if(m){const v=e.getAttribute(m[1]);if(v===null||(m[2]!==undefined||m[3]!==undefined||m[4]!==undefined)&&v!==(m[2]??m[3]??m[4]))return false;s=s.slice(m[0].length);continue;}return false;}return true;};"
+ " const matches=(element,q)=>String(q).split(',').some(s=>{let e=element;s=s.trim();if(!s)return false;"
+ " const a=s.replace(/\\s*>\\s*/g,' > ').split(/\\s+/);let j=a.length-1;if(!own(e,a[j--]))return false;"
+ " while(j>=0){if(a[j]==='>'){if(--j<0)return false;e=parent.get(e);if(!e||!own(e,a[j--]))return false;}"
+ " else{const k=a[j--];do{e=parent.get(e)}while(e&&!own(e,k));if(!e)return false;}}return true;});"
+ " const within=(e,root)=>{for(let p=parent.get(e);p;p=parent.get(p))if(p===root)return true;return false;};"
  " Object.defineProperties(proto,{innerText:{get(){return this.textContent},set(v){this.textContent=String(v)}},"
  " nodeName:{get(){return this.tagName.toUpperCase()}},nodeType:{get(){return 1}},"
- " classList:{get(){const e=this;return Object.freeze({contains:x=>e.className.split(/\\s+/).includes(String(x))})}}});"
- " proto.getAttribute=function(x){return x==='id'?this.id:x==='class'?this.className:x==='hidden'?(this.hidden?'':null):null};"
+ " parentElement:{get(){return parent.get(this)??null}},parentNode:{get(){return parent.get(this)??null}},"
+ " children:{get(){return (children.get(this)||[]).slice()}},childElementCount:{get(){return (children.get(this)||[]).length}},"
+ " firstElementChild:{get(){return (children.get(this)||[])[0]??null}},lastElementChild:{get(){const a=children.get(this)||[];return a[a.length-1]??null}},"
+ " classList:{get(){const a=parts(this);return Object.freeze({contains:x=>a.includes(String(x)),length:a.length,item:i=>a[i]??null})}}});"
+ " proto.getAttribute=function(x){return x==='id'?(this.id||null):x==='class'?(this.className||null):x==='hidden'?(this.hidden?'':null):null};"
  " proto.hasAttribute=function(x){return this.getAttribute(x)!==null};"
+ " proto.setAttribute=function(x,v){if(x==='hidden')this.hidden=true;else throw new Error('attribute mutation unsupported')};"
+ " proto.removeAttribute=function(x){if(x==='hidden')this.hidden=false;else throw new Error('attribute mutation unsupported')};"
+ " proto.matches=function(q){return matches(this,q)};proto.closest=function(q){for(let e=this;e;e=parent.get(e))if(matches(e,q))return e;return null};"
+ " proto.contains=function(e){return this===e||within(e,this)};"
+ " proto.querySelectorAll=function(q){return nodes.filter(e=>within(e,this)&&matches(e,q))};proto.querySelector=function(q){return this.querySelectorAll(q)[0]??null};"
  " const setProto=Object.setPrototypeOf;for(const e of nodes)setProto(e,proto);"
- " const matches=(e,q)=>q.startsWith('#')?e.id===q.slice(1):q.startsWith('.')?e.className.split(/\\s+/).includes(q.slice(1)):e.tagName.toLowerCase()===q.toLowerCase();"
- " const doc={readyState:'complete',addEventListener(type,fn){if(type==='DOMContentLoaded'&&typeof fn==='function')Promise.resolve().then(()=>fn({type}))},getElementById(id){return nodes.find(e=>e.id===String(id))??null},"
- " querySelector(q){return nodes.find(e=>matches(e,String(q)))??null},"
- " querySelectorAll(q){return nodes.filter(e=>matches(e,String(q)))},getElementsByTagName(q){q=String(q).toLowerCase();return nodes.filter(e=>q==='*'||e.tagName.toLowerCase()===q)},getElementsByClassName(q){q=String(q).trim();return q?nodes.filter(e=>q.split(/\\s+/).every(x=>e.classList.contains(x))):[]}};"
- " Object.defineProperty(globalThis,'document',{value:Object.freeze(doc),writable:false,configurable:false}); Object.defineProperty(globalThis,'window',{value:globalThis,writable:false,configurable:false});"
+ " const doc={readyState:'complete',addEventListener(type,fn){if(type==='DOMContentLoaded'&&typeof fn==='function')Promise.resolve().then(()=>fn({type}))},"
+ " getElementById(id){return nodes.find(e=>e.id===String(id))??null},querySelector(q){return nodes.find(e=>matches(e,q))??null},"
+ " querySelectorAll(q){return nodes.filter(e=>matches(e,q))},getElementsByTagName(q){q=String(q).toLowerCase();return nodes.filter(e=>q==='*'||e.tagName.toLowerCase()===q)},"
+ " getElementsByClassName(q){q=String(q).trim();return q?nodes.filter(e=>q.split(/\\s+/).every(x=>e.classList.contains(x))):[]}};"
+ " Object.defineProperty(globalThis,'document',{value:Object.freeze(doc),writable:false,configurable:false});"
+ " Object.defineProperty(globalThis,'window',{value:globalThis,writable:false,configurable:false});"
+ " Object.defineProperty(globalThis,'self',{value:globalThis,writable:false,configurable:false});"
  "})(globalThis.__falcoNodes); delete globalThis.__falcoNodes;";
 /* Return success only after all bounded results are extracted. No JS object
  * or native pointer is passed back to the future privileged DOM consumer. */
@@ -101,10 +124,10 @@ static int eval_graph(page*p,const char*source,size_t size,int module,const char
  if(!p||p->count>MAX_DOM||!source||size>(in?FJ_MODULE_POOL:MAX_SOURCE))return 0;
  if(out)out->failure=1;
  JSRuntime*rt=JS_NewRuntime();if(!rt)return 0;
- JS_SetMemoryLimit(rt,5u*1024u*1024u);JS_SetMaxStackSize(rt,128u*1024u);
+ JS_SetMemoryLimit(rt,5500u*1024u);JS_SetMaxStackSize(rt,128u*1024u);
  quota q={1000};JS_SetInterruptHandler(rt,interrupted,&q);
  JSContext*c=JS_NewContext(rt);if(!c){JS_FreeRuntime(rt);return 0;}
- graph_ctx graph={in,out};if(module)JS_SetModuleLoaderFunc(rt,normalize_module,load_module,&graph);
+ graph_ctx graph={in,out};if(module||in)JS_SetModuleLoaderFunc(rt,normalize_module,load_module,&graph);
  int ok=0;JSValue global=JS_GetGlobalObject(c),nodes=JS_NewArray(c),result=JS_UNDEFINED;
  static page staged;staged=*p;
  if(out)out->failure=2;
@@ -112,7 +135,7 @@ static int eval_graph(page*p,const char*source,size_t size,int module,const char
  for(unsigned i=0;i<p->count;i++){
     JSValue e=JS_NewObject(c);
     if(JS_IsException(e)||prop(c,e,"id",p->nodes[i].id)<0||prop(c,e,"className",p->nodes[i].klass)<0||
-       prop(c,e,"tagName",p->nodes[i].tag)<0||prop(c,e,"textContent",p->nodes[i].text)<0||JS_SetPropertyStr(c,e,"hidden",JS_NewBool(c,p->nodes[i].hidden))<0){JS_FreeValue(c,e);goto done;}
+       prop(c,e,"tagName",p->nodes[i].tag)<0||prop(c,e,"textContent",p->nodes[i].text)<0||JS_SetPropertyStr(c,e,"hidden",JS_NewBool(c,p->nodes[i].hidden))<0||JS_SetPropertyStr(c,e,"__parent",JS_NewInt32(c,p->nodes[i].parent))<0){JS_FreeValue(c,e);goto done;}
     if(JS_SetPropertyUint32(c,nodes,i,e)<0)goto done;
  }
  if(JS_SetPropertyStr(c,global,"__falcoNodes",JS_DupValue(c,nodes))<0)goto done;
@@ -203,8 +226,8 @@ int main(void){
  if(!eval_graph(&p,root,sizeof root-1,1,in.root,&in,&out)||strcmp(p.nodes[0].text,"42")||out.missing[0])return 1;
  puts("PASS bounded external module graph, relative URL normalization and missing-module IPC");
  static page heavy;heavy.count=MAX_DOM;
- for(unsigned i=0;i<heavy.count;i++){strcpy(heavy.nodes[i].tag,"div");strcpy(heavy.nodes[i].klass,"content item");snprintf(heavy.nodes[i].id,sizeof heavy.nodes[i].id,"node-%u",i);strcpy(heavy.nodes[i].text,"old");}
- const char modern[]="const nodes=document.getElementsByClassName('content item'); if(nodes.length!==2048)throw Error('count'); const e=document.getElementById('node-2047'); if(!e.classList.contains('item')||e.nodeType!==1||e.nodeName!=='DIV')throw Error('DOM'); e.innerText='heavy page ready';";
+ for(unsigned i=0;i<heavy.count;i++){strcpy(heavy.nodes[i].tag,"div");strcpy(heavy.nodes[i].klass,"content item");snprintf(heavy.nodes[i].id,sizeof heavy.nodes[i].id,"node-%u",i);strcpy(heavy.nodes[i].text,"old");heavy.nodes[i].parent=i?0:-1;}
+ const char modern[]="const nodes=document.getElementsByClassName('content item'); if(nodes.length!==2048)throw Error('count'); const e=document.getElementById('node-2047'); if(!e.classList.contains('item')||e.nodeType!==1||e.nodeName!=='DIV')throw Error('DOM'); if(e.parentElement!==document.getElementById('node-0')||!e.matches('div.content.item')||e.closest('#node-0')!==e.parentElement||e.parentElement.querySelector('div#node-2047')!==e)throw Error('tree'); e.setAttribute('hidden','');e.removeAttribute('hidden');e.innerText='heavy page ready';";
  if(!eval_graph(&heavy,modern,sizeof modern-1,1,in.root,&in,&out)||strcmp(heavy.nodes[MAX_DOM-1].text,"heavy page ready")){fprintf(stderr,"heavy DOM graph failed at stage %u\n",out.failure);return 1;}
  puts("PASS 2048-node DOM module, shared prototype, class and tag queries");
  return 0;

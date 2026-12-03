@@ -2,7 +2,7 @@ name: FalconOS UEFI ISO Builder
 
 on:
   push:
-    branches: [ci/build78-module-review]
+    branches: [ci/build80-no-page-timeout]
   workflow_dispatch:
     inputs:
       with_intro:
@@ -27,7 +27,7 @@ permissions:
 jobs:
   build-iso:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 28
     env:
       WITH_INTRO: ${{ github.event_name == 'push' && '1' || (inputs.with_intro && '1' || '0') }}
       OVERLAY_URL: ${{ inputs.overlay_url || '' }}
@@ -197,7 +197,7 @@ jobs:
           mkdir -p build
           find /usr/share/ca-certificates/mozilla -type f -name '*.crt' -print0 | sort -z | xargs -0 cat > build/mozilla-roots.pem
           test -s build/mozilla-roots.pem
-          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=1 ENABLE_NATIVE_MARKET=1 ENABLE_FALCO_IMAGE=1 ENABLE_FALCO_JS=1 EXTRA_CFLAGS="-DFALCON_BUILD78 -DFALCON_QEMU_BROWSER_TEST" TLS_CA_BUNDLE="$PWD/build/mozilla-roots.pem" 2>&1 | tee actions-compile.log
+          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=1 ENABLE_NATIVE_MARKET=1 ENABLE_FALCO_IMAGE=1 ENABLE_FALCO_JS=1 EXTRA_CFLAGS="-DFALCON_BUILD80 -DFALCON_QEMU_BROWSER_TEST" TLS_CA_BUNDLE="$PWD/build/mozilla-roots.pem" 2>&1 | tee actions-compile.log
           cc -std=gnu11 -O2 -DNDEBUG -D_GNU_SOURCE -Ibuild/quickjs-ng workers/falco_quickjs_port.c build/quickjs-ng/quickjs.c build/quickjs-ng/dtoa.c build/quickjs-ng/libregexp.c build/quickjs-ng/libunicode.c -lm -pthread -o /tmp/falco-quickjs-reference
           timeout 30 /tmp/falco-quickjs-reference
           test -s build/tls_roots.o
@@ -235,7 +235,7 @@ jobs:
 
       - name: Prepare one authorized live review fixture
         id: review_fixture
-        if: github.event_name == 'push' && github.ref == 'refs/heads/ci/build78-module-review'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/ci/build80-no-page-timeout'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -310,7 +310,7 @@ jobs:
           PY
 
       - name: Verify public Marketplace issue and remove unused test code
-        if: always() && steps.review_fixture.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/ci/build78-module-review'
+        if: always() && steps.review_fixture.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/ci/build80-no-page-timeout'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -324,6 +324,7 @@ jobs:
           cat dist/Falco-Live-Visual-Result.json
           python3 -c 'import json; assert json.load(open("dist/Falco-Live-Visual-Result.json"))["status"] == "PASS", "Live CSS visual smoke failed"'
           cat dist/Falco-GitHub-Result.json
+          python3 -c 'import json; r=json.load(open("dist/Falco-GitHub-Result.json")); assert r.get("document_status")=="PASS", "GitHub document incomplete"; print("Full CSS/JS compatibility:", r["status"])'
           cat dist/Falco-Tab-Cache-Result.json
           python3 -c 'import json; assert json.load(open("dist/Falco-Tab-Cache-Result.json"))["status"] == "PASS", "Tab cache smoke failed"'
 

@@ -8,9 +8,9 @@
 #define FMW_DEPTH 80u
 #define FMW_HTML_LIMIT (8u*1024u*1024u+1u)
 #define FMW_RESOURCE_LIMIT (4u*1024u*1024u)
-#define FMW_RESOURCE_TOTAL (32u*1024u*1024u)
-#define FMW_RESOURCES 64u
-#define FMW_SCRIPTS 64u
+#define FMW_RESOURCE_TOTAL (64u*1024u*1024u)
+#define FMW_RESOURCES 128u
+#define FMW_SCRIPTS 96u
 #define FMW_SCRIPT_LIMIT (256u*1024u)
 #define FMW_JS_FUEL 16384u
 #define FMW_ANIMS 16
@@ -84,7 +84,7 @@ bool fmw_quickjs_run(fmw_page_t*,const char*,u32);
 bool fmw_quickjs_module(fmw_page_t*,const char*,u32);
 typedef i32 (*fmw_module_resource_fn)(void*,const char*,char*,u32);
 void fmw_set_module_loader(fmw_module_resource_fn,void*,const char*);
-bool fmw_quickjs_graph(fmw_page_t*,const char*,const char*,const char*,u32,const char*,fmw_module_resource_fn,void*);
+bool fmw_quickjs_graph(fmw_page_t*,const char*,const char*,const char*,u32,const char*,fmw_module_resource_fn,void*,bool);
 #endif
 u32 fmw_js_run(fmw_page_t*,const char*,u32);
 bool fmw_js_click(fmw_page_t*,u32);

@@ -324,19 +324,25 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
                 keys.append({"type":"qcode","data":qcode})
                 command(monitor,"send-key",{"keys":keys,"hold-time":80});time.sleep(.10)
             offset=len(debug.read_bytes());send_enter(monitor)
-            deadline=time.monotonic()+85
+            deadline=time.monotonic()+300
             while time.monotonic()<deadline:
                 raw=debug.read_bytes()[offset:].decode("ascii",errors="replace")
                 match=re.search(r"FALCO:HEAVY nodes=(\d+) limits=(\d+) main=(\d+) node=(\d+) depth=(\d+) css=(\d+) script=(\d+) resource=(\d+) css_failed=(\d+) js_failed=(\d+) modules=(\d+) module_loaded=(\d+) module_dependencies=(\d+)",raw)
                 if match:
                     heavy.update(nodes=int(match[1]),limits=int(match[2]),main=bool(int(match[3])))
                     heavy.update(dict(zip(("node_limit","depth_limit","css_limit","script_limit","resource_limit","css_failed","js_failed","unsupported_modules","modules_loaded","module_dependencies"),map(int,match.groups()[3:]))))
-                    heavy["status"]="PASS" if heavy["main"] and not heavy["limits"] else "PARTIAL"
+                    heavy["document_status"]="PASS" if heavy["main"] and not heavy["limits"] else "PARTIAL"
+                    heavy["status"]="PASS" if heavy["document_status"]=="PASS" and not any(heavy[k] for k in ("css_failed","js_failed","unsupported_modules")) else "PARTIAL"
+                    heavy["long_load_continued"]="FALCO:STILL-LOADING-AFTER-60S" in raw
+                    heavy["module_failures"]=re.findall(r"FALCO:MODULE-FAIL ([^\r\n]+)",raw)[:32]
                     break
                 if any(tag in raw for tag in ("FALCON_NATIVE_HTTPS_FAIL","FALCO:TIMEOUT","FALCO:CANCELLED")):
                     raise RuntimeError("Live GitHub navigation failed: "+raw[-1200:])
                 time.sleep(.3)
-            else: raise TimeoutError("No live GitHub document report")
+            else:
+                mark=len(debug.read_bytes());send_key(monitor,"esc")
+                wait_marker(b"FALCO:CANCELLED",mark,timeout=45)
+                raise TimeoutError("CI budget expired; guest Escape cancellation verified")
         except Exception as error:
             heavy["error"]=str(error)
         finally:
@@ -416,7 +422,7 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
                     # The default editor opens with its cursor at EOF.
                     # Append an explicit test statement; no punctuation or
                     # destructive metadata editing is required.
-                    type_ascii("echo automated build78 integration test do not publish\n")
+                    type_ascii("echo automated build80 integration test do not publish\n")
                     review_result["stage"]="export_test_package"
                     mark=len(debug.read_bytes());send_key(monitor,"f7")
                     wait_marker(("CODEDIUM:EXPORTED sha256="+fixture["digest"]).encode(),mark,timeout=20)

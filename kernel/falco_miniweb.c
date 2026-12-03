@@ -883,7 +883,7 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
             if(eq(tag,"style"))parse_css(page,p+i,end,viewport,0);
             i=(u32)(end-p)+(eq(tag,"style")?8u:9u);
         }else if(eq(tag,"link")){
-            char rel[40],href[224],media[100];attr(b,gt,"rel",rel,sizeof rel);attr(b,gt,"href",href,sizeof href);attr(b,gt,"media",media,sizeof media);
+            char rel[40],href[1024],media[100];attr(b,gt,"rel",rel,sizeof rel);attr(b,gt,"href",href,sizeof href);attr(b,gt,"media",media,sizeof media);
             if(eq(rel,"stylesheet")&&media_matches(media,viewport)){
                 i32 n=load_resource(page,load,ctx,href,false);if(n>=0)parse_css(page,external_text,external_text+n,viewport,0);
             }
@@ -893,9 +893,9 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
     index_rules();root_custom_properties();
     strcopy(page->root.tag,sizeof page->root.tag,"body");apply_rules(page,&page->root,-1);
     page->page_bg=page->root.bg==0xffffffffu?page->page_bg:page->root.bg;page->page_fg=page->root.color;
-    const char*scripts[FMW_SCRIPTS];char sources[FMW_SCRIPTS][224];u8 modules[FMW_SCRIPTS];
+    static const char*scripts[FMW_SCRIPTS];static char sources[FMW_SCRIPTS][1024];static u8 modules[FMW_SCRIPTS];
 #ifdef FALCON_QUICKJS_WORKER
-    char integrities[FMW_SCRIPTS][256];
+    static char integrities[FMW_SCRIPTS][256];
 #endif
     u32 sizes[FMW_SCRIPTS],script_count=0;i32 cur=-1;u32 depth=0;
     for(u32 i=0;p[i]&&i<FMW_HTML_LIMIT-1u;){
@@ -937,17 +937,17 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
                 close[n++]='>';close[n]=0;
                 const char*end=find_ci(p+i,close);if(!end)break;
                 if(eq(node_tag,"script")){
-                    char src[224],type[40];attr(tag,gt,"src",src,sizeof src);attr(tag,gt,"type",type,sizeof type);
+                    char src[1024],type[40];attr(tag,gt,"src",src,sizeof src);attr(tag,gt,"type",type,sizeof type);
                     u32 count=(u32)(end-(p+i));
                     bool module=eq(type,"module");
-                    bool executable=!type[0]||eq(type,"text/javascript")||eq(type,"application/javascript");
+                    bool executable=!type[0]||eq(type,"text/javascript")||eq(type,"application/javascript")||eq(type,"text/ecmascript")||eq(type,"application/ecmascript");
 #ifdef FALCON_QUICKJS_WORKER
-                    if(module){
+                    if(module||(executable&&src[0])){
                         char credentials[40],integrity[256];
                         attr(tag,gt,"crossorigin",credentials,sizeof credentials);attr(tag,gt,"integrity",integrity,sizeof integrity);
-                        if(eq(credentials,"use-credentials")||k_strlen(src)>=(i32)sizeof src-1||k_strlen(integrity)>=(i32)sizeof integrity-1){page->module_scripts++;module=false;executable=false;}
+                        if(eq(credentials,"use-credentials")||k_strlen(src)>=(i32)sizeof src-1||k_strlen(integrity)>=(i32)sizeof integrity-1){if(module)page->module_scripts++;else page->script_failed++;module=false;executable=false;}
                         else if(!src[0]||module_load)executable=true;
-                        else page->module_scripts++;
+                        else if(module)page->module_scripts++;
                     }
 #else
                     if(module)page->module_scripts++;
@@ -1044,10 +1044,12 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         if(!work_ok())return false;
         const char*src=scripts[j];u32 n=sizes[j];
 #ifdef FALCON_QUICKJS_WORKER
-        if(modules[j]){
-            bool ok=module_base&&module_load?fmw_quickjs_graph(page,module_base,sources[j],src,n,integrities[j],module_load,module_ctx):
+        if(modules[j]||(sources[j][0]&&module_base&&module_load)){
+            /* External classic and module scripts use the authenticated
+             * QuickJS broker. Legacy inline event scripts retain their VM. */
+            bool ok=module_base&&module_load?fmw_quickjs_graph(page,module_base,sources[j],src,n,integrities[j],module_load,module_ctx,modules[j]!=0):
                 !sources[j][0]&&fmw_quickjs_module(page,src,n);
-            if(!ok)page->module_scripts++;
+            if(!ok){if(modules[j])page->module_scripts++;else page->js_errors++;}
             continue;
         }
 #endif

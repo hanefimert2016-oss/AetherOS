@@ -22,7 +22,7 @@ static bool prepare(fmw_page_t*p,const char*source,u32 size,bool module){
     for(u32 i=0;i<p->count;i++){
         fj_node*n=&job.page.nodes[i];fmw_node_t*m=&p->nodes[i];
         bounded(n->id,sizeof n->id,m->id);bounded(n->klass,sizeof n->klass,m->klass);
-        bounded(n->tag,sizeof n->tag,m->tag);bounded(n->text,sizeof n->text,m->text);n->hidden=m->hidden!=0;
+        bounded(n->tag,sizeof n->tag,m->tag);bounded(n->text,sizeof n->text,m->text);n->hidden=m->hidden!=0;n->parent=m->parent;
     }
     return true;
 }
@@ -94,17 +94,17 @@ static bool add_module(fmw_page_t*p,const char*url,const char*integrity,fmw_modu
     u32 cap=FJ_MODULE_POOL-job.pool_used,remaining=FMW_RESOURCE_TOTAL-p->resource_bytes+1u;
     if(cap>remaining)cap=remaining;
     char*dst=job.pool+job.pool_used;i32 n=load(ctx,url,dst,cap);
-    if(n<=0||(u32)n>=cap){p->resources_failed++;p->script_failed++;return module_fail("HTTPS MIME CORS or transfer");}
-    for(i32 k=0;k<n;k++)if(!dst[k]){p->resources_failed++;p->script_failed++;return false;}
-    if(!sri_matches(integrity,dst,(u32)n)){p->resources_failed++;p->script_failed++;return module_fail("integrity");}
+    if(n<=0||(u32)n>=cap){p->resources_failed++;return module_fail("HTTPS MIME CORS or transfer");}
+    for(i32 k=0;k<n;k++)if(!dst[k]){p->resources_failed++;return module_fail("NUL in script");}
+    if(!sri_matches(integrity,dst,(u32)n)){p->resources_failed++;return module_fail("integrity");}
     dst[n]=0;
     fj_module*m=&job.modules[job.module_count++];m->offset=job.pool_used;m->size=(u32)n;
     bounded(m->url,sizeof m->url,url);job.pool_used+=(u32)n+1u;
     p->resources_loaded++;p->resource_bytes+=(u32)n;return true;
 }
-bool fmw_quickjs_graph(fmw_page_t*p,const char*base,const char*ref,const char*source,u32 size,const char*integrity,fmw_module_resource_fn load,void*ctx){
+bool fmw_quickjs_graph(fmw_page_t*p,const char*base,const char*ref,const char*source,u32 size,const char*integrity,fmw_module_resource_fn load,void*ctx,bool module){
     bool external=ref&&ref[0];
-    if(!base||!prepare(p,external?0:source,external?0:size,true))return false;
+    if(!base||!prepare(p,external?0:source,external?0:size,module))return module_fail("DOM or source capacity");
     char url[FH_URL];
     if(!fh_resolve(base,external?ref:base,url,sizeof url))return false;
     for(char*s=url;*s;s++)if(*s=='#'){*s=0;break;}
@@ -119,7 +119,7 @@ bool fmw_quickjs_graph(fmw_page_t*p,const char*base,const char*ref,const char*so
         }
         if(result.status==FJ_OK){
             if(!apply(p))return false;
-            if(external)p->module_loaded++;
+            if(external&&module)p->module_loaded++;
             p->module_dependencies+=job.module_count-(external?1u:0u);
             return true;
         }
