@@ -80,6 +80,7 @@ bool falco_miniweb_parse(fmw_page_t*,const char*);
 void fmw_set_work_hook(bool (*hook)(void));
 bool falco_miniweb_action(fmw_page_t*,u32);
 #ifdef FALCON_QUICKJS_WORKER
+void fmw_quickjs_set_viewport_height(u32);
 void fmw_quickjs_set_document(const char*,u32,const char*,const char*,const char*,u32,u32);
 void fmw_quickjs_set_data_scripts(const char*const*,const u32*,const char*,u32);
 bool fmw_quickjs_run(fmw_page_t*,const char*,u32);

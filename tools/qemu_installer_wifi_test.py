@@ -242,6 +242,8 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
             if not match:raise AssertionError("No actual computed style report")
             rules,resources,bg,title=int(match[1]),int(match[2]),int(match[3],16),int(match[4])
             heading_bg,opacity,valid,y=int(match[5],16),int(match[6]),int(match[7]),int(match[8])
+            script_match=re.search(r"FALCO:PAGE-SCRIPTS css=(\d+) js=(\d+) modules=(\d+)",raw)
+            result["script_errors"]=dict(zip(("css","js","modules"),map(int,script_match.groups()))) if script_match else None
             result["native_fetch"]="PASS" if "FALCO:LIVE-FETCH-PASS" in raw else "FAIL"
             result["native_fetch_started"]="FALCO:LIVE-FETCH-START" in raw
             result["native_fetch_details"]=re.findall(r"FALCO:MODULE-DETAIL ([^\r\n]+)",raw)[-12:]

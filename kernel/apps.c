@@ -4245,8 +4245,11 @@ static void browser_page_from_http(void){
     falco_image_reset();
     /* First try native CSS box layout and constrained DOM literal actions.
      * Unsupported content falls back to the already safe SemanticText/2. */
-    i32 x,y,w,h;u32 viewport=FB.width;
-    if(wm_window_rect(&x,&y,&w,&h)&&w>40)viewport=(u32)(w-38);
+    i32 x,y,w,h;u32 viewport=FB.width,view_height=FB.height;
+    if(wm_window_rect(&x,&y,&w,&h)&&w>40){viewport=(u32)(w-38);view_height=h>254?(u32)(h-186):68u;}
+#ifdef FALCON_QUICKJS_WORKER
+    fmw_quickjs_set_viewport_height(view_height);
+#endif
     browser_phase="Parsing HTML and CSS";browser_layout_width=-1;browser_cache_reset();
 #ifdef FALCON_QEMU_BROWSER_TEST
     browser_pixel_scroll=-1;browser_pixel_mask=0;
@@ -4266,7 +4269,7 @@ static void browser_page_from_http(void){
     }
 #endif
 #ifdef FALCON_QUICKJS_WORKER
-    fmw_set_module_loader(0,0,0);
+    fmw_set_module_loader(0,0,0);fmw_quickjs_set_viewport_height(0);
 #endif
     if(browser_cancelled)return;
     if(browser_miniweb)browser_load_images();
@@ -4303,6 +4306,9 @@ static void browser_page_from_http(void){
         prefix=" h1_y=";while(*prefix)outb(0xe9,(u8)*prefix++);
         k_itoa(heading_y,v,10);for(u32 i=0;v[i];i++)outb(0xe9,(u8)v[i]);
         outb(0xe9,'\n');
+        prefix="FALCO:PAGE-SCRIPTS css=";while(*prefix)outb(0xe9,(u8)*prefix++);k_itoa(browser_dom.css_failed,v,10);for(u32 i=0;v[i];i++)outb(0xe9,(u8)v[i]);
+        prefix=" js=";while(*prefix)outb(0xe9,(u8)*prefix++);k_itoa(browser_dom.js_errors+browser_dom.script_failed,v,10);for(u32 i=0;v[i];i++)outb(0xe9,(u8)v[i]);
+        prefix=" modules=";while(*prefix)outb(0xe9,(u8)*prefix++);k_itoa(browser_dom.module_scripts,v,10);for(u32 i=0;v[i];i++)outb(0xe9,(u8)v[i]);outb(0xe9,'\n');
     }
 #endif
     i32 n=falco_html_extract(p,browser_text,sizeof browser_text);

@@ -8,6 +8,9 @@ static const char *doc_map,*doc_attrs,*doc_roots,*doc_meta;
 static u32 doc_map_size,doc_meta_count,doc_viewport,doc_data_count;
 static const char*const*doc_data;static const u32*doc_data_sizes;static const char*doc_data_attrs;
 static char doc_cookie[FJ_COOKIE];
+static u32 doc_viewport_height;
+static fmw_box_t snapshot_boxes[FMW_NODES];
+void fmw_quickjs_set_viewport_height(u32 height){doc_viewport_height=height;}
 void fmw_quickjs_set_data_scripts(const char*const*data,const u32*sizes,const char*attrs,u32 count){doc_data=data;doc_data_sizes=sizes;doc_data_attrs=attrs;doc_data_count=count;}
 void fmw_quickjs_set_document(const char*map,u32 size,const char*attrs,const char*roots,const char*meta,u32 count,u32 viewport){
     doc_map=map;doc_map_size=size;doc_attrs=attrs;doc_roots=roots;doc_meta=meta;doc_meta_count=count;doc_viewport=viewport;
@@ -30,6 +33,7 @@ static bool prepare(fmw_page_t*p,const char*source,u32 size,bool module){
     bounded(job.root,sizeof job.root,"https://falco.invalid/page.js");
     bounded(job.document_url,sizeof job.document_url,job.root);
     job.viewport=doc_viewport?doc_viewport:1024;
+    job.viewport_height=doc_viewport_height?doc_viewport_height:768;
     if(doc_map&&doc_map_size&&doc_map_size<FJ_IMPORT_MAP){job.import_map_size=doc_map_size;k_memcpy(job.import_map,doc_map,doc_map_size);}
     if(doc_attrs)k_memcpy(job.attrs,doc_attrs,p->count*FJ_ATTR);
     if(doc_roots)k_memcpy(job.root_attrs,doc_roots,sizeof job.root_attrs);
@@ -44,7 +48,12 @@ static bool prepare(fmw_page_t*p,const char*source,u32 size,bool module){
         }
     }
     bounded(job.cookie,sizeof job.cookie,doc_cookie);
+    /* Native initial layout, once per graph, not per missing-module retry. */
+    k_memset(snapshot_boxes,0,sizeof snapshot_boxes);
+    if(p->count)fmw_layout_viewport(p,(i32)job.viewport,(i32)job.viewport_height,snapshot_boxes);
     for(u32 i=0;i<p->count;i++){
+        fmw_box_t*b=&snapshot_boxes[i];fj_rect*g=&job.rects[i];
+        if(b->valid){g->x=b->x;g->y=b->y;g->w=b->w;g->h=b->h;g->valid=1;g->clip=p->nodes[i].clip!=0;}
         fj_node*n=&job.page.nodes[i];fmw_node_t*m=&p->nodes[i];
         bounded(n->id,sizeof n->id,m->id);bounded(n->klass,sizeof n->klass,m->klass);
         bounded(n->tag,sizeof n->tag,m->tag);bounded(n->text,sizeof n->text,m->text);n->hidden=m->hidden!=0;n->parent=m->parent;
