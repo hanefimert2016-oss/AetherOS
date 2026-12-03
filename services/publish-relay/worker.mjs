@@ -67,6 +67,12 @@ async function quota(db,key,limit,day){
 async function handle(request,env,fetcher){
   const url=new URL(request.url);
   if(url.hostname!==env.PUBLISH_HOST)return json(404,{error:"unknown host"});
+  if(request.method==="GET"&&url.pathname==="/healthz"){
+    const configured=!!(env.DB&&env.GITHUB_TOKEN&&env.TURNSTILE_SECRET&&env.IP_HASH_SECRET&&/^[A-Za-z0-9_-]{10,100}$/.test(env.TURNSTILE_SITE_KEY||""));
+    if(!configured)return json(503,{status:"setup-required"});
+    const r=await env.DB.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('codes','quota','submissions')").first();
+    return r?.n===3?json(200,{status:"ready"}):json(503,{status:"database-unavailable"});
+  }
   if(!env.DB||!env.GITHUB_TOKEN||!env.TURNSTILE_SECRET||!env.IP_HASH_SECRET)return json(503,{error:"not configured"});
   if(request.method==="GET"&&url.pathname==="/")return page(env);
   if(request.method!=="POST")return json(405,{error:"method"});

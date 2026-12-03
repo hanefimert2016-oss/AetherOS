@@ -1,0 +1,49 @@
+name: Deploy FalconOS Publish (phone setup)
+on:
+  push:
+    branches: [deploy/publish-relay]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: falconos-publish-production
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/deploy/publish-relay'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: services/publish-relay
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Validate relay and run unit tests
+        run: |
+          node --check deploy-phone.mjs
+          node --test worker.test.mjs
+      - name: Check phone setup configuration
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TURNSTILE_SITE_KEY: ${{ secrets.TURNSTILE_SITE_KEY }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || [ -z "$TURNSTILE_SITE_KEY" ]; then
+            echo '::error::Add CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID and TURNSTILE_SITE_KEY to repository Actions secrets, then rerun this job.'
+            exit 1
+          fi
+      - name: Install pinned Wrangler
+        run: npm install --prefix "$RUNNER_TEMP/falcon-wrangler" --no-audit --no-fund --no-package-lock wrangler@4.169.1
+      - name: Create D1 and deploy Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TURNSTILE_SITE_KEY: ${{ secrets.TURNSTILE_SITE_KEY }}
+          WRANGLER_BIN: ${{ runner.temp }}/falcon-wrangler/node_modules/.bin/wrangler
+          WRANGLER_SEND_METRICS: 'false'
+        run: node deploy-phone.mjs
