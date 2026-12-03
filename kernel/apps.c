@@ -5132,6 +5132,20 @@ static i32 browser_miniweb_layout(i32 x,i32 y,i32 w,i32 h,bool paint){
 #endif
         }
     }
+#ifdef FALCON_QEMU_BROWSER_TEST
+    /* Navigation counters are emitted before painting. A separate frame
+     * marker is emitted only after the actual new document's draw pass. */
+    if(browser_loaded&&!browser_busy&&!browser_cancelled&&!(browser_pixel_mask&8u)){
+        char host[201],path[FH_PATH];
+        if(fh_split(browser_base,host,path)&&!k_strcmp(host,"github.com")){
+            const char*tag="\nFALCO:GITHUB-FRAME rules=";while(*tag)outb(0xe9,(u8)*tag++);
+            char num[16];k_itoa((i32)browser_dom.css_rules,num,10);for(u32 k=0;num[k];k++)outb(0xe9,(u8)num[k]);
+            tag=" scroll=";while(*tag)outb(0xe9,(u8)*tag++);
+            k_itoa(browser_scroll,num,10);for(u32 k=0;num[k];k++)outb(0xe9,(u8)num[k]);
+            outb(0xe9,'\n');browser_pixel_mask|=8u;
+        }
+    }
+#endif
     if(wm_click_enabled()&&mx>=x&&mx<x+w&&my>=y&&my<y+h)for(i32 order=(i32)browser_dom.count-1;order>=0;order--){
         i32 i=browser_paint_order[order];fmw_node_t*n=&browser_dom.nodes[i];fmw_box_t*b=&browser_boxes[i];if(!b->valid||n->ignore_pointer||(!n->href[0]&&!n->button&&!n->onclick[0]&&!n->listener[0]))continue;
         fmw_visual_t v=fmw_visual(&browser_dom,(u32)i,elapsed);

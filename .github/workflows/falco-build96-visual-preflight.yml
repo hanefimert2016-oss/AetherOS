@@ -1,0 +1,40 @@
+name: Falco Build 96 CSS and actual visual preflight
+on:
+  push:
+    branches: [ci/build96-visual-preflight]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  css-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and execute actual native parser and layout without ISO
+        run: |
+          mkdir -p build
+          cc -O2 -std=gnu11 -Ikernel tests/falco_miniweb_test.c kernel/falco_miniweb.c kernel/falco_layout.c kernel/falco_js.c -o build/falco-miniweb-test
+          set -o pipefail
+          build/falco-miniweb-test | tee build/falco-css-preflight.log
+      - name: Package native parser and layout source for local reproduction
+        if: always()
+        run: |
+          mkdir -p build/css-transfer/kernel build/css-transfer/tests
+          cp kernel/falcon.h kernel/falco_miniweb.h kernel/falco_miniweb.c kernel/falco_layout.c kernel/falco_js.c build/css-transfer/kernel/
+          cp tests/falco_miniweb_test.c build/css-transfer/tests/
+          cp tools/qemu_installer_wifi_test.py build/css-transfer/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Falco-Build96-CSS-preflight
+          path: |
+            build/css-transfer/
+            build/falco-css-preflight.log
+          retention-days: 7
+  native-after-css:
+    needs: css-host
+    if: ${{ needs.css-host.result == 'success' }}
+    uses: ./.github/workflows/build-falconos-uefi-iso.yml
+    with:
+      with_intro: true

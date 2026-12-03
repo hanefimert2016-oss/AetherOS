@@ -258,7 +258,8 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
             # Verify actual guest framebuffer text, including the hero
             # headline, description and first CTA link. Preserve the initial
             # frame; scroll with real input only when content is below it.
-            def verify_pixels(raw,im,kind):
+            def verify_pixels(raw,im,kind,target=None,prefix='FalconOS-Falco',require_dark=True):
+                if target is None:target=result
                 match=re.search(r"FALCO:"+kind+r"-PAINT (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)",raw)
                 if not match:return False
                 x1,y1,x2,y2,fg,vx,vy,vw,vh=map(int,match.groups())
@@ -277,12 +278,12 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
                 span=(max(p[0] for p in matches)-min(p[0] for p in matches)) if matches else 0
                 rows=len({p[1] for p in matches})
                 minimum=100 if kind=="HEADING" else 15
-                valid=(len(matches)>=minimum and .008<=coverage<=.85 and contrast>=area*.20 and span>=crop.width*.35 and rows>=4 and (kind!="HEADING" or dark>=area*.20))
+                valid=(len(matches)>=minimum and .008<=coverage<=.85 and contrast>=area*.20 and span>=crop.width*.35 and rows>=4 and (kind!="HEADING" or not require_dark or dark>=area*.20))
                 if valid:
-                    result[kind.lower()+"_pixels"]=len(matches)
-                    result[kind.lower()+"_paint_box"]=[x1,y1,x2,y2]
-                    result[kind.lower()+"_pixel_coverage"]=round(coverage,4)
-                    crop.save("dist/FalconOS-Falco-"+kind.title()+"-Crop.png")
+                    target[kind.lower()+"_pixels"]=len(matches)
+                    target[kind.lower()+"_paint_box"]=[x1,y1,x2,y2]
+                    target[kind.lower()+"_pixel_coverage"]=round(coverage,4)
+                    crop.save("dist/"+prefix+"-"+kind.title()+"-Crop.png")
                 return valid
             capture(monitor,shot)
             with Image.open(shot) as image:
@@ -322,7 +323,7 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
             Path("dist/Falco-Live-Visual-Result.json").write_text(json.dumps(result,indent=2))
         print("FALCO LIVE VISUAL",json.dumps(result))
 
-        heavy={"url":"https://github.com/","status":"FAIL"}
+        heavy={"url":"https://github.com/","status":"FAIL","visual_status":"FAIL"}
         try:
             send_key(monitor,"f4");time.sleep(.25)
             for ch in "github.com":
@@ -339,7 +340,7 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
                     heavy.update(nodes=int(match[1]),limits=int(match[2]),main=bool(int(match[3])))
                     heavy.update(dict(zip(("node_limit","depth_limit","css_limit","script_limit","resource_limit","css_failed","js_failed","unsupported_modules","modules_loaded","module_dependencies"),map(int,match.groups()[3:]))))
                     heavy["document_status"]="PASS" if heavy["main"] and not heavy["limits"] else "PARTIAL"
-                    heavy["status"]="PASS" if heavy["document_status"]=="PASS" and not any(heavy[k] for k in ("css_failed","js_failed","unsupported_modules")) else "PARTIAL"
+                    heavy["script_status"]="PASS" if heavy["document_status"]=="PASS" and not any(heavy[k] for k in ("css_failed","js_failed","unsupported_modules")) else "PARTIAL"
                     heavy["long_load_continued"]="FALCO:STILL-LOADING-AFTER-60S" in raw
                     heavy["module_failures"]=re.findall(r"FALCO:MODULE-FAIL ([^\r\n]+)",raw)[:32]
                     heavy["module_details"]=re.findall(r"FALCO:MODULE-DETAIL ([^\r\n]+)",raw)[-96:]
@@ -351,11 +352,30 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
                 mark=len(debug.read_bytes());send_key(monitor,"esc")
                 wait_marker(b"FALCO:CANCELLED",mark,timeout=45)
                 raise TimeoutError("CI budget expired; guest Escape cancellation verified")
+            # Do not capture a loading overlay or the previous website.
+            deadline=time.monotonic()+30
+            while time.monotonic()<deadline:
+                raw=debug.read_bytes()[offset:].decode("ascii",errors="replace")
+                frame=re.search(r"FALCO:GITHUB-FRAME rules=(\d+) scroll=(\d+)",raw)
+                if frame:break
+                if proc.poll() is not None:raise RuntimeError("QEMU exited before GitHub paint")
+                time.sleep(.2)
+            else:raise TimeoutError("No completed GitHub draw pass")
+            heavy["painted_css_rules"]=int(frame[1]);heavy["first_viewport_scroll"]=int(frame[2])
+            time.sleep(.7)
+            capture(monitor,shot)
+            with Image.open(shot) as image:first_github=image.convert("RGB")
+            first_github.save("dist/FalconOS-GitHub-Rendered-Viewport.png")
+            heavy["visual_status"]="PASS" if int(frame[1])>0 and int(frame[2])==0 and verify_pixels(raw,first_github,"HEADING",target=heavy,prefix="FalconOS-GitHub",require_dark=False) else "FAIL"
+            heavy["status"]="PASS" if heavy["script_status"]=="PASS" and heavy["visual_status"]=="PASS" else "PARTIAL"
+            if heavy["visual_status"]=="PASS":first_github.save("dist/FalconOS-GitHub-Heavy-Page.png")
+            else:heavy["visual_error"]="GitHub first viewport lacks verified visible hero heading pixels"
         except Exception as error:
             heavy["error"]=str(error)
         finally:
-            capture(monitor,shot)
-            with Image.open(shot) as image:image.save("dist/FalconOS-GitHub-Heavy-Page.png")
+            if heavy["visual_status"]!="PASS":
+                capture(monitor,shot)
+                with Image.open(shot) as image:image.save("dist/FalconOS-GitHub-Failed-Viewport.png")
             Path("dist/Falco-GitHub-Result.json").write_text(json.dumps(heavy,indent=2))
         print("FALCO GITHUB LIVE",json.dumps(heavy))
 
