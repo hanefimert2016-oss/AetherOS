@@ -197,6 +197,9 @@ def run(binary,url,fixtures):
                     r=subprocess.run([binary,"--snapshot",str(file)],capture_output=True,text=True,timeout=30)
                     out=r.stdout.strip()
                     if r.returncode==0 and out.startswith("PASS "):
+                        if fixtures is not None:
+                            fixtures.mkdir(parents=True,exist_ok=True)
+                            (fixtures/f"{origin}-{idx}.bin").write_bytes(bytes(job))
                         results.append({"index":idx,"root":job.root.decode(),"modules":job.module_count,"status":"PASS","elapsed":out});break
                     if r.returncode==10 and out.startswith("NEED_MODULE "):add_module(job,out.split(" ",1)[1],hosts);continue
                     if r.returncode==11 and out.startswith("NEED_FETCH "):add_fetch(job,out.split(" ",1)[1],origin);continue
