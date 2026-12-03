@@ -1,5 +1,6 @@
 /* Wuffs 0.4 alpha decoder. The library is linked ONLY in a CPL3 binary. */
 #include "falco_image_abi.h"
+#include "falco_mp3_decode.h"
 #define WUFFS_IMPLEMENTATION
 #define WUFFS_CONFIG__STATIC_FUNCTIONS
 #define WUFFS_CONFIG__AVOID_CPU_ARCH
@@ -89,7 +90,9 @@ void*realloc(void*p,size_t n){(void)p;(void)n;return NULL;}
 void free(void*p){(void)p;}
 void abort(void){__asm__ volatile("ud2");__builtin_unreachable();}
 __attribute__((section(".text.entry"),used,noreturn)) void falco_image_entry(void){
-    decode((const fi_input*)(uintptr_t)(FI_BASE+FI_INPUT),(fi_output*)(uintptr_t)(FI_BASE+FI_OUTPUT),(uint8_t*)(uintptr_t)(FI_BASE+FI_WORK));
+    const fm3_request*r=(const fm3_request*)(uintptr_t)(FI_BASE+FI_INPUT);
+    if(r->magic==FM3_MAGIC)falco_mp3_decode(r,(const uint8_t*)(r+1),(fm3_result*)(uintptr_t)(FI_BASE+FI_OUTPUT));
+    else decode((const fi_input*)(uintptr_t)(FI_BASE+FI_INPUT),(fi_output*)(uintptr_t)(FI_BASE+FI_OUTPUT),(uint8_t*)(uintptr_t)(FI_BASE+FI_WORK));
     __asm__ volatile("mov $2,%%eax; int $0x80; ud2":::"rax","memory");
     __builtin_unreachable();
 }

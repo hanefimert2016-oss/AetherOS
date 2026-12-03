@@ -229,7 +229,7 @@ $(BUILD)/kernel/ring3_test.o: CFLAGS += -I$(BUILD)
 $(BUILD)/wuffs/wuffs-v0.4.c: tools/bootstrap_wuffs.py
 	python3 tools/bootstrap_wuffs.py
 
-$(BUILD)/falco-image-worker.elf: workers/falco_image_worker.c workers/falco_image_abi.h workers/falco_image.ld $(BUILD)/wuffs/wuffs-v0.4.c
+$(BUILD)/falco-image-worker.elf: workers/falco_image_worker.c workers/falco_image_abi.h workers/falco_mp3_abi.h workers/falco_mp3_decode.h third_party/minimp3/minimp3.h workers/falco_image.ld $(BUILD)/wuffs/wuffs-v0.4.c
 	gcc -std=c11 -O2 -ffreestanding -fno-builtin -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone -mno-avx -ffunction-sections -fdata-sections -I$(BUILD)/wuffs -Iworkers -c workers/falco_image_worker.c -o $(BUILD)/falco-image-raw.o
 	ld -m elf_x86_64 --gc-sections -T workers/falco_image.ld -o $@ $(BUILD)/falco-image-raw.o
 	nm -n $@ | grep -Eq '^0000000022000000 [Tt] falco_image_entry'
@@ -307,6 +307,7 @@ $(ISO): $(UEFI_EFI) $(KERNEL_BIN) firmware/LICENCE.rtlwifi_firmware.txt licenses
 	cp licenses/rtl8723b-calibration-BSD-2-Clause.txt $(ISO_DIR)/licenses/
 ifeq ($(ENABLE_FALCO_IMAGE),1)
 	cp $(BUILD)/wuffs/LICENSE-MIT $(ISO_DIR)/licenses/Wuffs-MIT.txt
+	cp third_party/minimp3/LICENSE $(ISO_DIR)/licenses/minimp3-CC0.txt
 endif
 ifeq ($(ENABLE_FALCO_JS),1)
 	cp $(BUILD)/quickjs-ng/LICENSE $(ISO_DIR)/licenses/QuickJS-ng-LICENSE.txt

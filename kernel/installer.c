@@ -19,6 +19,8 @@
  *  next boot skips the wizard entirely.
  * ============================================================================= */
 #include "falcon.h"
+#include "../boot/falcon_boot_abi.h"
+extern struct falcon_boot_devices falcon_boot_devices;
 #include "rtl8723be_native.h"
 #include "rtl8723be_boot_record.h"
 
@@ -421,8 +423,8 @@ void installer_render(u32 frame)
             break;
         }
         case INST_DISK: {
-            headline = T("Choose where to install FalconOS 1",
-                          "FalconOS 1'i nereye kuralım?");
+            headline = T("Choose persistent FalconOS data storage",
+                          "Kalici FalconOS veri depolamayi sec");
             helptext = T("Only dedicated FalconOS (MBR type FA) partitions are writable.",
                           "Yalnizca FalconOS'a ayrilmis (MBR FA) bolumlere yazilir.");
             gfx_text_centered(cx, cy - 100, headline, PAL_TEXT);
@@ -498,6 +500,11 @@ void installer_render(u32 frame)
                 }
             }
             gfx_text_centered(cx, cy + list_h / 2 + 24, helptext, PAL_TEXT_DIM);
+            if(falcon_boot_devices.count){
+              char msg[94]="Firmware disks: ",num[16];k_itoa(falcon_boot_devices.count,num,10);k_strcat(msg,num);
+              k_strcat(msg," | NVMe/AHCI may be detected, not writable");
+              gfx_text_centered(cx,cy+list_h/2+42,msg,PAL_TEXT_DIM);
+            }
             break;
         }
         case INST_USER_NAME: {

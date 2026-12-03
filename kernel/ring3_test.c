@@ -270,6 +270,16 @@ bool falco_image_decode_isolated(const u8*data,u32 bytes,u32*pixels,u32*w,u32*h)
     image_result result={pixels,w,h};
     return worker_run(_binary_falco_image_worker_bin_start,_binary_falco_image_worker_bin_end,FI_TEXT,&bytes,sizeof bytes,data,bytes,sizeof(fi_output),0,read_image,&result);
 }
+#include "../workers/falco_mp3_abi.h"
+static bool read_mp3(const void*p,void*ctx){
+ const fm3_result*r=p;fm3_result*out=ctx;
+ if(r->status!=FM3_OK||!r->consumed||r->consumed>FM3_INPUT||r->frames>FM3_FRAMES||r->phase>=48000u||r->rate>48000u)return false;
+ k_memcpy(out,r,sizeof *out);return true;
+}
+bool falco_mp3_isolated(const fm3_request*r,const u8*p,fm3_result*out){
+ if(!r||!p||!out||r->magic!=FM3_MAGIC||!r->size||r->size>FM3_INPUT)return false;
+ return worker_run(_binary_falco_image_worker_bin_start,_binary_falco_image_worker_bin_end,FI_TEXT,r,sizeof *r,p,r->size,sizeof *out,0,read_mp3,out)&&out->consumed<=r->size;
+}
 #ifdef FALCON_QUICKJS_WORKER
 #include "../workers/falco_js_abi.h"
 extern const u8 _binary_falco_js_worker_bin_start[],_binary_falco_js_worker_bin_end[];

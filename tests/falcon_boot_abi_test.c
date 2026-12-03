@@ -3,7 +3,7 @@
 #include <string.h>
 #include "../boot/falcon_boot_abi.h"
 int main(void){
- _Alignas(8) unsigned char b[256]={0};
+ _Alignas(8) unsigned char b[512]={0};
  struct falcon_boot_header*h=(void*)b;
  struct falcon_boot_fb*f=(void*)(b+8);
  struct falcon_boot_mmap*m=(void*)(b+48);
@@ -37,6 +37,15 @@ int main(void){
  assert(falcon_power_aml_hints(aml,9)==0);
  assert(falcon_power_aml_hints(aml,sizeof aml-1)==FALCON_POWER_BAT_HINT);
  assert(falcon_power_aml_hints(0,100)==0);
- puts("PASS: FalconBoot ABI, bounded ACPI power hints, malformed handoff rejection");
+ p->flags=FALCON_POWER_ACPI;
+ struct falcon_boot_devices*d=(void*)(b+104);
+ *d=(struct falcon_boot_devices){.tag={FALCON_BOOT_TAG_DEVICES,sizeof *d},.version=1,.count=1,.hda_flags=3,.hda_gcap=0x1101,.hda_states=1};
+ d->disk[0]=(struct falcon_boot_disk){512ULL*2000000,512,FALCON_DISK_NVME,0,1};
+ *(struct falcon_boot_tag*)(b+104+sizeof *d)=(struct falcon_boot_tag){0,8};
+ h->total=112+sizeof *d;assert(falcon_boot_validate(b,sizeof b));
+ d->disk[0].block=513;assert(!falcon_boot_validate(b,sizeof b));d->disk[0].block=512;
+ d->count=9;assert(!falcon_boot_validate(b,sizeof b));d->count=1;
+ d->hda_flags=2;assert(!falcon_boot_validate(b,sizeof b));
+ puts("PASS: FalconBoot ABI, storage/HDA observations and malformed handoff rejection");
  return 0;
 }

@@ -32,6 +32,13 @@ extern void falcon_wifi_boot_report(char*,u32);
 #include "rtl8723be_native.h"
 #include "largefs.h"
 #include "media_format.h"
+#include "../boot/falcon_boot_abi.h"
+extern struct falcon_boot_devices falcon_boot_devices;
+extern u32 falcon_power_hints;
+#include "../workers/falco_mp3_abi.h"
+#ifdef FALCON_IMAGE_WORKER
+extern bool falco_mp3_isolated(const fm3_request*,const u8*,fm3_result*);
+#endif
 #include "winpack.h"
 #include "version.h"
 #include "calendar_math.h"
@@ -1921,6 +1928,27 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
         }
         k_strcpy(out,"xfile: stat | fsck | fill | rm | inspect | elfcheck");
         return 1;
+    }
+    if(k_strcmp(cmd,"ssdinfo")==0){
+        sh_copy_bounded(out,cap,"UEFI firmware storage inventory (no native I/O permission)\n");
+        for(u32 i=0;i<falcon_boot_devices.count;i++){
+            if(k_strlen(out)>cap-130)break;
+            const struct falcon_boot_disk*d=&falcon_boot_devices.disk[i];char num[16];
+            const char*kind=d->kind==FALCON_DISK_NVME?"NVMe":d->kind==FALCON_DISK_SATA?"SATA":d->kind==FALCON_DISK_USB?"USB":"Other";
+            k_strcat(out,kind);k_strcat(out," ");k_itoa((u32)(d->bytes>>30),num,10);k_strcat(out,num);k_strcat(out," GiB | sector ");k_itoa(d->block,num,10);k_strcat(out,num);k_strcat(out," B\n");
+        }
+        return 0;
+    }
+    if(k_strcmp(cmd,"batteryinfo")==0){
+        sh_copy_bounded(out,cap,(falcon_power_hints&FALCON_POWER_BAT_HINT)?"ACPI battery ID detected; AML/EC runtime required for actual charge.":"No usable battery telemetry. Percentage unknown.");
+        return 0;
+    }
+    if(k_strcmp(cmd,"hdainfo")==0){
+        sh_copy_bounded(out,cap,"HDA firmware observation: ");
+        if(!(falcon_boot_devices.hda_flags&FALCON_HDA_FOUND)){sh_copy_bounded(out,cap,"No HDA firmware device");return 1;}
+        if(cap<140)return 1;char num[16];k_itoa(falcon_boot_devices.hda_id,num,16);k_strcat(out,num);
+        if(falcon_boot_devices.hda_flags&FALCON_HDA_REGS){k_strcat(out," GCAP=0x");k_itoa(falcon_boot_devices.hda_gcap,num,16);k_strcat(out,num);k_strcat(out," STATESTS=0x");k_itoa(falcon_boot_devices.hda_states,num,16);k_strcat(out,num);}
+        k_strcat(out," | read-only; PCM driver not active");return 0;
     }
     if(k_strcmp(cmd,"audioinfo")==0||k_strcmp(cmd,"netcards")==0){
         bool audio=k_strcmp(cmd,"audioinfo")==0;
@@ -4181,7 +4209,7 @@ static bool browser_download_requested;
 typedef struct{char path[56];u32 expected,received;bool opened,small;} web_stream_t;
 static bool web_stream_start(u32 length,void*context){
     web_stream_t*s=context;
-    if(length<=FH_BODY&&!media_suffix(s->path,".fvid")&&!media_suffix(s->path,".wav")){s->small=true;return false;} /* fall back to small-file pipeline */
+    if(length<=FH_BODY&&!media_suffix(s->path,".fvid")&&!media_suffix(s->path,".wav")&&!media_suffix(s->path,".mp3")){s->small=true;return false;} /* fall back to small-file pipeline */
     s->expected=length;s->received=0;s->opened=lfs_begin(s->path,length);return s->opened;
 }
 static bool web_stream_write(const u8*p,u32 n,void*context){
@@ -5009,9 +5037,14 @@ static char media_video_path[SHFS_PATH],media_audio_path[SHFS_PATH];
 static fvid_info media_video;static fwav_info media_audio;
 static u8 media_frame[FVID_MAX_W*FVID_MAX_H*2u],media_samples[96000],media_header[4096];
 static u32 media_frame_id=0xffffffffu,media_epoch,media_pause,media_audio_pos;
-static bool media_video_play,media_background,media_audio_play,media_audio_wait;
+static bool media_video_play,media_background,media_audio_play,media_audio_wait,media_mp3,mp3_decoded;
+#ifdef FALCON_IMAGE_WORKER
+static fm3_request mp3_request;
+static fm3_result mp3_result;
+static u8 mp3_input[FM3_INPUT];
+#endif
 static i32 media_owner=-1;
-static const char*media_message="Open .fvid or 48 kHz PCM .wav from Files";
+static const char*media_message="Open .fvid, .mp3 or 48 kHz PCM .wav from Files";
 static bool media_suffix(const char*p,const char*suf){
  if(!p||!suf)return false;i32 n=k_strlen(p),m=k_strlen(suf);if(n<m)return false;
  return k_strcmp(p+n-m,suf)==0;
@@ -5032,9 +5065,9 @@ static bool media_read(const char*p,u32 offset,u8*out,u32 n){
 }
 static void media_wallpaper_clear(void){media_background=false;}
 void media_reset(void){
- media_background=media_video_play=media_audio_play=media_audio_wait=false;
+ media_background=media_video_play=media_audio_play=media_audio_wait=media_mp3=mp3_decoded=false;
  media_video_path[0]=media_audio_path[0]=0;media_frame_id=0xffffffffu;media_owner=-1;
- media_message="Open .fvid or 48 kHz PCM .wav from Files";
+ media_message="Open .fvid, .mp3 or 48 kHz PCM .wav from Files";
 }
 static bool media_open_path(const char*p,bool wallpaper){
  u32 len;if(!p||!media_length(p,&len)||!len){files_action_status="Media file missing or unsupported store";return false;}
@@ -5043,12 +5076,23 @@ static bool media_open_path(const char*p,bool wallpaper){
  if(media_suffix(p,".fvid")){
   fvid_info info;if(!fvid_parse(media_header,n,len,&info)){files_action_status="Invalid FVID1 RGB565 video";return false;}
   if(!media_read(p,FVID_HEADER,media_frame,info.frame_bytes)){files_action_status="Video frame read failed";return false;}
-  media_video=info;k_strcpy(media_video_path,p);media_frame_id=0;media_epoch=pit_ms();media_pause=0;media_video_play=true;media_background=wallpaper;
+  media_audio_play=false;media_video=info;k_strcpy(media_video_path,p);media_frame_id=0;media_epoch=pit_ms();media_pause=0;media_video_play=true;media_background=wallpaper;
   media_owner=SET.active_user;media_message="FVID1 RGB565 | Space pause | arrows seek | W wallpaper";
   files_action_status=wallpaper?"Video wallpaper enabled for this session":"Native FVID video opened";
   if(!wallpaper)apps_open(12);return true;
  }
+ #ifdef FALCON_IMAGE_WORKER
+ if(!wallpaper&&media_suffix(p,".mp3")){
+  media_mp3=true;mp3_decoded=false;media_audio.bytes=len;media_audio.channels=2;media_audio.offset=0;
+  k_memset(&mp3_request,0,sizeof mp3_request);mp3_request.magic=FM3_MAGIC;mp3_request.reset=1;
+  k_strcpy(media_audio_path,p);media_audio_pos=0;media_audio_wait=false;media_audio_play=true;media_owner=SET.active_user;
+  media_video_path[0]=0;media_background=false;
+  media_message="MP3 Layer III | isolated decoder | AC97 QEMU output";
+  files_action_status="MP3 file opened";apps_open(12);return true;
+ }
+#endif
  if(!wallpaper&&media_suffix(p,".wav")){
+  media_mp3=false;media_video_path[0]=0;media_background=false;
   fwav_info info;if(!fwav_parse(media_header,n,len,&info)){files_action_status="Only exact RIFF PCM 48 kHz 16-bit mono/stereo supported";return false;}
   media_audio=info;k_strcpy(media_audio_path,p);media_audio_pos=0;media_audio_wait=false;media_audio_play=true;media_owner=SET.active_user;
   media_message="WAV PCM | Space pause/resume | AC97 QEMU only";
@@ -5061,7 +5105,20 @@ void media_tick(void){
  if(audio_pcm_busy())return;
  if(media_audio_wait&&!audio_pcm_success()){media_audio_play=false;media_audio_wait=false;media_message=audio_pcm_status();return;}
  media_audio_wait=false;
- if(media_audio_pos>=media_audio.bytes){media_audio_play=false;media_message="WAV playback completed";return;}
+ if(media_audio_pos>=media_audio.bytes){media_audio_play=false;media_message=media_mp3&&!mp3_decoded?"No decodable MP3 samples":"Audio playback completed";return;}
+#ifdef FALCON_IMAGE_WORKER
+ if(media_mp3){
+  u32 n=media_audio.bytes-media_audio_pos;if(n>sizeof mp3_input)n=sizeof mp3_input;
+  mp3_request.size=n;mp3_request.final=(n==media_audio.bytes-media_audio_pos);
+  if(!media_read(media_audio_path,media_audio_pos,mp3_input,n)||!falco_mp3_isolated(&mp3_request,mp3_input,&mp3_result)){
+   media_audio_play=false;media_message="MP3 malformed, truncated or sandbox refused";return;}
+  media_audio_pos+=mp3_result.consumed;mp3_request.reset=0;mp3_request.phase=mp3_result.phase;mp3_request.rate=mp3_result.rate;k_memcpy(mp3_request.state,mp3_result.state,FM3_STATE);
+  if(!mp3_result.frames)return;
+  mp3_decoded=true;
+  if(!audio_pcm_play((const u8*)mp3_result.pcm,mp3_result.frames*4u,2)){media_audio_play=false;media_message=audio_pcm_status();return;}
+  media_audio_wait=true;return;
+ }
+#endif
  u32 n=media_audio.bytes-media_audio_pos,cap=24000u*media_audio.channels*2u;if(n>cap)n=cap;
  if(!media_read(media_audio_path,media_audio.offset+media_audio_pos,media_samples,n)||!audio_pcm_play(media_samples,n,media_audio.channels)){
   media_audio_play=false;media_message=audio_pcm_status();return;}
@@ -5084,7 +5141,11 @@ static void video_input_key(i32 key){
  if(key=='w'||key=='W'){if(media_video_path[0])media_background=!media_background;return;}
  if(key==' '){
   if(media_video_path[0]){if(media_video_play)media_pause=pit_ms()-media_epoch;else media_epoch=pit_ms()-media_pause;media_video_play=!media_video_play;}
-  else if(media_audio_path[0]){if(media_audio_pos>=media_audio.bytes)media_audio_pos=0;media_audio_play=!media_audio_play;}
+  else if(media_audio_path[0]){if(media_audio_pos>=media_audio.bytes){media_audio_pos=0;
+#ifdef FALCON_IMAGE_WORKER
+    if(media_mp3){mp3_decoded=false;k_memset(&mp3_request,0,sizeof mp3_request);mp3_request.magic=FM3_MAGIC;mp3_request.reset=1;}
+#endif
+    }media_audio_play=!media_audio_play;}
   return;
  }
  if(media_video_path[0]&&(key==KEY_LEFT||key==KEY_RIGHT)){
@@ -5104,7 +5165,7 @@ static void render_video(i32 x,i32 y,i32 w,i32 h,u32 frame){
    if(dh>vh){dh=vh;dw=(i32)((u64)dh*media_video.w/media_video.h);}
    (void)media_video_paint(vx+(vw-dw)/2,vy+(vh-dh)/2,dw,dh);
   }else{
-   gfx_text_centered(x+w/2,vy+vh/2-12,media_audio_path[0]?(media_audio_play?"WAV playing":"WAV paused / completed"):"Open media from Downloads",0xffffffu);
+   gfx_text_centered(x+w/2,vy+vh/2-12,media_audio_path[0]?(media_audio_play?"Audio playing":"Audio paused / completed"):"Open media from Downloads",0xffffffu);
   }
  }
  gfx_text(x+20,y+h-64,media_video_path[0]?media_video_path:media_audio_path,aero_dim());
@@ -5360,7 +5421,7 @@ static void files_prepare_pkg(const char *path){
     shfs_ent_t *file=path&&path[0]?shfs_lookup(path):NULL;
     if(!path||!path[0]){files_action_status="Select a file first";return;}
     if(file&&file->is_dir){k_strcpy(files_root,path);files_scroll=0;files_selected[0]=0;files_filter[0]=0;files_filter_len=0;files_search_mode=false;files_action_status="Folder opened | Backspace: parent";return;}
-    if(media_suffix(path,".fvid")||media_suffix(path,".wav")){(void)media_open_path(path,false);return;}
+    if(media_suffix(path,".fvid")||media_suffix(path,".wav")||media_suffix(path,".mp3")){(void)media_open_path(path,false);return;}
     if(!file||!market_validate_app_pkg(file->data,file->len)){
         if(suffix_exe(path)){files_action_status="Windows executable | F5 opens WinPack (package only)";return;}
         if(lfs_exists(path)){files_action_status="Large disk file | F6 verifies SHA-256 | Windows packages are not runnable";return;}
@@ -6289,7 +6350,7 @@ static app_def_t APPS[] = {
     { "Stats",      "system telemetry",    0xE53935, render_stats,    NULL,             icon_stats    },
     { "Calendar",   "real RTC month view", 0x3070FF, render_calendar, calendar_input_key, icon_calendar },
     { "Gallery",    "palette swatches",    0xC084FC, render_gallery,  NULL,             icon_gallery  },
-    { "Video",      "FVID and PCM WAV player",     0x16B5A8, render_video,    video_input_key,  icon_video    },
+    { "Video",      "FVID / MP3 / PCM WAV player",     0x16B5A8, render_video,    video_input_key,  icon_video    },
     { "Falco",      "native web search",   0x2A66F5, render_falco,    falco_input_key,  icon_falco    },
     { "Browser",    "Native TLS 1.2 text web", 0x4285F4, render_browser, chrome_input_key, icon_browser },
     { "Heroic",     "linux game launcher", 0x6D5BFF, render_heroic,  heroic_input_key, icon_heroic   },

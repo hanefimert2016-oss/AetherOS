@@ -235,3 +235,65 @@ uint32_t falcon_uefi_power_probe(ST*st,const uint8_t*map,uint64_t bytes,uint64_t
  }
  return flags;
 }
+
+/* UEFI Block I/O media metadata; never call WriteBlocks or Reset.
+ * SATA, USB and NVMe paths can be visible even before a native driver exists. */
+typedef struct {uint32_t id;uint8_t removable,present,partition,readonly,cache,pad[3];uint32_t block,align;uint64_t last;} BLOCK_MEDIA;
+typedef struct {uint64_t revision;BLOCK_MEDIA*media;void*reset,*read,*write,*flush;} BLOCK_IO;
+_Static_assert(sizeof(BLOCK_MEDIA)==32,"UEFI Block IO media prefix");
+static const GUID block_id=GUID_VAL(0x964e5b21,0x6459,0x11d2,0x8e,0x39,0,0xa0,0xc9,0x69,0x72,0x3b);
+static const GUID path_id=GUID_VAL(0x09576e91,0x6d3f,0x11d2,0x8e,0x39,0,0xa0,0xc9,0x69,0x72,0x3b);
+static unsigned storage_path_kind(BS*bs,HANDLE handle){
+ const uint8_t*p=0;if(((HANDLE_PROTOCOL)bs->f[16])(handle,&path_id,(void**)&p)||!p)return 0;
+ unsigned kind=0,at=0;
+ for(unsigned i=0;i<32&&at<=508u;i++){
+  unsigned len=(unsigned)p[at+2]|((unsigned)p[at+3]<<8);if(len<4||len>512u-at)return 0;
+  if(p[at]==0x7f){if(p[at+1]==0xff&&len==4)return kind;return 0;}
+  if(p[at]==3){
+   if(p[at+1]==0x17)kind=FALCON_DISK_NVME;
+   if(p[at+1]==0x12)kind=FALCON_DISK_SATA;
+   if(p[at+1]==5||p[at+1]==0x0f||p[at+1]==0x10)kind=FALCON_DISK_USB;
+  }
+  at+=len;
+ }
+ return 0;
+}
+void falcon_uefi_devices_probe(BS*bs,struct falcon_boot_devices*r){
+ clear(r,sizeof *r);r->tag.type=FALCON_BOOT_TAG_DEVICES;r->tag.size=sizeof *r;r->version=1;
+ if(!bs)return;
+ uint64_t n=0;HANDLE*handles=0;
+ if(!((LOCATE_HANDLES)bs->f[36])(2,&block_id,0,&n,&handles)&&handles){
+  for(uint64_t k=0;k<n&&k<512&&r->count<FALCON_DISKS;k++){
+   BLOCK_IO*b=0;if(((HANDLE_PROTOCOL)bs->f[16])(handles[k],&block_id,(void**)&b)||!b||!b->media)continue;
+   const BLOCK_MEDIA*m=b->media;
+   if(!m->present||m->partition||!m->block||m->last==UINT64_MAX||m->last+1u>UINT64_MAX/m->block)continue;
+   struct falcon_boot_disk d={(m->last+1u)*m->block,m->block,storage_path_kind(bs,handles[k]),(m->removable?FALCON_DISK_REMOVABLE:0)|(m->readonly?FALCON_DISK_READONLY:0),m->id};
+   if(falcon_disk_valid(&d))r->disk[r->count++]=d;
+  }
+  ((FREE_POOL)bs->f[6])(handles);
+ }
+ n=0;handles=0;
+ if(((LOCATE_HANDLES)bs->f[36])(2,&pci_id,0,&n,&handles)||!handles)return;
+ for(uint64_t k=0;k<n&&k<4096;k++){
+  PCI_IO*p=0;uint32_t id,cls,cmd;
+  if(((HANDLE_PROTOCOL)bs->f[16])(handles[k],&pci_id,(void**)&p)||!p||!config32(p,0,&id)||!config32(p,8,&cls)||(cls>>16)!=0x0403u||!config32(p,4,&cmd))continue;
+  uint64_t seg,bus,dev,fn;if(((GET_LOCATION)p->f[14])(p,&seg,&bus,&dev,&fn)||seg||bus>255||dev>31||fn>7)continue;
+  r->hda_flags=FALCON_HDA_FOUND;r->hda_id=id;r->hda_bdf=(uint32_t)((bus<<16)|(dev<<8)|fn);
+  /* Read HDA registers only through the firmware PCI IO protocol, while
+   * memory decoding is already enabled and the PCI PM state is D0. */
+  if(!(cmd&2u)||pm_state(p)!=0)break;
+  void*list=0;uint64_t supports=0;
+  if(((GET_BAR)p->f[16])(p,0,&supports,&list)||!list)break;
+  const uint8_t*q=list;
+  int good=q[0]==0x8a&&q[1]==0x2b&&q[2]==0&&q[3]==0&&get64(q+38)>=0x100u;
+  ((FREE_POOL)bs->f[6])(list);
+  uint16_t cap=0,states=0;uint32_t gctl=0;
+  if(good&&!((MEM_READ)p->f[2])(p,1,0,0,1,&cap)&&cap!=0xffffu&&
+     !((MEM_READ)p->f[2])(p,2,0,8,1,&gctl)&&(gctl&1u)&&
+     !((MEM_READ)p->f[2])(p,1,0,0x0e,1,&states)&&states!=0xffffu){
+   r->hda_flags|=FALCON_HDA_REGS;r->hda_gcap=cap;r->hda_states=states&0x7fffu;
+  }
+  break;
+ }
+ ((FREE_POOL)bs->f[6])(handles);
+}

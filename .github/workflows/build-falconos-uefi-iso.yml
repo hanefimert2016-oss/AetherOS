@@ -2,7 +2,7 @@ name: FalconOS UEFI ISO Builder
 
 on:
   push:
-    branches: [ci/build65-browser-media]
+    branches: [ci/build66-media-hardware]
   workflow_dispatch:
     inputs:
       with_intro:
@@ -51,7 +51,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           missing=()
-          for pkg in build-essential binutils clang lld nasm make mtools xorriso qemu-system-x86 ovmf python3 python3-venv python3-pip ca-certificates curl unzip fonts-dejavu-core ccache; do
+          for pkg in build-essential binutils clang lld nasm make mtools xorriso qemu-system-x86 ovmf python3 python3-venv python3-pip ca-certificates curl unzip fonts-dejavu-core ccache ffmpeg; do
             if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -qx 'install ok installed'; then missing+=("$pkg"); fi
           done
           if ((${#missing[@]})); then
@@ -134,6 +134,11 @@ jobs:
           /tmp/falcon-largefs-test
           cc -std=gnu11 -Ikernel tests/media_format_test.c -o /tmp/falcon-media-test
           /tmp/falcon-media-test
+          ffmpeg -v error -f lavfi -i sine=frequency=523:duration=2 -c:a libmp3lame -b:a 64k -y /tmp/falcon-sine.mp3
+          cc -O2 -std=gnu11 tests/falco_mp3_test.c -o /tmp/falcon-mp3-test
+          /tmp/falcon-mp3-test /tmp/falcon-sine.mp3
+          cc -O2 -std=gnu11 -Ikernel tests/largefs_full_tcp_test.c kernel/largefs.c kernel/auth.c -o /tmp/falcon-full-tcp-test
+          /tmp/falcon-full-tcp-test | tee /tmp/falcon-full-tcp.log
           cc -std=gnu11 -Ikernel tests/winpack_test.c kernel/winpack.c kernel/auth.c -o /tmp/falcon-winpack-test
           /tmp/falcon-winpack-test
           cc -std=gnu11 -Ikernel -Idrivers tests/network_center_test.c kernel/network_center.c -o /tmp/falcon-network-center-test
@@ -169,7 +174,7 @@ jobs:
           mkdir -p build
           find /usr/share/ca-certificates/mozilla -type f -name '*.crt' -print0 | sort -z | xargs -0 cat > build/mozilla-roots.pem
           test -s build/mozilla-roots.pem
-          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=1 ENABLE_NATIVE_MARKET=1 ENABLE_FALCO_IMAGE=1 EXTRA_CFLAGS="-DFALCON_BUILD65 -DFALCON_QEMU_BROWSER_TEST" TLS_CA_BUNDLE="$PWD/build/mozilla-roots.pem" 2>&1 | tee actions-compile.log
+          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=1 ENABLE_NATIVE_MARKET=1 ENABLE_FALCO_IMAGE=1 EXTRA_CFLAGS="-DFALCON_BUILD66 -DFALCON_QEMU_BROWSER_TEST" TLS_CA_BUNDLE="$PWD/build/mozilla-roots.pem" 2>&1 | tee actions-compile.log
           test -s build/tls_roots.o
           nm build/falcon.elf | grep -E ' [Tt] native_https_get_preview$' > build/native-https-symbol.txt
           test -s build/native-https-symbol.txt
@@ -190,6 +195,12 @@ jobs:
           printf 'commit=%s\nintro=%s\nbearssl=1\nnative_market=1\n' "$GITHUB_SHA" "$WITH_INTRO" > dist/BUILDINFO.txt
           sha256sum build/mozilla-roots.pem >> dist/BUILDINFO.txt
           sha256sum dist/FalconOS-UEFI-x86_64.iso dist/BOOTX64.EFI > dist/SHA256SUMS.txt
+
+      - name: Boot installed EFI from disposable GPT NVMe and AHCI disks
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python3 tools/qemu_ssd_boot_test.py | tee dist/ssd-boot-test.txt
 
       - name: Boot-test ISO with UEFI firmware and capture real screenshot
         shell: bash

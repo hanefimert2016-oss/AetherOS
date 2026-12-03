@@ -28,6 +28,7 @@ extern void falcon_wifi_boot_record_take(const void*,u32);
 
 volatile u32      g_tick = 0;
 u32 falcon_power_hints=0;
+struct falcon_boot_devices falcon_boot_devices;
 /* One desktop only: Developer shell mode has been retired. */
 
 volatile bool g_panic = false;
@@ -47,6 +48,15 @@ static bool parse_falcon_boot(u64 magic, u64 info_ptr)
         if(t->type==FALCON_BOOT_TAG_POWER){
             const struct falcon_boot_power*p=(const void*)t;
             falcon_power_hints=p->flags;
+        }
+        if(t->type==FALCON_BOOT_TAG_DEVICES){
+            k_memcpy(&falcon_boot_devices,t,sizeof falcon_boot_devices);
+            const char*m="\nFIRMWARE:DISKS ";while(*m)outb(0xe9,(u8)*m++);
+            outb(0xe9,(u8)('0'+falcon_boot_devices.count));outb(0xe9,'\n');
+            for(u32 i=0;i<falcon_boot_devices.count;i++){
+                const char*k=falcon_boot_devices.disk[i].kind==FALCON_DISK_NVME?"FIRMWARE:DISK NVME\n":falcon_boot_devices.disk[i].kind==FALCON_DISK_SATA?"FIRMWARE:DISK SATA\n":falcon_boot_devices.disk[i].kind==FALCON_DISK_USB?"FIRMWARE:DISK USB\n":"FIRMWARE:DISK OTHER\n";
+                while(*k)outb(0xe9,(u8)*k++);
+            }
         }
         if(t->type==FALCON_WIFI_BOOT_TAG)falcon_wifi_boot_record_take(base+off+8,t->size-8);
         if(t->type==FALCON_BOOT_TAG_FB){

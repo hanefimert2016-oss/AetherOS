@@ -44,6 +44,7 @@ typedef STATUS (*STALL)(uint64_t);
 extern void falcon_jump_to_kernel(uint64_t,uint64_t,uint64_t,uint64_t);
 extern const unsigned char falcon_handoff_end[];
 static ST*st;static BS*bs;static GOP*gop;
+static struct falcon_boot_devices device_observations;
 static uint64_t framebuffer,pgtable,stack,info_addr,map_addr;
 static uint32_t width,height,pitch,mbpos;static uint8_t*bootinfo;
 static void out(uint16_t p,uint8_t b){__asm__ volatile("outb %0,%1"::"a"(b),"Nd"(p));}
@@ -255,7 +256,7 @@ static int prepare_info(uint8_t*mem,uint64_t size,uint64_t stride){
     fb[28]=32;fb[29]=1;
     fb[32]=16;fb[33]=8;fb[34]=8;fb[35]=8;fb[36]=0;fb[37]=8;
     uint32_t n=(uint32_t)(size/stride);
-    if(n>(BOOTINFO_LEN-8-40-16-8-sizeof wifi_boot_record-32)/24)return 0;
+    if(n>(BOOTINFO_LEN-8-40-16-8-sizeof wifi_boot_record-32-sizeof device_observations)/24)return 0;
     uint8_t*mm=make_tag(FALCON_BOOT_TAG_MEMORY,16+n*24u);
     if(!mm)return 0;
     w32(mm+8,24);w32(mm+12,0);
@@ -278,6 +279,8 @@ static int prepare_info(uint8_t*mem,uint64_t size,uint64_t stride){
     if(!power)return 0;
     w32(power+8,1);
     w32(power+12,falcon_uefi_power_probe(st,mem,size,stride));
+    uint8_t*devices=make_tag(FALCON_BOOT_TAG_DEVICES,sizeof device_observations);
+    if(!devices)return 0;cp(devices,&device_observations,sizeof device_observations);
     if(!make_tag(FALCON_BOOT_TAG_END,8))return 0;
     w32(bootinfo,mbpos);w32(bootinfo+4,FALCON_BOOT_ABI_VERSION);
     return falcon_boot_validate(bootinfo,BOOTINFO_LEN);
@@ -325,6 +328,8 @@ STATUS EfiMain(HANDLE image,ST*system){
         high_handoff=at;
         trace("FALCONBOOT HIGH HANDOFF READY\n");
     }
+    falcon_uefi_devices_probe(bs,&device_observations);
+    trace("FALCONBOOT/1 DEVICES OBSERVED\n");
     trace("FALCONBOOT/1 MENU DRAWN\n");
     stage(7,"07 MEMORY MAP",0);
     GET_MEMORY_MAP get=EFI_FN(bs,4,GET_MEMORY_MAP);
