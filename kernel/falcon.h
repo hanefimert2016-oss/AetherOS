@@ -820,6 +820,9 @@ bool audio_pcm_test(void);
 bool audio_pcm_start(void);
 bool audio_pcm_play(const u8*,u32,u32);
 bool audio_pcm_busy(void);
+/* Current submitted stereo 48kHz PCM chunk, not queued bytes. */
+u32 audio_pcm_frames_played(void);
+u32 hda_pcm_frames_played(void);
 bool audio_pcm_success(void);
 void audio_pcm_poll(void);
 const char *audio_pcm_status(void);

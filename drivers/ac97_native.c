@@ -27,6 +27,15 @@ static bool audio_start(void){
 }
 bool audio_pcm_busy(void){return stage!=AUDIO_IDLE||hda_pcm_busy();}
 bool audio_pcm_success(void){return hda_active?hda_pcm_success():success;}
+u32 audio_pcm_frames_played(void){
+ if(hda_active)return hda_pcm_frames_played();
+ if(stage==AUDIO_IDLE)return success?sample_frames:0;
+ if(stage!=AUDIO_PLAY)return 0;
+ u32 civ=inb(nabm+0x14),left=inw(nabm+0x18);
+ if(civ!=inb(nabm+0x14)||civ>last_buffer||left>bdl[civ].count)return 0;
+ u32 words=bdl[civ].count-left;for(u32 j=0;j<civ;j++)words+=bdl[j].count;
+ return words/2u>sample_frames?sample_frames:words/2u;
+}
 bool audio_pcm_start(void){
  if(audio_pcm_busy())return false;hda_active=false;
  if(!audio_start()){hda_active=true;return hda_pcm_play(0,0,2,true);}

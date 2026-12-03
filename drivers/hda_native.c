@@ -24,6 +24,11 @@ static bool remap_ok(void){
 }
 bool hda_pcm_busy(void){return busy;}
 bool hda_pcm_success(void){return ok;}
+u32 hda_pcm_frames_played(void){
+ if(!busy)return ok?playing_bytes/4u:0;
+ if(r8(sd+3)&4u)return playing_bytes/4u;
+ u32 n=r32(sd+4);return (n>playing_bytes?playing_bytes:n)/4u;
+}
 const char*hda_pcm_status(void){return status;}
 bool hda_qemu_present(void){u32 a;return qp_find(0x26688086u,0x040300u,&a)||qp_find(0x293e8086u,0x040300u,&a);}
 static bool claim(void){
