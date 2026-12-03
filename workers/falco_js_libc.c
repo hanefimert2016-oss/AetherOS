@@ -43,7 +43,18 @@ void*malloc(size_t n){
 static void merge(block*b){block*r=b->next;if(!r||!r->free)return;b->size+=sizeof(block)+r->size;b->next=r->next;if(b->next)b->next->prev=b;r->magic=0;}
 void free(void*p){if(!p)return;block*b=checked(p);b->free=1;merge(b);if(b->prev&&b->prev->free)merge(b->prev);}
 void*calloc(size_t n,size_t sz){if(sz&&n>SIZE_MAX/sz)return NULL;size_t bytes=n*sz;void*p=malloc(bytes);if(p)memset(p,0,bytes);return p;}
-void*realloc(void*p,size_t n){if(!p)return malloc(n);if(!n){free(p);return NULL;}block*b=checked(p);if(n<=b->size)return p;void*r=malloc(n);if(!r)return NULL;memcpy(r,p,b->size);free(p);return r;}
+void*realloc(void*p,size_t n){
+ if(!p)return malloc(n);if(!n){free(p);return NULL;}
+ if(n>FJ_WORK_BYTES-64)return NULL;n=(n+15u)&~(size_t)15u;
+ block*b=checked(p);if(n<=b->size)return p;
+ /* Preserve the existing allocation when the next contiguous block suffices. */
+ if(b->next&&b->next->free&&b->size+sizeof(block)+b->next->size>=n){
+    merge(b);
+    if(b->size-n>=sizeof(block)+16){block*r=(block*)((char*)(b+1)+n);r->size=b->size-n-sizeof(block);r->free=1;r->magic=MAGIC;r->next=b->next;r->prev=b;if(r->next)r->next->prev=r;b->next=r;b->size=n;}
+    return p;
+ }
+ void*r=malloc(n);if(!r)return NULL;memcpy(r,p,b->size);free(p);return r;
+}
 size_t malloc_usable_size(void*p){return p?checked(p)->size:0;}
 int clock_gettime(clockid_t clock,struct timespec*t){
  if(!t)return -1;

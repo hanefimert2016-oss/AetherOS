@@ -20,7 +20,7 @@ static u64 epoch(void){
 static void bounded(char*d,u32 n,const char*s){u32 i=0;while(i+1<n&&s[i]){d[i]=s[i];i++;}d[i]=0;}
 static bool prepare(fmw_page_t*p,const char*source,u32 size,bool module){
     if(!p||size>FJ_SOURCE_MAX||p->count>FJ_NODES||(!source&&size))return false;
-    k_memset(&job,0,sizeof job);k_memset(&result,0,sizeof result);
+    k_memset(&job,0,(u32)__builtin_offsetof(fj_input,pool));k_memset(&result,0,sizeof result);
     job.size=size;job.module=module;job.epoch_seconds=epoch();job.uptime_ms=(u64)g_ticks*10u;job.page.count=p->count;
     if(size)k_memcpy(job.source,source,size);
     bounded(job.root,sizeof job.root,"https://falco.invalid/page.js");
@@ -92,7 +92,7 @@ static bool sri_matches(const char*integrity,const char*src,u32 n){
 static void module_detail(const char*label,const char*detail){
 #ifdef FALCON_QEMU_BROWSER_TEST
     const char*tag="\nFALCO:MODULE-DETAIL ";while(*tag)outb(0xe9,(u8)*tag++);while(*label)outb(0xe9,(u8)*label++);outb(0xe9,' ');
-    for(u32 i=0;detail&&detail[i]&&i<256u;i++){u8 ch=(u8)detail[i];outb(0xe9,ch>=32u&&ch<127u?ch:' ');}outb(0xe9,'\n');
+    for(u32 i=0;detail&&detail[i]&&i<FJ_DETAIL-1u;i++){u8 ch=(u8)detail[i];outb(0xe9,ch>=32u&&ch<127u?ch:' ');}outb(0xe9,'\n');
 #else
     (void)label;(void)detail;
 #endif
@@ -137,7 +137,7 @@ bool fmw_quickjs_graph(fmw_page_t*p,const char*base,const char*ref,const char*so
         if(!falco_quickjs_isolated(&job,&result))return module_fail("sandbox or budget");
         if(result.status==FJ_FAILED){
             const char*stages[]={"unknown","runtime memory","DOM objects","DOM bootstrap","module compile/import","module evaluation","promise jobs","DOM extraction"};
-            module_detail("exception",result.detail);return module_fail(stages[result.failure<=7u?result.failure:0u]);
+            char diag[60],number[16];k_strcpy(diag,"modules=");k_itoa((i32)job.module_count,number,10);k_strcat(diag,number);k_strcat(diag," source_bytes=");k_itoa((i32)job.pool_used,number,10);k_strcat(diag,number);module_detail("graph",diag);module_detail("exception",result.detail);return module_fail(stages[result.failure<=7u?result.failure:0u]);
         }
         if(result.status==FJ_OK){
             if(!apply(p))return false;

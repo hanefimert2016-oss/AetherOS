@@ -4158,9 +4158,9 @@ static bool browser_parse_work_poll(void);
 static char browser_asset_response[FH_BROWSER_RAW];
 /* Verified anonymous module source cache, scoped to one navigation.
  * SRI still runs on every use. Never share CORS decisions across origins. */
-#define BROWSER_MODULE_CACHE (8u*1024u*1024u)
+#define BROWSER_MODULE_CACHE (16u*1024u*1024u)
 static char browser_module_cache[BROWSER_MODULE_CACHE];
-static struct {char url[FH_URL];u32 offset,size;} browser_module_entries[64];
+static struct {char url[FH_URL];u32 offset,size;} browser_module_entries[120];
 static u32 browser_module_used,browser_module_count;
 static void browser_cache_reset(void){browser_module_used=browser_module_count=0;}
 static i32 browser_resource(void*ctx,const char*ref,bool script,char*out,u32 cap){
@@ -4208,7 +4208,7 @@ static i32 browser_module_resource(void*ctx,const char*url,char*out,u32 cap){
     if(at+3>=len)return -1;at+=4;
     if(len-at>=cap)return -1;
     u32 n=len-at;k_memcpy(out,response+at,n);out[n]=0;
-    if(browser_module_count<64u&&n<=BROWSER_MODULE_CACHE-browser_module_used&&k_strlen(url)<(i32)FH_URL){
+    if(browser_module_count<120u&&n<=BROWSER_MODULE_CACHE-browser_module_used&&k_strlen(url)<(i32)FH_URL){
         u32 i=browser_module_count++;k_strcpy(browser_module_entries[i].url,url);
         browser_module_entries[i].offset=browser_module_used;browser_module_entries[i].size=n;
         k_memcpy(browser_module_cache+browser_module_used,out,n);browser_module_used+=n;

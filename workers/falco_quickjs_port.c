@@ -25,7 +25,7 @@ static const char bootstrap[]=
  " dispatchEvent(event){if(!(event instanceof Event))throw TypeError('Expected Event');event.target=this;event.currentTarget=this;const list=events.get(this)?.get(event.type);for(const item of (list||[]).slice()){if(item.once)this.removeEventListener(event.type,item.fn);if(typeof item.fn==='function')item.fn.call(this,event);else item.fn.handleEvent(event);if(event.__stop)break;}event.currentTarget=null;return !event.defaultPrevented;}}"
  " class Event{constructor(type,opts={}){this.type=String(type);this.bubbles=!!opts.bubbles;this.cancelable=!!opts.cancelable;this.defaultPrevented=false;this.target=null;this.currentTarget=null;this.__stop=false}preventDefault(){if(this.cancelable)this.defaultPrevented=true}stopImmediatePropagation(){this.__stop=true}stopPropagation(){this.__stop=true}}"
  " class CustomEvent extends Event{constructor(type,opts={}){super(type,opts);this.detail=opts.detail??null}}"
- " const proto=Object.create(EventTarget.prototype);"
+ " class Node extends EventTarget{} class Element extends Node{} class HTMLElement extends Element{} class Document extends Node{} class DocumentFragment extends Node{} const proto=HTMLElement.prototype;"
  " const parts=e=>String(e.className).trim().split(/\\s+/).filter(Boolean);"
  " const own=(e,s)=>{let m=s.match(/^(\\*|[a-zA-Z][\\w-]*)?/),t=m[0];if(t&&t!=='*'&&e.tagName.toLowerCase()!==t.toLowerCase())return false;s=s.slice(t.length);"
  " while(s){m=s.match(/^([.#])([\\w-]+)/);if(m){if(m[1]==='#'?e.id!==m[2]:!parts(e).includes(m[2]))return false;s=s.slice(m[0].length);continue;}"
@@ -41,26 +41,29 @@ static const char bootstrap[]=
  " parentElement:{get(){return parent.get(this)??null}},parentNode:{get(){return parent.get(this)??null}},"
  " children:{get(){return (children.get(this)||[]).slice()}},childElementCount:{get(){return (children.get(this)||[]).length}},"
  " firstElementChild:{get(){return (children.get(this)||[])[0]??null}},lastElementChild:{get(){const a=children.get(this)||[];return a[a.length-1]??null}},"
- " classList:{get(){const a=parts(this);return Object.freeze({contains:x=>a.includes(String(x)),length:a.length,item:i=>a[i]??null})}}});"
- " proto.getAttribute=function(x){x=String(x).toLowerCase();const m=attrs.get(this);return x==='id'?(this.id||m?.get(x)||null):x==='class'?(this.className||m?.get(x)||null):x==='hidden'?(this.hidden?'':null):m?.get(x)??null};"
+ " classList:{get(){return new DOMTokenList(this)}},childNodes:{get(){return (children.get(this)||[]).slice()}},firstChild:{get(){return this.firstElementChild}},lastChild:{get(){return this.lastElementChild}},previousElementSibling:{get(){const a=children.get(parent.get(this))||[],i=a.indexOf(this);return i>0?a[i-1]:null}},nextElementSibling:{get(){const a=children.get(parent.get(this))||[],i=a.indexOf(this);return i>=0?a[i+1]??null:null}},previousSibling:{get(){return this.previousElementSibling}},nextSibling:{get(){return this.nextElementSibling}},isConnected:{get(){return this===root||within(this,root)}},ownerDocument:{get(){return doc}}});"
+ " const token=x=>{x=String(x);if(!x||/\\s/.test(x))throw new TypeError('Invalid class token');return x};class DOMTokenList{constructor(e){this.e=e}get length(){return parts(this.e).length}get value(){return this.e.className}set value(v){this.e.className=String(v)}item(i){return parts(this.e)[i]??null}contains(x){return parts(this.e).includes(token(x))}add(...xs){xs=xs.map(token);this.e.className=[...new Set([...parts(this.e),...xs])].join(' ')}remove(...xs){xs=xs.map(token);this.e.className=parts(this.e).filter(x=>!xs.includes(x)).join(' ')}toggle(x,force){x=token(x);const yes=force===undefined?!this.contains(x):!!force;if(yes)this.add(x);else this.remove(x);return yes}replace(a,b){a=token(a);b=token(b);const xs=parts(this.e);if(!xs.includes(a))return false;this.e.className=[...new Set(xs.map(x=>x===a?b:x))].join(' ');return true}[Symbol.iterator](){return parts(this.e)[Symbol.iterator]()}forEach(fn,thisArg){parts(this.e).forEach(fn,thisArg)}toString(){return this.value}}"
+ " proto.getAttribute=function(x){x=String(x).toLowerCase();const m=attrs.get(this);return x==='id'?(this.id|| (m?.has(x)?'':null)):x==='class'?(this.className||(m?.has(x)?'':null)):x==='hidden'?(this.hidden?'':null):m?.get(x)??null};"
  " Object.defineProperties(proto,{dataset:{get(){const d=Object.create(null);for(const [k,v] of attrs.get(this)||[])if(k.startsWith('data-'))d[k.slice(5).replace(/-([a-z])/g,(_,x)=>x.toUpperCase())]=v;return d}},content:{get(){return this.getAttribute('content')||''}},name:{get(){return this.getAttribute('name')||''}},href:{get(){return this.getAttribute('href')||''}}});"
  " proto.hasAttribute=function(x){return this.getAttribute(x)!==null};"
- " proto.setAttribute=function(x,v){if(x==='hidden')this.hidden=true;else throw new Error('attribute mutation unsupported')};"
- " proto.removeAttribute=function(x){if(x==='hidden')this.hidden=false;else throw new Error('attribute mutation unsupported')};"
+ " proto.setAttribute=function(x,v){x=String(x).toLowerCase();v=String(v);if(!/^[^\\s=\\/<>]+$/.test(x)||x.length>128||v.length>4096)throw TypeError('Attribute limit');let m=attrs.get(this);if(!m)attrs.set(this,m=new Map());if(!m.has(x)&&m.size>=128)throw RangeError('Attribute capacity');m.set(x,v);if(x==='hidden')this.hidden=true;else if(x==='id')this.id=v;else if(x==='class')this.className=v};"
+ " proto.removeAttribute=function(x){x=String(x).toLowerCase();attrs.get(this)?.delete(x);if(x==='hidden')this.hidden=false;else if(x==='id')this.id='';else if(x==='class')this.className=''};proto.toggleAttribute=function(x,force){const on=force===undefined?!this.hasAttribute(x):!!force;if(on)this.setAttribute(x,'');else this.removeAttribute(x);return on};proto.getAttributeNames=function(){return Array.from(attrs.get(this)?.keys()||[])};"
  " proto.matches=function(q){return matches(this,q)};proto.closest=function(q){for(let e=this;e;e=parent.get(e))if(matches(e,q))return e;return null};"
  " proto.contains=function(e){return this===e||within(e,this)};"
- " proto.querySelectorAll=function(q){return all.filter(e=>within(e,this)&&matches(e,q))};proto.querySelector=function(q){return this.querySelectorAll(q)[0]??null};"
- " const setProto=Object.setPrototypeOf;for(const e of all)setProto(e,proto);"
- " const doc={readyState:'complete',documentElement:root,body,head,createElement(tag){const e=mk(String(tag).toLowerCase());setProto(e,proto);return e},getElementsByName(name){return all.filter(e=>e.getAttribute('name')===String(name))},"
- " getElementById(id){return all.find(e=>e.id===String(id))??null},querySelector(q){return all.find(e=>matches(e,q))??null},"
- " querySelectorAll(q){return all.filter(e=>matches(e,q))},getElementsByTagName(q){q=String(q).toLowerCase();return all.filter(e=>q==='*'||e.tagName.toLowerCase()===q)},"
- " getElementsByClassName(q){q=String(q).trim();return q?all.filter(e=>q.split(/\\s+/).every(x=>e.classList.contains(x))):[]}};"
- " setProto(doc,EventTarget.prototype);"
+ " const list=a=>{Object.defineProperty(a,'item',{value:i=>a[i]??null});return a};const descendants=e=>{const a=[],q=(children.get(e)||[]).slice().reverse();while(q.length){const n=q.pop();a.push(n);const cs=children.get(n)||[];for(let i=cs.length-1;i>=0;i--)q.push(cs[i])}return a};proto.querySelectorAll=function(q){return list(descendants(this).filter(e=>matches(e,q)))};proto.querySelector=function(q){return this.querySelectorAll(q)[0]??null};proto.getElementsByTagName=function(q){q=String(q).toLowerCase();return list(descendants(this).filter(e=>q==='*'||e.tagName===q))};proto.getElementsByClassName=function(q){const names=String(q).trim().split(/\\s+/).filter(Boolean);return list(descendants(this).filter(e=>names.length&&names.every(x=>e.classList.contains(x))))};"
+ " const setProto=Object.setPrototypeOf;for(const e of all)setProto(e,proto);const detached=new WeakSet();let created=0;const registry=new Map();const pending=new Map();class CustomElementRegistry{define(name,ctor){name=String(name);if(!/^[a-z][a-z0-9._-]*-[a-z0-9._-]+$/.test(name)||typeof ctor!=='function'||registry.has(name)||[...registry.values()].includes(ctor))throw TypeError('Invalid custom element definition');registry.set(name,ctor);const p=pending.get(name);if(p){p.resolve(ctor);pending.delete(name)}}get(name){return registry.get(String(name))}getName(ctor){for(const [name,c] of registry)if(c===ctor)return name;return null}whenDefined(name){name=String(name);const c=registry.get(name);if(c)return Promise.resolve(c);let p=pending.get(name);if(!p){if(pending.size>=128)throw RangeError('Custom element capacity');let resolve;const promise=new Promise(r=>resolve=r);p={promise,resolve};pending.set(name,p)}return p.promise}}const customElements=new CustomElementRegistry();"
+ " function create(tag){if(++created>2048)throw RangeError('Detached DOM capacity');tag=String(tag).toLowerCase();if(!/^[a-z][\\w:-]*$/.test(tag))throw TypeError('Invalid element name');let e;const ctor=registry.get(tag);if(ctor){e=new ctor();if(!(e instanceof HTMLElement))throw TypeError('Invalid custom element');e.tagName=tag;e.id=e.id||'';e.className=e.className||'';e.textContent=e.textContent||'';e.hidden=!!e.hidden;attrs.set(e,new Map())}else{e=mk(tag);setProto(e,proto)}detached.add(e);return e}const unlink=e=>{const p=parent.get(e);if(p){const a=children.get(p),i=a.indexOf(e);if(i>=0)a.splice(i,1);parent.delete(e)}};proto.appendChild=function(e){if(!(e instanceof Node)||e===this||within(this,e)||!detached.has(e))throw TypeError('Only detached snapshot elements may be attached');unlink(e);attach(e,this);if(e.isConnected&&typeof e.connectedCallback==='function')e.connectedCallback();return e};proto.removeChild=function(e){if(parent.get(e)!==this||!detached.has(e))throw TypeError('Only detached snapshot elements may be removed');const connected=e.isConnected;unlink(e);if(connected&&typeof e.disconnectedCallback==='function')e.disconnectedCallback();return e};proto.remove=function(){const p=parent.get(this);if(p)p.removeChild(this)};proto.append=function(...es){for(const e of es){if(!(e instanceof Node))throw TypeError('Text node creation unsupported');this.appendChild(e)}};"
+ " const doc={readyState:'complete',documentElement:root,body,head,createElement(tag){return create(tag)},getElementsByName(name){return list(descendants(root).filter(e=>e.getAttribute('name')===String(name)))},"
+ " getElementById(id){return [root,...descendants(root)].find(e=>e.id===String(id))??null},querySelector(q){return this.querySelectorAll(q)[0]??null},"
+ " querySelectorAll(q){return list([root,...descendants(root)].filter(e=>matches(e,q)))},getElementsByTagName(q){q=String(q).toLowerCase();return list([root,...descendants(root)].filter(e=>q==='*'||e.tagName.toLowerCase()===q))},"
+ " getElementsByClassName(q){q=String(q).trim();return list(q?[root,...descendants(root)].filter(e=>q.split(/\\s+/).every(x=>e.classList.contains(x))):[])}};"
+ " setProto(doc,Document.prototype);"
  " const listen=doc.addEventListener;doc.addEventListener=function(type,fn,opts){listen.call(this,type,fn,opts);if(type==='DOMContentLoaded'&&typeof fn==='function')Promise.resolve().then(()=>{fn.call(doc,new Event(type));if(opts&&opts.once)doc.removeEventListener(type,fn)})};"
- " for(const [name,value] of Object.entries({EventTarget,Event,CustomEvent}))Object.defineProperty(globalThis,name,{value,writable:true,configurable:true});"
+ " for(const [name,value] of Object.entries({EventTarget,Event,CustomEvent,Node,Element,HTMLElement,Document,DocumentFragment,DOMTokenList,CustomElementRegistry,customElements}))Object.defineProperty(globalThis,name,{value,writable:true,configurable:true});"
  " const viewport=globalThis.__falcoViewport;function queryMedia(q){return String(q).split(',').some(part=>{let s=part.trim().toLowerCase();if(s==='all'||s==='screen'||!s)return true;s=s.replace(/^(only\\s+)?(all|screen)\\s+and\\s+/,'');return s.split(/\\s+and\\s+/).every(t=>{const m=t.match(/^\\(\\s*([\\w-]+)\\s*:\\s*([^)]*?)\\s*\\)$/);if(!m)return false;const [_,key,v]=m;return key==='prefers-reduced-motion'?v==='reduce':key==='prefers-color-scheme'?v==='light':key==='prefers-contrast'?v==='no-preference':key==='forced-colors'?v==='none':key==='min-width'&&/^\\d+px$/.test(v)?viewport>=parseInt(v):key==='max-width'&&/^\\d+px$/.test(v)?viewport<=parseInt(v):false})})}"
  " class MediaQueryList extends EventTarget{constructor(q){super();this.media=String(q);this.matches=queryMedia(q);this.onchange=null}addListener(fn){this.addEventListener('change',fn)}removeListener(fn){this.removeEventListener('change',fn)}}Object.defineProperty(globalThis,'matchMedia',{value:q=>new MediaQueryList(q),configurable:true});Object.defineProperty(globalThis,'innerWidth',{value:viewport,configurable:true});"
  " const css={supports(prop,value){if(value===undefined){const m=String(prop).match(/^\\(\\s*([\\w-]+)\\s*:\\s*([\\w-]+)\\s*\\)$/);return m?this.supports(m[1],m[2]):false}return prop==='display'?['block','flex','grid','none'].includes(value):prop==='position'?['relative','absolute','fixed','static'].includes(value):false}};Object.defineProperty(globalThis,'CSS',{value:css,configurable:true});"
+ " Object.defineProperty(globalThis,'queueMicrotask',{value:fn=>{if(typeof fn!=='function')throw TypeError('Callback required');Promise.resolve().then(fn)},configurable:true});"
  " const windowEvents=new EventTarget();for(const name of ['addEventListener','removeEventListener','dispatchEvent'])Object.defineProperty(globalThis,name,{value:windowEvents[name].bind(windowEvents),writable:true,configurable:true});"
  " Object.defineProperty(globalThis,'document',{value:Object.freeze(doc),writable:false,configurable:false});"
  " Object.defineProperty(globalThis,'window',{value:globalThis,writable:false,configurable:false});"
@@ -193,18 +196,27 @@ static JSModuleDef* load_module(JSContext*c,const char*name,void*opaque){
  JS_ThrowReferenceError(c,"Module not in verified input");return NULL;
 }
 /* Diagnostics remain bounded and are never used as native pointers. */
+static size_t detail_append(JSContext*c,fj_output*out,size_t at,JSValueConst value){
+ size_t len=0;const char*s=JS_ToCStringLen(c,&len,value);
+ if(!s)return at;if(len>=sizeof out->detail-at)len=sizeof out->detail-at-1;
+ for(size_t i=0;i<len;i++){unsigned char x=(unsigned char)s[i];out->detail[at+i]=(x>=32&&x<127)?(char)x:' ';}
+ out->detail[at+len]=0;JS_FreeCString(c,s);return at+len;
+}
 static void failure_detail(JSContext*c,fj_output*out,JSValueConst value){
- if(!out)return;size_t len=0;const char*s=JS_ToCStringLen(c,&len,value);
- if(!s)return;if(len>=sizeof out->detail)len=sizeof out->detail-1;
- for(size_t i=0;i<len;i++){unsigned char x=(unsigned char)s[i];out->detail[i]=(x>=32&&x<127)?(char)x:' ';}
- out->detail[len]=0;JS_FreeCString(c,s);
+ if(!out)return;
+ size_t at=detail_append(c,out,0,value);
+ if(JS_IsObject(value)&&at+3<sizeof out->detail){
+  JSValue stack=JS_GetPropertyStr(c,value,"stack");
+  if(JS_IsString(stack)){out->detail[at++]=' ';out->detail[at++]='|';out->detail[at++]=' ';out->detail[at]=0;detail_append(c,out,at,stack);}
+  JS_FreeValue(c,stack);
+ }
 }
 static int eval_graph(page*p,const char*source,size_t size,int module,const char*name,const fj_input*in,fj_output*out){
  if(!p||p->count>MAX_DOM||!source||size>(in?FJ_MODULE_POOL:MAX_SOURCE))return 0;
  if(out){out->failure=1;out->detail[0]=0;}
  JSRuntime*rt=JS_NewRuntime();if(!rt)return 0;
- JS_SetMemoryLimit(rt,12u*1024u*1024u);JS_SetMaxStackSize(rt,384u*1024u);
- quota q={1000};JS_SetInterruptHandler(rt,interrupted,&q);
+ JS_SetMemoryLimit(rt,44u*1024u*1024u);JS_SetMaxStackSize(rt,512u*1024u);
+ quota q={1500};JS_SetInterruptHandler(rt,interrupted,&q);
  JSContext*c=JS_NewContext(rt);if(!c){JS_FreeRuntime(rt);return 0;}
  graph_ctx graph={in,out,JS_UNDEFINED};
  int ok=0;JSValue global=JS_UNDEFINED,nodes=JS_UNDEFINED,result=JS_UNDEFINED,compiled=JS_UNDEFINED;
@@ -318,11 +330,14 @@ int main(void){
  const char event[]="const e=document.getElementById('status');let n=0;function fn(ev){n+=ev.detail;ev.preventDefault()}e.addEventListener('probe',fn,{once:true});if(e.dispatchEvent(new CustomEvent('probe',{detail:7,cancelable:true}))||!e.dispatchEvent(new CustomEvent('probe',{detail:7,cancelable:true})))throw Error('dispatch');e.textContent=String(n);";
  if(!eval_page(&p,event,sizeof event-1,0)||strcmp(p.nodes[0].text,"7"))return 1;
  puts("PASS 512-microtask chain and real DOM event delivery/once/cancellation");
+ const char dom[]="const e=document.getElementById('status');if(!(e instanceof HTMLElement)||!(e instanceof Node))throw Error('prototype');e.classList.add('added','other');if(!e.classList.toggle('active')||e.classList.toggle('active')||!e.classList.replace('other','new')||!e.matches('.added.new'))throw Error('token list');e.setAttribute('data-test','actual');if(e.dataset.test!=='actual'||!e.toggleAttribute('hidden')||e.toggleAttribute('hidden'))throw Error('attributes');let called=0;class Probe extends HTMLElement{connectedCallback(){called++}disconnectedCallback(){called++}}customElements.define('falco-probe',Probe);const child=document.createElement('falco-probe');child.setAttribute('id','created');document.body.appendChild(child);if(!(child instanceof Probe)||!child.isConnected||document.querySelectorAll('#created').item(0)!==child||called!==1)throw Error('custom element');document.body.removeChild(child);if(child.isConnected||called!==2)throw Error('remove');await customElements.whenDefined('falco-probe');queueMicrotask(()=>e.textContent='DOM methods passed');";
+ if(!eval_page(&p,dom,sizeof dom-1,1)||strcmp(p.nodes[0].text,"DOM methods passed"))return 1;
+ puts("PASS DOM prototypes, token mutations, real attribute state, detached custom-element lifecycle and microtasks");
  static fj_input in;static fj_output out;strcpy(in.root,"https://cdn.example/app/main.js");
  const char root[]="import {answer} from './sub/../dep.js'; document.getElementById('status').textContent=String(answer);";
  const char dep[]="export const answer=42;";
  const char reject_detail[]="await Promise.reject(new Error('Falco diagnostic regression'));";
- if(eval_graph(&p,reject_detail,sizeof reject_detail-1,1,in.root,&in,&out)||!strstr(out.detail,"Falco diagnostic regression"))return 1;
+ if(eval_graph(&p,reject_detail,sizeof reject_detail-1,1,in.root,&in,&out)||!strstr(out.detail,"Falco diagnostic regression")||!strstr(out.detail,"https://cdn.example/app/main.js"))return 1;
  if(eval_graph(&p,root,sizeof root-1,1,in.root,&in,&out)||strcmp(out.missing,"https://cdn.example/app/dep.js"))return 1;
  out.missing[0]=0;strcpy(in.modules[0].url,"https://cdn.example/app/dep.js");in.modules[0].size=sizeof dep-1;in.pool_used=sizeof dep-1;in.module_count=1;memcpy(in.pool,dep,sizeof dep);
  if(!eval_graph(&p,root,sizeof root-1,1,in.root,&in,&out)||strcmp(p.nodes[0].text,"42")||out.missing[0])return 1;
