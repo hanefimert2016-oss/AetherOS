@@ -1,0 +1,48 @@
+name: Falco Build 95 host-only preflight (no ISO)
+on:
+  push:
+    branches: [ci/preflight95-selectors]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned QuickJS-ng engine
+        run: |
+          mkdir -p build
+          git init build/quickjs-ng
+          git -C build/quickjs-ng fetch --depth=1 https://github.com/quickjs-ng/quickjs.git d7215b0ad3fc2c562e8317fd9bca058fd4863804
+          git -C build/quickjs-ng checkout --detach FETCH_HEAD
+          git -C build/quickjs-ng rev-parse HEAD | grep -Fx d7215b0ad3fc2c562e8317fd9bca058fd4863804
+      - name: Compile real QuickJS worker for host only
+        run: |
+          cc -std=gnu11 -O2 -DNDEBUG -D_GNU_SOURCE -Ibuild/quickjs-ng workers/falco_quickjs_port.c build/quickjs-ng/quickjs.c build/quickjs-ng/dtoa.c build/quickjs-ng/libregexp.c build/quickjs-ng/libunicode.c -lm -pthread -o build/falco-quickjs-reference
+      - name: Execute all QuickJS DOM and selector stress regressions
+        run: |
+          set -o pipefail
+          timeout 60 build/falco-quickjs-reference | tee build/falco-regressions.log
+      - name: Package source and host reference for offline local verification
+        if: always()
+        run: |
+          mkdir -p build/preflight-transfer
+          cp -a workers build/preflight-transfer/
+          cp -a build/quickjs-ng build/preflight-transfer/quickjs-ng
+          rm -rf build/preflight-transfer/quickjs-ng/.git
+          cp tools/falco_live_preflight.py build/preflight-transfer/
+          test ! -f build/falco-quickjs-reference || cp build/falco-quickjs-reference build/preflight-transfer/
+      - name: Execute real public scripts against host snapshot
+        run: |
+          python3 tools/falco_live_preflight.py build/falco-quickjs-reference
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Falco-95-preflight-host-only
+          path: |
+            build/preflight-transfer/
+            build/falco-regressions.log
+            build/falco-preflight.json
+          retention-days: 3
