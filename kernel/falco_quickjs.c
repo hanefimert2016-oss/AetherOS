@@ -55,6 +55,8 @@ static bool prepare(fmw_page_t*p,const char*source,u32 size,bool module){
         fmw_box_t*b=&snapshot_boxes[i];fj_rect*g=&job.rects[i];
         if(b->valid){g->x=b->x;g->y=b->y;g->w=b->w;g->h=b->h;g->valid=1;g->clip=p->nodes[i].clip!=0;}
         fj_node*n=&job.page.nodes[i];fmw_node_t*m=&p->nodes[i];
+        g->pad_top=m->pad[0];g->pad_right=m->pad[1];g->pad_bottom=m->pad[2];g->pad_left=m->pad[3];
+        g->color=m->color;g->bg=m->bg;g->font_px=m->font_px;g->opacity=m->opacity;g->display=m->display;g->position=m->pos;g->inline_run=m->inline_run;
         bounded(n->id,sizeof n->id,m->id);bounded(n->klass,sizeof n->klass,m->klass);
         bounded(n->tag,sizeof n->tag,m->tag);bounded(n->text,sizeof n->text,m->text);n->hidden=m->hidden!=0;n->parent=m->parent;
     }
@@ -191,17 +193,17 @@ bool fmw_quickjs_graph(fmw_page_t*p,const char*base,const char*ref,const char*so
             char diag[60],number[16];k_strcpy(diag,"modules=");k_itoa((i32)job.module_count,number,10);k_strcat(diag,number);k_strcat(diag," source_bytes=");k_itoa((i32)job.pool_used,number,10);k_strcat(diag,number);module_detail("graph",diag);module_detail("exception",result.detail);return module_fail(stages[result.failure<=7u?result.failure:0u]);
         }
         if(result.status==FJ_OK){
-            if(!apply(p))return false;
+            if(!apply(p))return module_fail("DOM output validation");
             if(external&&module)p->module_loaded++;
             p->module_dependencies+=job.module_count-(external?1u:0u);
             return true;
         }
         if(result.status==FJ_NEED_FETCH){if(!add_fetch(p,base,result.missing))return module_fail("fetch origin or budget");continue;}
-        if(result.status!=FJ_NEED_MODULE||!result.missing[0]||k_strncmp(result.missing,"https://",8)!=0)return false;
-        if(!fh_resolve(base,result.missing,url,sizeof url)||k_strcmp(url,result.missing))return false;
+        if(result.status!=FJ_NEED_MODULE||!result.missing[0]||k_strncmp(result.missing,"https://",8)!=0)return module_fail("worker result or module URL");
+        if(!fh_resolve(base,result.missing,url,sizeof url)||k_strcmp(url,result.missing))return module_fail("module URL canonicalization");
         if(!add_module(p,url,0,load,ctx))return false;
     }
-    return false;
+    return module_fail("module replay ceiling");
 }
 #ifdef FALCON_QEMU_SANDBOX_SELFTEST
 bool falco_quickjs_selftest(void){

@@ -34,7 +34,7 @@
 #define FJ_COOKIE 4096u
 typedef struct {unsigned offset,size;char attrs[FJ_DATA_ATTR];} fj_data_script;
 typedef struct {unsigned offset,size;char url[FJ_MODULE_URL];} fj_module;
-typedef struct {int x,y,w,h;unsigned valid,clip;} fj_rect;
+typedef struct {int x,y,w,h;unsigned valid,clip;unsigned pad_top,pad_right,pad_bottom,pad_left,color,bg,font_px,opacity,display,position,inline_run;} fj_rect;
 typedef struct {unsigned offset,size,status;char url[FJ_MODULE_URL],content_type[FJ_CONTENT_TYPE];} fj_fetch;
 typedef struct {char id[32],klass[128],tag[12],text[224];int parent;unsigned char hidden;} fj_node;
 typedef struct {unsigned count;fj_node nodes[FJ_NODES];} fj_page;
