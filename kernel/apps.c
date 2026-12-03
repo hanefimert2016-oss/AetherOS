@@ -4256,6 +4256,13 @@ static void browser_page_from_http(void){
     fmw_set_module_loader(browser_host_gateway?0:browser_module_resource,browser_base,browser_base);
 #endif
     browser_miniweb=falco_miniweb_parse_viewport(&browser_dom,p,browser_host_gateway?0:browser_resource,browser_base,viewport);
+#if defined(FALCON_QEMU_BROWSER_TEST) && defined(FALCON_QUICKJS_WORKER) && defined(FALCON_BEARSSL)
+    if(browser_miniweb&&!browser_host_gateway&&!k_strcmp(browser_base,"https://falconos.tech/")){
+        const char probe[]="const r=await fetch(location.href,{credentials:'omit'});if(!r.ok||r.status!==200||!r.headers.get('content-length')||(await r.text()).length<64)throw Error('Live HTTPS fetch failed');";
+        bool ok=fmw_quickjs_graph(&browser_dom,browser_base,0,probe,sizeof probe-1,0,browser_module_resource,browser_base,true);
+        const char*tag=ok?"\nFALCO:LIVE-FETCH-PASS\n":"\nFALCO:LIVE-FETCH-FAIL\n";while(*tag)outb(0xe9,(u8)*tag++);
+    }
+#endif
 #ifdef FALCON_QUICKJS_WORKER
     fmw_set_module_loader(0,0,0);
 #endif
