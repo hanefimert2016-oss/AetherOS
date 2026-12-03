@@ -852,6 +852,21 @@ bool fmw_dom_set(fmw_page_t*p,u32 i,const char*property,const char*value){
     return true;
 }
 #ifdef FALCON_QUICKJS_WORKER
+/* Safe rendering projection for generated DOM. No executable handlers,
+ * links, images, scripts or external requests are synthesized from IPC. */
+bool fmw_js_append_render_node(fmw_page_t*p,i32 parent,const char*tag,const char*id,const char*klass,const char*text,bool hidden){
+    if(!p||parent<0||parent>=(i32)p->count||p->count>=FJ_NODES||p->count>=FMW_NODES)return false;
+    const char*safe="span";
+    const char*const tags[]={"span","div","p","b","strong","i","em","small","code","pre","br","ul","ol","li","h1","h2","h3","section","article","label","s","u","mark","blockquote"};
+    for(u32 j=0;j<sizeof tags/sizeof tags[0];j++)if(eq(tag,tags[j])){safe=tags[j];break;}
+    i32 at=(i32)p->count++;fmw_node_t*n=&p->nodes[at];fmw_node_t*par=&p->nodes[parent];
+    node_defaults(n,(i16)parent,par->color);
+    strcopy(n->tag,sizeof n->tag,safe);strcopy(n->id,sizeof n->id,id);strcopy(n->klass,sizeof n->klass,klass);strcopy(n->text,sizeof n->text,text);
+    n->font_px=par->font_px;n->line_height_pct=par->line_height_pct;n->bold=par->bold||eq(safe,"strong")||eq(safe,"b");
+    if(eq(safe,"span")||eq(safe,"b")||eq(safe,"strong")||eq(safe,"i")||eq(safe,"em")||eq(safe,"small")||eq(safe,"code")||eq(safe,"s")||eq(safe,"u")||eq(safe,"mark")){n->inline_run=1;n->gap=0;n->padding=0;for(u32 j=0;j<4;j++)n->pad[j]=0;}
+    apply_rules(p,n,at);if(hidden)n->hidden=1;
+    return true;
+}
 static fmw_module_resource_fn module_load;static void*module_ctx;static const char*module_base;
 void fmw_set_module_loader(fmw_module_resource_fn fn,void*ctx,const char*base){module_load=fn;module_ctx=ctx;module_base=base;}
 #endif

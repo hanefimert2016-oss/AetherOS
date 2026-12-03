@@ -45,7 +45,7 @@ typedef struct {
     u16 font_px,line_height_pct,width,height,min_height,basis,gap,padding;
     i16 parent;
     u8 align,hidden,button,bold,display,column,wrap,grid_cols,justify,items;
-    u8 details_closed,details_suppressed;
+    u8 details_closed,details_suppressed,js_removed;
     u8 width_pct,grow,repeat,opacity;
     u8 grid_explicit,grid_auto;
     fmw_grid_track_t grid_tracks[FMW_GRID_TRACKS];
@@ -84,6 +84,8 @@ void fmw_quickjs_set_viewport_height(u32);
 void fmw_quickjs_set_document(const char*,u32,const char*,const char*,const char*,u32,u32);
 void fmw_quickjs_set_data_scripts(const char*const*,const u32*,const char*,u32);
 bool fmw_quickjs_run(fmw_page_t*,const char*,u32);
+/* Generated content has no executable handlers or automatic network loads. */
+bool fmw_js_append_render_node(fmw_page_t*,i32,const char*,const char*,const char*,const char*,bool);
 bool fmw_quickjs_module(fmw_page_t*,const char*,u32);
 typedef i32 (*fmw_module_resource_fn)(void*,const char*,char*,u32);
 void fmw_set_module_loader(fmw_module_resource_fn,void*,const char*);

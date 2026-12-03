@@ -342,7 +342,10 @@ static bool read_js(const void*data,void*ctx){
     for(u32 i=0;i<out->page.count;i++){
         bool terminated=false;
         for(u32 j=0;j<sizeof out->page.nodes[i].text;j++)if(!out->page.nodes[i].text[j]){terminated=true;break;}
-        if(!terminated||out->page.nodes[i].hidden>1)return false;
+        const fj_node*n=&out->page.nodes[i];
+        if(!terminated||n->hidden>1||n->removed>1||n->parent< -1||n->parent>=(i32)i)return false;
+        const char*const strings[]={n->id,n->klass,n->tag};const u32 sizes[]={sizeof n->id,sizeof n->klass,sizeof n->tag};
+        for(u32 k=0;k<3;k++){bool end=false;for(u32 j=0;j<sizes[k];j++)if(!strings[k][j]){end=true;break;}if(!end)return false;}
     }
     k_memcpy(result,out,sizeof *result);return true;
 }
