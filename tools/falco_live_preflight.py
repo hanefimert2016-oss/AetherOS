@@ -171,7 +171,7 @@ def add_fetch(job,url,origin):
         status,mime,data=0,"",b""
     f.status=status;f.content_type=fit(mime,128);f.size=len(data)
     put(job,"fetch_pool",job.fetch_used,data,512*1024);job.fetch_used+=len(data);job.fetch_count+=1
-def run(binary,url):
+def run(binary,url,fixtures):
     origin=urlsplit(url).hostname;hosts={origin}
     if origin=="github.com":hosts.add("github.githubassets.com")
     _,_,body=request(url,hosts,4*1024*1024)
@@ -182,6 +182,7 @@ def run(binary,url):
     with tempfile.TemporaryDirectory() as tmp:
         file=Path(tmp)/"snapshot.bin"
         for idx,(src,text,module) in enumerate(doc.scripts):
+            job=None
             try:
                 if not src and not text.strip():continue
                 job=doc.make(url);job.module=int(module);job.root=fit(urljoin(url,src) if src else url,2048);job.external_root=int(bool(src))
@@ -201,16 +202,23 @@ def run(binary,url):
                     raise RuntimeError((r.stderr.strip() or out or "worker exit "+str(r.returncode))[:1500])
                 else:raise RuntimeError("Graph replay ceiling")
             except Exception as e:
-                failures.append({"index":idx,"root":urljoin(url,src),"error":str(e)})
+                failure={"index":idx,"root":urljoin(url,src),"error":str(e)}
+                # Capture only anonymous, public page inputs; no browser cookie or credentials.
+                if job is not None and not job.cookie and fixtures is not None:
+                    name=f"{origin}-{idx}.bin"
+                    fixtures.mkdir(parents=True,exist_ok=True)
+                    (fixtures/name).write_bytes(bytes(job))
+                    failure["offline_fixture"]=name
+                failures.append(failure)
             print(json.dumps((results[-1] if results and results[-1]["index"]==idx else failures[-1]),ensure_ascii=True),flush=True)
     return {"url":url,"nodes":len(doc.nodes),"scripts":len(doc.scripts),"results":results,"failures":failures,"status":"FAIL" if failures else "PASS","limitations":"Host DOM approximation; no native CSS layout or QEMU"}
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("binary");p.add_argument("--report",default="build/falco-preflight.json");a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument("binary");p.add_argument("--report",default="build/falco-preflight.json");p.add_argument("--fixtures",type=Path,default=None);a=p.parse_args()
     binary=str(Path(a.binary).resolve())
     if int(subprocess.check_output([binary,"--abi"],text=True))!=C.sizeof(Input):raise SystemExit("QuickJS ABI size mismatch")
     reports=[]
     for url in ["https://falconos.tech/","https://github.com/"]:
-        try:reports.append(run(binary,url))
+        try:reports.append(run(binary,url,a.fixtures))
         except Exception as e:reports.append({"url":url,"status":"FAIL","error":str(e)})
     Path(a.report).write_text(json.dumps(reports,indent=2));print(json.dumps(reports,indent=2))
     raise SystemExit(0 if all(r["status"]=="PASS" for r in reports) else 1)

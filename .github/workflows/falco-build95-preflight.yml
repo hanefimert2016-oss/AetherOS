@@ -36,7 +36,7 @@ jobs:
           test ! -f build/falco-quickjs-reference || cp build/falco-quickjs-reference build/preflight-transfer/
       - name: Execute real public scripts against host snapshot
         run: |
-          python3 tools/falco_live_preflight.py build/falco-quickjs-reference
+          python3 tools/falco_live_preflight.py build/falco-quickjs-reference --fixtures build/preflight-fixtures
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -45,4 +45,5 @@ jobs:
             build/preflight-transfer/
             build/falco-regressions.log
             build/falco-preflight.json
+            build/preflight-fixtures/
           retention-days: 3
