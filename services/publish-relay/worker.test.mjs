@@ -32,3 +32,28 @@ test("single-use relay only sends server token to fixed repository",async()=>{
  assert.equal((await w.fetch(await make(),env)).status,201);
  assert.equal((await w.fetch(await make(),env)).status,401);assert.equal(calls,1);
 });
+
+test("HTML form policy permits same-origin POST, rejects null and foreign origins, still requires Turnstile",async()=>{
+ const origin="https://publish.falconos.tech";
+ let checked=0,created=0;
+ const DB={prepare(sql){return {bind(...params){return {async first(){return {n:1};},async run(){assert.match(sql,/^INSERT INTO codes/);assert.match(params[0],/^[a-f0-9]{64}$/);assert(params[1]>Date.now()/1000);created++;return {};}};}};}};
+ const env={PUBLISH_HOST:"publish.falconos.tech",DB,GITHUB_TOKEN:"fixture",TURNSTILE_SECRET:"fixture",IP_HASH_SECRET:"fixture",TURNSTILE_SITE_KEY:"fixture_site_key"};
+ const w=createWorker(async(url,options)=>{
+   checked++;assert.equal(url,"https://challenges.cloudflare.com/turnstile/v0/siteverify");
+   assert.equal(options.body.get("response"),"fixture-challenge");
+   return new Response(JSON.stringify({success:true,hostname:env.PUBLISH_HOST,action:"publish"}),{status:200});
+ });
+ const get=await w.fetch(new Request(origin+"/"),env);
+ assert.equal(get.status,200);
+ assert.equal(get.headers.get("referrer-policy"),"same-origin");
+ assert.match(await get.text(),/method="post" action="\/code"/);
+ const make=(value,body="cf-turnstile-response=fixture-challenge")=>new Request(origin+"/code",{method:"POST",headers:{"CF-Connecting-IP":"192.0.2.1","content-type":"application/x-www-form-urlencoded",...(value===undefined?{}:{origin:value})},body});
+ for(const value of [undefined,"null","https://evil.example"]){
+   const r=await w.fetch(make(value),env);assert.equal(r.status,403);assert.equal((await r.json()).error,"origin");
+ }
+ assert.equal((await w.fetch(make(origin,""),env)).status,400);
+ assert.equal(checked,0);assert.equal(created,0);
+ const valid=await w.fetch(make(origin),env);
+ assert.equal(valid.status,200);assert.match(await valid.text(),/fp_[0-9a-f]{32}/);
+ assert.equal(checked,1);assert.equal(created,1);
+});

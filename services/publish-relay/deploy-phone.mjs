@@ -30,7 +30,7 @@ const config="wrangler.phone.generated.json";
 writeFileSync(config,JSON.stringify({name,main:"worker.mjs",compatibility_date:"2026-12-03",workers_dev:false,preview_urls:false,vars:{PUBLISH_HOST:host,TURNSTILE_SITE_KEY:siteKey},d1_databases:[{binding:"DB",database_name:name,database_id:db.uuid}],routes:[{pattern:host,custom_domain:true}],triggers:{crons:["15 3 * * *"]}},null,2),{mode:0o600,flag:"wx"});
 try{
  run(["d1","execute",name,"--remote","--file=schema.sql","--config",config]);
- run(["deploy","--config",config]);
+ run(["deploy","--config",config,"--keep-vars"]);
  const secretPath="/workers/scripts/"+name+"/secrets";
  let secrets=await api("GET",secretPath);
  if(!Array.isArray(secrets))throw Error("Invalid Worker secret list");
