@@ -396,6 +396,7 @@ bool market_publish_package(const char *payload,u32 bytes);
 bool market_publish_installed(i32 index);
 const char *market_publish_status(void);
 bool market_line_allowed(const char *line, i32 size);
+bool fapp_ui_validate(const char *script,u32 bytes);
 /* .app.pkg runs only FAPP/1 scripts using existing allowlisted commands. */
 bool market_validate_app_pkg(const char *bytes,u32 length);
 i32 market_install_local(const char*,u32);
@@ -506,6 +507,8 @@ void lockscreen_render(u32 frame);
 void lockscreen_input(i32 key);
 bool lockscreen_is_unlocked(void);
 void lockscreen_lock(void);
+void fpassword_lock(void);
+void fpassword_tick(void);
 void lockscreen_boot_autologin(void);
 
 /* ---- Power menu (FalconOS 1) --------------------------------------------- */

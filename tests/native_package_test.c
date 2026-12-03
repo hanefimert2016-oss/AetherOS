@@ -60,6 +60,12 @@ int main(void){
     assert(strlen(path)==55&&strcmp(path,second)&&download_is_fapp_url(path));
     char argv[8][64]={{0}};strcpy(argv[0],"update");strcpy(argv[1],"install");assert(!fapp_argv_allowed(2,argv));
     strcpy(argv[1],"status");assert(fapp_argv_allowed(2,argv));strcpy(argv[0],"ls");assert(!fapp_argv_allowed(2,argv));
+    const char validui[]="#ui:title=App\n#ui:button=About|uname\n";
+    const char badui[]="#ui:button=Unsafe|update install; echo blocked\n";
+    const char unknownui[]="#ui:unknown=foo\n";
+    const char duplicateui[]="#ui:title=A\n#ui:title=B\n";
+    assert(fapp_ui_validate(validui,sizeof validui-1));
+    assert(!fapp_ui_validate(badui,sizeof badui-1)&&!fapp_ui_validate(unknownui,sizeof unknownui-1)&&!fapp_ui_validate(duplicateui,sizeof duplicateui-1));
     assert(!market_review_submit(package,strlen(package),"bad\r\nInjected: value")&&review_calls==0);
     assert(!market_review_submit("not a package",13,"github_pat_fixture_only_not_a_real_token")&&review_calls==0);
     assert(market_review_submit(package,strlen(package),"github_pat_fixture_only_not_a_real_token")&&review_calls==1);

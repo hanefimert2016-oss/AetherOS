@@ -92,6 +92,7 @@ bool codedium_build_pkg(const char *src,u32 length,char *out,u32 capacity,u32 *a
         m.found |= bit;
         start=end<length?end+1:end;
     }
+    if (!fapp_ui_validate(src,length)) return false;
     if (m.found!=15 || !valid_id(m.id) || !valid_label(m.name,40) ||
         !valid_label(m.summary,75) || !market_version_valid(m.version))
         return false;

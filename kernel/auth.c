@@ -114,13 +114,14 @@ void sha256_hash(const u8 *data, u32 len, u8 out[32])
 /* --------------------------------------------------------------------------- */
 /* HMAC-SHA256 — FIPS 198-1                                                    */
 
+static void auth_wipe(void*p,u32 n){volatile u8*q=p;while(n--)*q++=0;}
 void hmac_sha256(const u8 *key, u32 klen, const u8 *msg, u32 mlen, u8 out[32])
 {
     u8 k[64]; k_memset(k, 0, 64);
     if (klen > 64) {
         u8 tmp[32];
         sha256_hash(key, klen, tmp);
-        k_memcpy(k, tmp, 32);
+        k_memcpy(k, tmp, 32);auth_wipe(tmp,sizeof tmp);
     } else {
         k_memcpy(k, key, klen);
     }
@@ -138,6 +139,7 @@ void hmac_sha256(const u8 *key, u32 klen, const u8 *msg, u32 mlen, u8 out[32])
     sha256_update(&c, opad, 64);
     sha256_update(&c, inner, 32);
     sha256_final(&c, out);
+    auth_wipe(k,sizeof k);auth_wipe(ipad,sizeof ipad);auth_wipe(opad,sizeof opad);auth_wipe(inner,sizeof inner);auth_wipe(&c,sizeof c);
 }
 
 /* --------------------------------------------------------------------------- */
@@ -175,6 +177,7 @@ void pbkdf2_sha256(const u8 *pwd, u32 plen,
         }
         k_memcpy(out + (b - 1) * hLen, T, take);
     }
+    auth_wipe(saltblk,sizeof saltblk);auth_wipe(U,sizeof U);auth_wipe(T,sizeof T);
 }
 
 /* --------------------------------------------------------------------------- */

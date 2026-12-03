@@ -30,3 +30,23 @@ bool fapp_argv_allowed(i32 argc,char argv[][64]){
     if(k_strcmp(argv[0],"update")==0)return argc==1||(argc==2&&k_strcmp(argv[1],"status")==0);
     return argc==1;
 }
+
+static bool ui_text(const char*p,u32 n,u32 cap){
+ if(!n||n>=cap)return false;
+ for(u32 i=0;i<n;i++){u8 ch=p[i];if(ch<32||ch>126||ch=='|'||ch=='<'||ch=='>'||ch=='&'||ch=='$')return false;}return true;
+}
+bool fapp_ui_validate(const char*script,u32 bytes){
+ if(!script||bytes>4095)return false;
+ u32 title=0,desc=0,buttons=0;
+ for(u32 pos=0;pos<bytes;){u32 start=pos;while(pos<bytes&&script[pos]!='\n')pos++;u32 n=pos-start;const char*p=script+start;
+  if(pos<bytes)pos++;
+  if(n<4||k_strncmp(p,"#ui:",4))continue;
+  if(n>=10&&!k_strncmp(p,"#ui:title=",10)){if(title++||!ui_text(p+10,n-10,70))return false;}
+  else if(n>=9&&!k_strncmp(p,"#ui:text=",9)){if(desc++||!ui_text(p+9,n-9,164))return false;}
+  else if(n>=11&&!k_strncmp(p,"#ui:button=",11)){
+   if(buttons++>=4)return false;u32 at=11;while(at<n&&p[at]!='|')at++;
+   if(at==n||!ui_text(p+11,at-11,30)||!market_line_allowed(p+at+1,(i32)(n-at-1)))return false;
+  }else return false;
+ }
+ return true;
+}

@@ -47,7 +47,7 @@ extern bool falco_jpeg565_isolated(const u8*,u32,u8*,u32,u32);
 extern bool falco_avc_isolated(const favc_request*,const u8*,u8*);
 extern bool falco_aac_isolated(const faac_request*,const u8*,faac_result*);
 #endif
-#include "winpack.h"
+#include "fpassword.h"
 #include "version.h"
 #include "calendar_math.h"
 #include "aeroflow.h"
@@ -61,8 +61,8 @@ static void falco_set_query(const char *q);
 static void falco_open_site(const char *address);
 static void falco_open_site_host(const char *address);
 static void chrome_input_key(i32 key);
+static void browser_open_vault(void);
 static void nc_wipe(void);
-static void winpack_input(i32);
 static void chrome_focus_url(void);
 static void render_browser(i32 x,i32 y,i32 w,i32 h,u32 frame);
 static void market_launch(i32 i);
@@ -168,6 +168,7 @@ bool apps_is_open(i32 app) {
 }
 void apps_open(i32 app) {
     if(app<0||app>=apps_count())return;
+    if(app!=22&&active_app==22)fpassword_lock();
     if(app>=builtin_app_count()){
         i32 idx=app-builtin_app_count();
         if(apps_is_open(app)){apps_open_window(app);return;}
@@ -211,6 +212,7 @@ static void apps_open_window(i32 app) {
 }
 void apps_close(void) {
     if(active_app==21)nc_wipe();
+    if(active_app==22)fpassword_lock();
     if(wm_slot_count>0&&active_app>=0)wm_slot_count--;
     if(minimized_app==active_app)minimized_app=-1;
     wm_load_top();
@@ -220,7 +222,7 @@ bool apps_close_id(i32 id){
     if(id==active_app&&id>=0){apps_close();return true;}
     wm_store_top();
     for(i32 j=0;j<wm_slot_count;j++)if(wm_slots[j].app==id){
-        if(id==21)nc_wipe();
+        if(id==21)nc_wipe();if(id==22)fpassword_lock();
         for(i32 k=j;k+1<wm_slot_count;k++)wm_slots[k]=wm_slots[k+1];
         wm_slot_count--;wm_load_top();wm_dragging=wm_resizing=false;
         if(minimized_app==id)minimized_app=-1;
@@ -231,6 +233,7 @@ bool apps_close_id(i32 id){
 i32 apps_active(void) {return active_app;}
 i32 apps_minimized(void) {return minimized_app;}
 void apps_close_all(void) {
+    fpassword_lock();
     code_review_wipe();
     nc_wipe();
     wm_slot_count=0;wm_dx=wm_dy=wm_dw=wm_dh=0;
@@ -490,8 +493,6 @@ static void files_prepare_pkg(const char*);
 static bool media_open_path(const char*,bool);
 static void media_wallpaper_clear(void);
 static bool media_suffix(const char*,const char*);
-static bool suffix_exe(const char*);
-static bool winpack_select_path(const char*);
 static void web_foreach_extra(void (*cb)(const char*,bool,u32,void*),void*);
 static char files_detail[128];
 #define FAPP_RUNNER_APP_ID 19  /* appended after original 19 builtin apps */
@@ -597,9 +598,6 @@ static void files_input_key(i32 key) {
     }
     if(key==KEY_LEFT){files_scope=(files_scope+4)%5;files_root[0]=0;files_scroll=0;files_selected[0]=0;}
     if(key==KEY_RIGHT){files_scope=(files_scope+1)%5;files_root[0]=0;files_scroll=0;files_selected[0]=0;}
-    if(key==KEY_F5&&files_selected[0]&&suffix_exe(files_selected)){
-        if(winpack_select_path(files_selected))apps_open(22);else files_action_status="Only downloaded EXEs can be packaged";return;
-    }
     if(key==KEY_F6&&files_selected[0]&&lfs_exists(files_selected)){
         files_action_status=lfs_verify(files_selected)?"Disk payload SHA-256 verified":"Disk payload verification FAILED";return;
     }
@@ -716,11 +714,22 @@ static void render_files(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
     if(ctx.seen==0)
         gfx_text(main_x+16,wy+top+89,
             files_filter_len?"No matching files":"No files in this location",PAL_TEXT_DIM);
+    if(setup_path[0]&&main_w>=280&&wh>=260){
+        i32 bx=main_x+12,by=wy+wh-170,bw=main_w-24;
+        gfx_round_rect(bx,by,bw,127,14,PAL_PANEL);gfx_round_outline(bx,by,bw,127,14,PAL_ACCENT);
+        gfx_text(bx+12,by+12,T("Review application package","Uygulama paketini incele"),PAL_TEXT);
+        const char*name=setup_path;for(const char*p=setup_path;*p;p++)if(*p=='/')name=p+1;
+        gfx_web_text(bx+12,by+39,name,15,PAL_TEXT_DIM,false,bx+12,by+36,bx+bw-12,by+61);
+        i32 btn=(bw-32)/3;const char*actions[]={T("Install","Kur"),T("Run once","Bir kez ac"),T("Cancel","Iptal")};
+        const i32 keys[]={KEY_F8,KEY_F9,KEY_F7};
+        for(i32 i=0;i<3;i++){i32 xx=bx+8+i*(btn+8);aero_chip(xx,by+78,btn,35,actions[i],i==0);
+            if(wm_click_enabled()&&mx>=xx&&mx<xx+btn&&my>=by+78&&my<by+113){(void)mouse_consume_click();files_input_key(keys[i]);return;}}
+    }
     gfx_text(main_x+9,wy+wh-64,files_action_status,PAL_TEXT_DIM);
     gfx_rect(sx,wy+wh-36,ww-2*margin,1,PAL_HAIRLINE);
     char count[16];k_itoa(ctx.files,count,10);
     gfx_text(sx+4,wy+wh-26,count,PAL_ACCENT);
-    gfx_text(sx+35,wy+wh-26,"F4 Search | F5 WinPack | F6 Verify | F8 Video wallpaper",
+    gfx_text(sx+35,wy+wh-26,"F4 Search | F6 Verify | F8 Video wallpaper",
         PAL_TEXT_DIM);
 }
 
@@ -951,8 +960,8 @@ static void render_updates(i32 wx, i32 wy, i32 ww, i32 wh, u32 frame){
         T("Check now","Simdi denetle"),
         os_update_staged()?T("Restart required","Yeniden baslat"):
         T("Download update","Guncellemeyi indir"),
-        os_update_auto_stage()?T("Auto install: ON","Otomatik: ACIK"):
-                               T("Auto install: OFF","Otomatik: KAPALI")
+        os_update_auto_stage()?T("Auto download: ON","Oto indir: ACIK"):
+                               T("Auto download: OFF","Oto indir: KAPALI")
     };
     for(i32 i=0;i<3;i++){
         i32 bx=x+i*(btn_w+gap);
@@ -974,7 +983,7 @@ static void render_updates(i32 wx, i32 wy, i32 ww, i32 wh, u32 frame){
         T("1 Stable  2 Beta  3 Alpha  |  C Check  I Install  A Auto",
           "1 Stable  2 Beta  3 Alpha  |  C Denetle  I Kur  A Otomatik"),aero_dim());
     gfx_text(x+4,by+94,T("Native HTTPS | verified app and ISO downloads","Yerel HTTPS | dogrulanmis paket ve ISO indirme"),aero_dim());
-    gfx_text(x+4,by+115,T("ISO staging only. Boot partition stays unchanged.","ISO indirme; onyukleme bolumu degismez."),aero_dim());
+    gfx_text(x+4,by+115,T("Verified staging; physical EFI install requires recovery media.","Dogrulanmis indirme; fiziksel kurulum kurtarma medyasi ister."),aero_dim());
 #ifdef FALCON_QEMU_UI_GALLERY
     outb(0xE9,'u');outb(0xE9,'W');
 #endif
@@ -4734,13 +4743,23 @@ static void web_tab_action(i32 action){
  }
  if(action>=1&&action<=web_tab_count&&action!=web_tab+1){web_tab_save();web_tab=action-1;web_tab_restore();}
 }
+static void browser_open_vault(void){
+    char host[201],path[FH_PATH];
+    if(browser_loaded&&browser_tls_verified&&!browser_host_gateway&&fh_split(browser_base,host,path))fpassword_site(host);
+    else fpassword_site(0);
+    apps_open(22);
+}
 static void chrome_input_key(i32 key){
+    if(kbd_mod_state()&(1u<<1)){
+        if(key=='j'||key=='J'){web_downloads=!web_downloads;web_dl_cursor=web_dl_scroll=0;return;}
+        if(key=='p'||key=='P'){browser_open_vault();return;}
+        if(key=='s'||key=='S'){if(!web_downloads){browser_request[0]=0;browser_download_requested=true;browser_load();}return;}
+    }
     if(web_downloads){
         if(key==KEY_ESC||key==KEY_F9){web_downloads=false;return;}
-        if(key==KEY_ENTER||key==KEY_F8||key==KEY_F6){
+        if(key==KEY_ENTER||key==KEY_F6){
             char path[SHFS_PATH];u32 size;const char*where;
             if(!web_download_list(web_dl_cursor,path,&size,&where))return;
-            if(key==KEY_F8){if(suffix_exe(path)&&winpack_select_path(path)){apps_open(22);return;}k_strcpy(browser_status,"Select a Windows EXE first");return;}
             if(key==KEY_F6){k_strcpy(browser_status,lfs_exists(path)&&lfs_verify(path)?"Disk payload SHA-256 verified":"No verified LFS payload");return;}
             files_scope=3;files_root[0]=0;files_scroll=0;files_search_mode=false;files_filter_len=0;files_filter[0]=0;
             k_strcpy(files_selected,path);
@@ -4982,23 +5001,37 @@ static i32 browser_miniweb_layout(i32 x,i32 y,i32 w,i32 h,bool paint){
     return browser_doc_height;
 }
 static void render_web_downloads(i32 x,i32 y,i32 w,i32 h){
-    if(w<220||h<120)return;gfx_rect(x,y,w,h,0xf0f5fbu);gfx_text_lg(x+16,y+14,"Downloads",0x163b65u);
-    gfx_text(x+16,y+48,"Enter: Open / Setup | F6: Verify | F8: WinPack | F9: Back",0x345678u);
+    if(w<220||h<120)return;falco_theme_t st=falco_theme_current();
+    gfx_rect(x,y,w,h,st.surface_alt);
+    gfx_round_rect(x+12,y+12,w-24,72,15,st.surface);
+    gfx_text_lg(x+30,y+24,T("Downloads","Indirilenler"),st.text);
     i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
-    i32 rows=(h-98)/32;if(rows<1)rows=1;i32 count=web_download_list(-1,0,0,0);
+    i32 back=x+w-108;aero_chip(back,y+28,82,32,T("Back","Geri"),false);
+    if(wm_click_enabled()&&mx>=back&&mx<back+82&&my>=y+28&&my<y+60){(void)mouse_consume_click();web_downloads=false;return;}
+    gfx_text(x+30,y+57,"Ctrl+J | Enter: Open / Setup | F6: Verify",st.muted);
+    i32 rows=(h-142)/53;if(rows<1)rows=1;i32 count=web_download_list(-1,0,0,0);
     if(web_dl_cursor>=count)web_dl_cursor=count?count-1:0;if(web_dl_cursor<web_dl_scroll)web_dl_scroll=web_dl_cursor;
     if(web_dl_cursor>=web_dl_scroll+rows)web_dl_scroll=web_dl_cursor-rows+1;
     for(i32 k=0;k<rows&&web_dl_scroll+k<count;k++){
-        char path[SHFS_PATH],label[60],num[20];u32 size;const char*where;web_download_list(web_dl_scroll+k,path,&size,&where);
+        char path[SHFS_PATH],num[20],meta[60];u32 size;const char*where;web_download_list(web_dl_scroll+k,path,&size,&where);
         const char*name=path;for(const char*p=path;*p;p++)if(*p=='/')name=p+1;
-        i32 yy=y+74+32*k;gfx_round_rect(x+8,yy,w-16,29,5,web_dl_scroll+k==web_dl_cursor?0xd7e9ffu:0xffffffu);
-        if(wm_click_enabled()&&mx>=x+8&&mx<x+w-8&&my>=yy&&my<yy+29){(void)mouse_consume_click();bool same=web_dl_cursor==web_dl_scroll+k;web_dl_cursor=web_dl_scroll+k;if(same&&mouse_consume_double()){chrome_input_key(KEY_ENTER);return;}}
-        i32 lim=(w-150)/8;if(lim<1)lim=1;if(lim>30)lim=30;i32 n=0;while(name[n]&&n<lim){label[n]=name[n];n++;}label[n]=0;
-        gfx_text(x+18,yy+7,label,0x1d3858u);files_size(size,num);k_strcpy(label,num);k_strcat(label," ");k_strcat(label,where);if(w>300)gfx_text(x+w-138,yy+7,label,0x426080u);
+        i32 yy=y+94+53*k;bool current=web_dl_scroll+k==web_dl_cursor;
+        gfx_round_rect(x+14,yy,w-28,47,12,current?PAL_ACCENT_DIM:st.surface);
+        gfx_round_outline(x+14,yy,w-28,47,12,current?st.accent:st.hairline);
+        gfx_round_rect(x+24,yy+7,32,33,8,download_is_fapp_url(path)?0x167D61u:st.chrome);
+        gfx_text_centered(x+40,yy+16,download_is_fapp_url(path)?"A":"D",download_is_fapp_url(path)?0xffffffu:st.text);
+        gfx_web_text(x+68,yy+6,name,16,st.text,false,x+68,yy,x+w-108,yy+24);
+        files_size(size,num);k_strcpy(meta,num);k_strcat(meta,"  |  ");k_strcat(meta,where);
+        gfx_web_text(x+68,yy+27,meta,13,st.muted,false,x+68,yy+23,x+w-108,yy+45);
+        aero_chip(x+w-92,yy+8,66,30,T("Open","Ac"),current);
+        if(wm_click_enabled()&&mx>=x+14&&mx<x+w-14&&my>=yy&&my<yy+47){
+            bool same=current;web_dl_cursor=web_dl_scroll+k;(void)mouse_consume_click();
+            if(mx>=x+w-92||(same&&mouse_consume_double())){chrome_input_key(KEY_ENTER);return;}
+        }
     }
-    if(!count)gfx_text(x+16,y+78,"No downloaded files",0x416184u);
-    gfx_text(x+16,y+h-38,browser_status,0x416184u);
-    gfx_text(x+16,y+h-18,"Up to 4 GiB minus 512 B on FalconFS; RAM files are temporary.",0x416184u);
+    if(!count)gfx_text(x+30,y+112,T("No downloaded files","Indirilen dosya yok"),st.muted);
+    gfx_web_text(x+20,y+h-37,browser_status,14,st.muted,false,x+20,y+h-37,x+w-20,y+h-16);
+    gfx_text(x+20,y+h-18,"FalconFS: persistent | RAM: temporary",st.muted);
 }
 static void falco_toolbar_text(i32 x,i32 y,i32 w,const char*label,u32 color){
     if(w<1||!label)return;
@@ -5045,7 +5078,7 @@ static void render_browser(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
     gfx_line(nav+89,button_y+9,nav+89,button_y+16,style.text);
     gfx_line(nav+89,button_y+16,nav+82,button_y+16,style.text);
     i32 sx=wx+margin,sw=ww-margin*2;
-    i32 ax=nav+106,aw=wx+ww-margin-76-ax;
+    i32 ax=nav+106,aw=wx+ww-margin-114-ax;
     if(aw>45){
       gfx_round_rect(ax,bar,aw,38,17,style.omnibox);
       gfx_round_outline(ax,bar,aw,38,17,browser_address_focus?style.accent:style.hairline);
@@ -5056,12 +5089,15 @@ static void render_browser(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
       if(browser_address_focus&&(frame/30u)%2u==0&&room>0){i32 adv=gfx_web_text_width(address,16);if(adv<room)gfx_rect(ax+27+adv,bar+11,1,16,style.accent);}
       if(wm_click_enabled()&&mx>=ax&&mx<ax+aw&&my>=bar&&my<bar+38){(void)mouse_consume_click();browser_address_focus=true;return;}
     }
-    i32 dl=wx+ww-margin-70;
-    for(i32 j=0;j<2;j++){i32 x=dl+j*36;gfx_round_rect(x,bar+3,32,32,10,style.tab_inactive);
-        if(wm_click_enabled()&&mx>=x&&mx<x+32&&my>=bar+3&&my<bar+35){(void)mouse_consume_click();web_ui_pending=113+j;return;}}
+    i32 dl=wx+ww-margin-108;
+    const i32 action[3]={114,116,113};
+    for(i32 j=0;j<3;j++){i32 x=dl+j*36;bool hot=mx>=x&&mx<x+32&&my>=bar+3&&my<bar+35;
+        if(hot)gfx_round_rect(x,bar+3,32,32,10,style.tab_hover);
+        if(hot&&wm_click_enabled()){(void)mouse_consume_click();web_ui_pending=action[j];return;}}
     gfx_line(dl+16,bar+10,dl+16,bar+24,style.text);gfx_line(dl+11,bar+19,dl+16,bar+24,style.text);gfx_line(dl+21,bar+19,dl+16,bar+24,style.text);
     gfx_line(dl+9,bar+28,dl+23,bar+28,style.text);
-    for(i32 j=0;j<3;j++)gfx_circle(dl+52,bar+12+7*j,2,style.text);
+    gfx_circle_outline(dl+48,bar+15,5,style.text);gfx_line(dl+52,bar+19,dl+61,bar+28,style.text);gfx_line(dl+58,bar+25,dl+62,bar+21,style.text);
+    gfx_round_outline(dl+81,bar+10,16,19,3,style.text);gfx_line(dl+84,bar+22,dl+94,bar+22,style.text);gfx_line(dl+84,bar+15,dl+94,bar+15,style.text);
     gfx_rect(wx,wy+102,ww,34,style.chrome);
     falco_toolbar_text(wx+margin,wy+106,sw,browser_status,browser_loaded?style.secure:style.muted);
     i32 py=wy+146;
@@ -5070,12 +5106,16 @@ static void render_browser(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
     gfx_round_rect(sx,py,sw,height,12,style.surface);
     gfx_round_outline(sx,py,sw,height,12,style.hairline);
     if(!browser_loaded){
-        gfx_text_lg(sx+20,py+26,"Falco",style.text);
-        gfx_text(sx+20,py+76,"Open a real HTTPS page using Enter.",PAL_TEXT);
-        gfx_text(sx+20,py+102,
-            "Certificates validated by BearSSL, no HTTP fallback.",PAL_TEXT_DIM);
-        gfx_text(sx+20,py+128,
-            "MiniWeb/14: Flex, Grid, responsive CSS and bounded DOM.",PAL_TEXT_DIM);
+        i32 cx=sx+sw/2,cy=py+height/3;
+        gfx_text_lg_centered(cx,cy,"Falco",style.text);
+        if(sw>180&&height>160){
+            i32 nw=sw-90;if(nw>560)nw=560;
+            gfx_round_rect(cx-nw/2,cy+49,nw,48,24,style.omnibox);
+            gfx_round_outline(cx-nw/2,cy+49,nw,48,24,style.hairline);
+            gfx_text_centered(cx,cy+66,T("Search the web or type an HTTPS address","Web'de ara veya HTTPS adresi yaz"),style.muted);
+            if(wm_click_enabled()&&mx>=cx-nw/2&&mx<cx+nw/2&&my>=cy+49&&my<cy+97){(void)mouse_consume_click();chrome_focus_url();return;}
+            if(height>245){gfx_text_centered(cx,cy+117,"Ctrl+J Downloads     Ctrl+P Fpassword",style.muted);}
+        }
     }else if(browser_miniweb){
         browser_miniweb_layout(sx+1,py+1,sw-2,height-2,true);
     }else{
@@ -5107,7 +5147,7 @@ static void render_browser(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
         }
     }
     gfx_text(wx+margin,wy+wh-26,
-        "Ctrl+T New tab | Ctrl+W Close | Ctrl+1-4 Switch | F7 Download",
+        "Ctrl+T New tab | Ctrl+J Downloads | Ctrl+P Fpassword | Ctrl+S Save",
         PAL_TEXT_FAINT);
 }
 
@@ -5639,8 +5679,7 @@ static void files_prepare_pkg(const char *path){
     if(file&&file->is_dir){k_strcpy(files_root,path);files_scroll=0;files_selected[0]=0;files_filter[0]=0;files_filter_len=0;files_search_mode=false;files_action_status="Folder opened | Backspace: parent";return;}
     if(media_suffix(path,".fvid")||media_suffix(path,".wav")||media_suffix(path,".mp3")||media_suffix(path,".mp4")||media_suffix(path,".aac")){(void)media_open_path(path,false);return;}
     if(!file||!market_validate_app_pkg(file->data,file->len)){
-        if(suffix_exe(path)){files_action_status="Windows executable | F5 opens WinPack (package only)";return;}
-        if(lfs_exists(path)){files_action_status="Large disk file | F6 verifies SHA-256 | Windows packages are not runnable";return;}
+        if(lfs_exists(path)){files_action_status="Large disk file | F6 verifies SHA-256 | Not a native installer";return;}
         if(file){files_action_status="Stored file; not a native FalconOS installer";return;}
         i32 count=web_download_list(-1,0,0,0);
         for(i32 i=0;i<count;i++){char p[SHFS_PATH];u32 n;const char*where;if(web_download_list(i,p,&n,&where)&&k_strcmp(p,path)==0){
@@ -6434,108 +6473,11 @@ static void render_network_center(i32 x,i32 y,i32 w,i32 h,u32 frame){
     gfx_text(x+20,y+h-24,T("F6 disconnects before a new scan. Passwords stay in RAM.","Yeni tarama icin F6 ile baglantiyi kesin. Parola diske yazilmaz."),aero_dim());
 }
 
-/* WinPack application: real source enumeration and PE validation. Output
- * is a byte-preserving FEXE/1 .app.pkg, never a runnable native FAPP. */
-static i32 wp_selected,wp_scroll;
-static char wp_status[120]="Select a downloaded Windows EXE, Enter to inspect, F8 to package";
-static u8 wp_source[FH_BODY],wp_output[FH_BODY];
-typedef struct{char path[SHFS_PATH];u32 size;bool large;} wp_src;
-typedef struct{bool large;u32 used;} wp_dst;
-static bool suffix_exe(const char*s){
-    u32 n=(u32)k_strlen(s);if(n<4||s[n-4]!='.')return false;
-    return (s[n-3]=='e'||s[n-3]=='E')&&(s[n-2]=='x'||s[n-2]=='X')&&(s[n-1]=='e'||s[n-1]=='E');
+/* Stable built-in slot 22: native encrypted password vault. */
+static void render_fpassword(i32 x,i32 y,i32 w,i32 h,u32 frame){
+ if(wm_passive_paint){gfx_rect(x+3,y,w-6,h-4,PAL_PANEL);gfx_text_lg(x+20,y+20,"Fpassword - locked",PAL_TEXT);return;}
+ fpassword_render(x,y,w,h,frame);
 }
-static i32 wp_list(i32 wanted,char*path,u32*len,const char**store){
-    i32 total=web_download_list(-1,0,0,0),count=0;
-    for(i32 i=0;i<total;i++){char p[SHFS_PATH];u32 n;const char*w;
-        if(!web_download_list(i,p,&n,&w)||!suffix_exe(p))continue;
-        if(count++==wanted){k_strcpy(path,p);*len=n;*store=w;return count;}
-    }return count;
-}
-static bool winpack_select_path(const char*path){
-    i32 count=wp_list(-1,0,0,0);for(i32 i=0;i<count;i++){char p[SHFS_PATH];u32 n;const char*store;
-        if(wp_list(i,p,&n,&store)&&k_strcmp(p,path)==0){wp_selected=i;wp_scroll=i;return true;}}
-    return false;
-}
-static bool wp_open(wp_src*s,const char*path,u32 n,const char*store){
-    k_strcpy(s->path,path);s->size=n;s->large=k_strcmp(store,"LFS")==0;
-    if(s->large)return true;
-    if(n>sizeof wp_source)return false;
-    if(k_strcmp(store,"Files")==0){shfs_ent_t*f=shfs_lookup(path);if(!f||f->is_dir||f->len!=n)return false;k_memcpy(wp_source,f->data,n);return true;}
-    if(k_strcmp(store,"Disk")==0)return jfs_read(path,wp_source,sizeof wp_source)==(i32)n;
-    for(u32 i=0;i<4;i++)if(web_ram[i].used&&web_ram[i].size==n&&k_strcmp(web_ram[i].path,path)==0){k_memcpy(wp_source,web_ram[i].data,n);return true;}
-    return false;
-}
-static i32 wp_read(void*ctx,u32 off,u8*p,u32 n){
-    wp_src*s=ctx;if(off>s->size||n>s->size-off)return -1;
-    if(s->large)return lfs_read_at(s->path,off,p,n);k_memcpy(p,wp_source+off,n);return (i32)n;
-}
-static bool wp_write(void*ctx,const u8*p,u32 n){
-    wp_dst*d=ctx;
-    i32 key;while((key=kbd_poll())!=-1)if(key==KEY_ESC)return false;
-    if(d->large){if(!lfs_append(p,n))return false;}else{
-        if(n>sizeof wp_output-d->used)return false;k_memcpy(wp_output+d->used,p,n);
-    }d->used+=n;return true;
-}
-static bool wp_exists(const char*p){
-    if(shfs_lookup(p)||jfs_lookup_size(p,0)||lfs_exists(p))return true;
-    for(u32 i=0;i<4;i++)if(web_ram[i].used&&k_strcmp(web_ram[i].path,p)==0)return true;return false;
-}
-static void wp_action(bool convert){
-    char path[SHFS_PATH];u32 n;const char*store;
-    if(wp_selected<0||wp_selected>=wp_list(-1,0,0,0)||!wp_list(wp_selected,path,&n,&store)){k_strcpy(wp_status,"No downloaded EXE selected");return;}
-    wp_src src;pe_info_t pe;
-    if(!wp_open(&src,path,n,store)||!winpack_pe(wp_read,&src,n,&pe)){k_strcpy(wp_status,"Invalid or unsupported x86/x64 Windows PE executable");return;}
-    if(!convert){char num[16];k_strcpy(wp_status,pe.x64?"Valid PE32+ x64 EXE | sections: ":"Valid PE32 x86 EXE | sections: ");k_itoa(pe.sections,num,10);k_strcat(wp_status,num);k_strcat(wp_status," | F8 to package");return;}
-    const char*name=path+23;u32 len=(u32)k_strlen(name);
-    if(len<5||len-4+8>32||n>LFS_MAX_BYTES-FEXE_HEADER-FEXE_TRAILER){k_strcpy(wp_status,"Name or package size exceeds format limit");return;}
-    char dest[SHFS_PATH];k_strcpy(dest,"/home/falcon/Downloads/");u32 off=(u32)k_strlen(dest);
-    for(u32 i=0;i<len-4;i++)dest[off+i]=name[i];dest[off+len-4]=0;k_strcat(dest,".app.pkg");
-    if(wp_exists(dest)){k_strcpy(wp_status,"Package already exists; no overwrite");return;}
-    if(src.large&&!lfs_verify(src.path)){k_strcpy(wp_status,"Source disk SHA-256 verification failed");return;}
-    u32 total=n+FEXE_HEADER+FEXE_TRAILER;wp_dst dst={total>FH_BODY,0};
-    if(dst.large&&!lfs_begin(dest,total)){k_strcpy(wp_status,"Large package requires free FalconFS disk");return;}
-    if(!winpack_create(wp_read,&src,n,name,wp_write,&dst)||dst.used!=total){if(dst.large)lfs_abort();k_strcpy(wp_status,"Packaging cancelled or failed");return;}
-    if(dst.large){if(!lfs_finish()){k_strcpy(wp_status,"Package commit failed");return;}}
-    else if(!jfs_ready()||!jfs_write(dest,wp_output,total)){
-        i32 slot=-1;for(i32 i=0;i<4;i++)if(!web_ram[i].used){slot=i;break;}
-        if(slot<0){k_strcpy(wp_status,"No package storage space");return;}
-        k_strcpy(web_ram[slot].path,dest);web_ram[slot].size=total;k_memcpy(web_ram[slot].data,wp_output,total);web_ram[slot].used=true;
-    }
-    k_strcpy(wp_status,"FEXE/1 .app.pkg created in Downloads; Windows runtime not implemented");
-}
-static void winpack_input(i32 key){
-    i32 count=wp_list(-1,0,0,0);
-    if(key==KEY_UP&&wp_selected>0)wp_selected--;
-    if(key==KEY_DOWN&&wp_selected+1<count)wp_selected++;
-    if(key==KEY_F5){wp_selected=wp_scroll=0;k_strcpy(wp_status,"Download list refreshed");}
-    if(key==KEY_ENTER)wp_action(false);
-    if(key==KEY_F8)wp_action(true);
-}
-static void render_winpack(i32 x,i32 y,i32 w,i32 h,u32 frame){
-    (void)frame;gfx_rect(x+2,y,w-4,h-3,aero_dark()?0x182438u:0xEDF3FFu);
-    gfx_text_lg(x+20,y+14,"WinPack",aero_text());
-    gfx_text(x+20,y+52,"Windows EXE -> FalconOS FEXE/1 .app.pkg",aero_dim());
-    gfx_text(x+20,y+75,"Preserves original PE bytes; does not execute Windows code.",aero_dim());
-    i32 mx,my;bool held;mouse_get(&mx,&my,&held);
-    i32 bw=(w-48)/2;const char*buttons[]={"Inspect / Enter","Package / F8"};
-    for(i32 i=0;i<2;i++){i32 bx=x+20+i*(bw+8);aero_card(bx,y+102,bw,36,8,false);gfx_text_centered(bx+bw/2,y+112,buttons[i],aero_text());
-        if(wm_click_enabled()&&mx>=bx&&mx<bx+bw&&my>=y+102&&my<y+138){(void)mouse_consume_click();wp_action(i==1);return;}}
-    i32 count=wp_list(-1,0,0,0),rows=(h-202)/34;if(rows<1)rows=1;
-    if(wp_selected>=count)wp_selected=count?count-1:0;
-    if(wp_selected<wp_scroll)wp_scroll=wp_selected;if(wp_selected>=wp_scroll+rows)wp_scroll=wp_selected-rows+1;
-    for(i32 i=0;i<rows&&i+wp_scroll<count;i++){char p[SHFS_PATH],num[16],label[48];u32 n;const char*store;
-        wp_list(i+wp_scroll,p,&n,&store);i32 yy=y+150+34*i;
-        aero_card(x+20,yy,w-40,30,6,i+wp_scroll==wp_selected);
-        gfx_text(x+30,yy+7,p+23,aero_text());k_itoa(n/1024u,num,10);k_strcpy(label,num);k_strcat(label," KiB ");k_strcat(label,store);
-        if(w>430)gfx_text(x+w-150,yy+7,label,aero_dim());
-        if(wm_click_enabled()&&mx>=x+20&&mx<x+w-20&&my>=yy&&my<yy+30){(void)mouse_consume_click();wp_selected=i+wp_scroll;return;}
-    }
-    if(!count)gfx_text(x+20,y+160,"Download an .exe with Browser F7 first.",aero_dim());
-    gfx_text(x+20,y+h-38,wp_status,aero_text());
-    gfx_text(x+20,y+h-18,"FEXE packages cannot be installed as native FAPP apps.",aero_dim());
-}
-
 static void audio_center_input(i32 key){if(key==KEY_F5||key==KEY_ENTER)(void)audio_pcm_start();}
 static void render_audio_center(i32 x,i32 y,i32 w,i32 h,u32 frame){
  (void)frame;gfx_rect(x+2,y,w-4,h-3,aero_dark()?0x172435u:0xEDF4FCu);
@@ -6576,7 +6518,7 @@ static app_def_t APPS[] = {
     { "FAPP Runner","user-launched .app.pkg",0x208D66,render_fapp_runner,fapp_gui_input,icon_fapp_runner },
     { "Capture Studio","first-party screen recorder",0x346DDA,capture_studio_render,capture_studio_input,capture_studio_icon },
     { "Network Center","Wi-Fi and Ethernet",0x087EC2,render_network_center,nc_input,icon_settings },
-    { "WinPack","Windows PE package converter",0x8052CF,render_winpack,winpack_input,icon_files },
+    { "Fpassword","Private encrypted password vault",0x6757C9,render_fpassword,fpassword_input,icon_settings },
     { "Audio Center","PCM audio diagnostic",0xAE397C,render_audio_center,audio_center_input,icon_settings },
 };
 
@@ -6661,7 +6603,7 @@ const char *apps_display_name(i32 i)
         case 17: return "Hakkında";
         case 20: return "Capture Studio";
         case 21: return "Ag Merkezi";
-        case 22: return "WinPack";
+        case 22: return "Fpassword";
         case 23: return "Ses Merkezi";
         default: return APPS[i].name;
     }
@@ -6786,8 +6728,8 @@ void apps_draw_icon(i32 i,i32 cx,i32 cy){
     case 21: /* Network Center */
         for(i32 j=0;j<4;j++)gfx_rect(cx-11+j*6,cy+9-j*5,4,5+j*5,white);
         break;
-    case 22: /* WinPack */
-        gfx_round_rect(cx-11,cy-11,22,22,3,white);gfx_text_centered(cx,cy-7,"EXE",0x6740b0u);break;
+    case 22: /* Fpassword */
+        gfx_round_rect(cx-11,cy-3,22,14,4,white);gfx_circle_outline(cx,cy-5,7,white);gfx_circle(cx,cy+3,2,0x6740b0u);break;
     case 20: /* FalconOS Capture Studio */
         gfx_round_rect(cx-12,cy-8,20,16,5,white);
         gfx_circle(cx-2,cy,5,0x204176u);
@@ -6836,7 +6778,7 @@ void apps_input_active(i32 key)
         return;
     }
     if(active_app==CODEDIUM_APP_ID&&code_review_input){code_input_key(key);return;}
-    if (key == KEY_ESC) { if(active_app==21&&nc_edit){nc_wipe();return;}if((active_app==14||active_app==13)&&web_downloads){web_downloads=false;return;}if(active_app==21)nc_wipe();apps_close(); return; }
+    if (key == KEY_ESC) { if(active_app==22)fpassword_lock();if(active_app==21&&nc_edit){nc_wipe();return;}if((active_app==14||active_app==13)&&web_downloads){web_downloads=false;return;}if(active_app==21)nc_wipe();apps_close(); return; }
     if(active_app>=builtin_app_count()||active_app==FAPP_RUNNER_APP_ID){fapp_select_context(active_app);fapp_gui_input(key);return;}
     if (APPS[active_app].input) APPS[active_app].input(key);
 }
@@ -7055,13 +6997,13 @@ static void wm_paint_window(u32 frame,bool focused) {
     /* AeroFlow top-level chrome. WM targets stay byte-for-byte aligned with
      * the original 40px hit rectangles; native application ABI unchanged. */
     aero_panel(wx,wy,ww,wh,12);
-    gfx_round_rect(wx+4,wy+4,ww-8,38,8,focused?(aero_dark()?0x233a55u:0xDCEAFFu):(aero_dark()?0x26313fu:0xE7ECF4u));
+    gfx_round_rect(wx+4,wy+4,ww-8,38,10,focused?(aero_dark()?0x242830u:0xF4F7FCu):(aero_dark()?0x20242bu:0xEEF1F6u));
     gfx_rect(wx+13,wy+42,ww-26,1,aero_line());
     gfx_round_rect(wx+12,wy+6,32,32,8,a->tint);
     apps_draw_icon(active_app,wx+28,wy+22);
     gfx_text(wx+54,wy+13,apps_display_name(active_app),
              focused?aero_text():aero_dim());
-    if(focused)gfx_rect(wx+5,wy+3,ww-10,2,aero_accent());
+    if(focused)gfx_round_rect(wx+8,wy+8,3,28,1,aero_accent());
     i32 mx,my;bool down;mouse_get(&mx,&my,&down);(void)down;
     const bool hover_min=focused && mx>=wx+ww-134&&mx<wx+ww-90&&
                          my>=wy+5&&my<wy+42;
@@ -7112,6 +7054,7 @@ void apps_render_active(u32 frame) {
         else if(action==112){if(browser_base[0])k_strcpy(browser_request,browser_base);browser_load();browser_request[0]=0;}
         else if(action==113)chrome_input_key(KEY_F7);
         else if(action==114)chrome_input_key(KEY_F9);
+        else if(action==116)browser_open_vault();
         else if(action==115){
             if(!browser_busy&&browser_media_pending[0]){
                 browser_media_requested=browser_media_pending_kind;

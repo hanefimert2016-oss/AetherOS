@@ -21,13 +21,13 @@ static inline u32 aero_soft(void){return PAL_PANEL_DEEP;}
 static inline u32 aero_tile(void){return PAL_PANEL_HI;}
 static inline u32 aero_line(void){return PAL_HAIRLINE;}
 static inline void aero_panel(i32 x,i32 y,i32 w,i32 h,i32 r){
-    gfx_round_rect_a(x+4,y+8,w,h,r,0x071324u,aero_dark()?104:55);
-    gfx_round_rect_a(x,y,w,h,r,aero_layer(),SET.aero_enabled?244:255);
+    gfx_round_rect_a(x+3,y+6,w,h,r,0x071324u,aero_dark()?92:42);
+    gfx_round_rect_a(x,y,w,h,r,aero_layer(),SET.aero_enabled?250:255);
     gfx_round_outline(x,y,w,h,r,aero_line());
     gfx_rect_a(x+r,y+1,w-2*r,1,0xFFFFFFu,aero_dark()?24:75);
 }
 static inline void aero_card(i32 x,i32 y,i32 w,i32 h,i32 r,bool selected){
-    gfx_round_rect(x,y,w,h,r,selected?PAL_ACCENT_DIM:aero_soft());
+    gfx_round_rect(x,y,w,h,r,selected?PAL_ACCENT_DIM:aero_tile());
     gfx_round_outline(x,y,w,h,r,selected?PAL_ACCENT:aero_line());
 }
 static inline void aero_chip(i32 x,i32 y,i32 w,i32 h,const char *label,bool selected){

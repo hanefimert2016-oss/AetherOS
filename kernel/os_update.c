@@ -13,6 +13,7 @@ static char feed[8192];
 static i32 app_updates;
 static fos_manifest candidate;
 static bool os_candidate,iso_saved;
+static char saved_version[28];
 static bool native_mode(void){
 #ifdef FALCON_NATIVE_MARKET
     return true;
@@ -117,7 +118,7 @@ void os_update_init(void){
     status("System Updates",native_mode()?"Connect network, then C/F5 to check the selected channel":"Checking automatically after desktop opens. Manual check: C.");
 }
 static void native_update_check(void){
-    checking=true;last_check=pit_ms();has_update=os_candidate=iso_saved=false;app_updates=0;next_version[0]=0;
+    checking=true;last_check=pit_ms();has_update=os_candidate=false;app_updates=0;next_version[0]=0;
     if(!net_connected()){checking=false;status("Network unavailable","Connect Wi-Fi or Ethernet in Network Center");return;}
     market_refresh();
     if(market_catalog_fresh())for(i32 i=0;i<market_count();i++)if(market_has_update(i))app_updates++;
@@ -133,9 +134,10 @@ static void native_update_check(void){
     }
     copy(next_version,sizeof next_version,candidate.version);
     os_candidate=market_version_compare(candidate.version,FALCON_RELEASE_SEMVER)>0;
+    if(iso_saved&&k_strcmp(saved_version,candidate.version)==0)os_candidate=false;
     has_update=app_updates>0||os_candidate;
     status(os_candidate?"New OS version available":app_updates?"Application updates available":"No newer OS in selected channel",
-        os_candidate?"Install downloads verified ISO to Downloads; manual boot required":"Native HTTPS; application updates use reviewed catalog");
+        os_candidate?"Download verified ISO to FalconFS; physical boot remains manual":iso_saved?"Verified ISO staged; install from recovery media":"Native HTTPS; application updates use reviewed catalog");
     const char*m="\nUPDATE:MANIFEST-PASS\n";while(*m)outb(0xe9,(u8)*m++);
 }
 /* Only stage a verified ISO file on an already authorized FalconFS data
@@ -153,18 +155,30 @@ static bool iso_write(const u8*p,u32 n,void*ctx){
         gfx_round_rect(w/2-220,h/2-40,440,80,12,0x172d44u);gfx_text_centered(w/2,h/2-20,msg,0xffffffu);gfx_rect(w/2-190,h/2+10,380,8,0x52667du);gfx_rect(w/2-190,h/2+10,(i32)((u64)s->received*380u/s->info->bytes),8,0x26b9d8u);gfx_present();}}
     return true;
 }
+static bool saved_matches(const char*path,const fos_manifest*info){
+    u32 size=0;bool found=false;for(u32 i=0;i<LFS_SLOTS;i++){char p[SHFS_PATH];if(lfs_info(i,p,&size)&&!k_strcmp(p,path)){found=true;break;}}
+    if(!found||size!=info->bytes)return false;
+    static u8 part[4096];sha256_ctx hash;sha256_init(&hash);
+    for(u32 at=0;at<size;){u32 n=size-at;if(n>sizeof part)n=sizeof part;
+        if(lfs_read_at(path,at,part,n)!=(i32)n)return false;sha256_update(&hash,part,n);at+=n;}
+    u8 digest[32];char hex[65];sha256_final(&hash,digest);hex_encode(digest,32,hex);return !k_strcmp(hex,info->sha);
+}
 static bool native_stage_iso(void){
     if(!lfs_ready()){status("OS download needs FalconFS","Choose an authorized data partition; no automatic formatting");return false;}
     os_sink sink={0};sink.info=&candidate;
     k_strcpy(sink.path,"/home/falcon/Downloads/");k_strcat(sink.path,candidate.asset);
-    if(lfs_exists(sink.path)){status("ISO file already exists","No overwrite; verify existing download manually");return false;}
+    if(lfs_exists(sink.path)){
+        if(!saved_matches(sink.path,&candidate)){status("Existing ISO rejected","Wrong size or digest. Existing file unchanged.");return false;}
+        iso_saved=true;os_candidate=false;copy(saved_version,sizeof saved_version,candidate.version);
+        status("Verified ISO already staged","Existing file matches release manifest. Physical boot remains manual.");return true;
+    }
     static char url[256];k_strcpy(url,"https://github.com/hanefimert2016-oss/FalconOS-Marketplace/releases/download/");
     k_strcat(url,candidate.tag);k_strcat(url,"/");k_strcat(url,candidate.asset);
     bool ok=native_https_stream(url,iso_begin,iso_write,&sink);
     u8 digest[32];char hex[65];if(sink.opened){sha256_final(&sink.hash,digest);hex_encode(digest,32,hex);}
     if(!ok||!sink.opened||sink.received!=candidate.bytes||k_strcmp(hex,candidate.sha)!=0){if(sink.opened)lfs_abort();status("OS download rejected","Transfer incomplete, cancelled or digest mismatch; no commit");return false;}
     if(!lfs_finish()){status("OS download commit failed","No boot media changed");return false;}
-    iso_saved=true;os_candidate=false;status("Verified ISO downloaded","Downloads contains ISO; use separate installer. Current OS unchanged.");
+    iso_saved=true;os_candidate=false;copy(saved_version,sizeof saved_version,candidate.version);status("Verified ISO staged","Downloads contains verified ISO; install via recovery media. Current OS unchanged.");
     return true;
 }
 void os_update_check(void){
@@ -198,7 +212,17 @@ void os_update_apply(void){
     outb(0xE9,'u');outb(0xE9,'I');
 }
 void os_update_poll(void){
-    if(native_mode())return; /* User-driven native HTTPS; no unsolicited serial replies. */
+    if(native_mode()){
+        /* No unsolicited serial replies. Never update while locked or from
+         * another user's session. Automatic transfers are opt-in. */
+        if(!lockscreen_is_unlocked()||!owner_can_apply()||!net_connected()||checking||installing)return;
+        u32 now=pit_ms();
+        if((!boot_started&&(u32)(now-launch_ms)>30000u)||(boot_started&&(u32)(now-last_check)>21600000u)){
+            boot_started=true;native_update_check();
+            if(auto_stage&&has_update&&(!os_candidate||lfs_ready()))os_update_apply();
+        }
+        return;
+    }
     i32 budget=192;
     while(budget-- >0 && (inb(UPDATE_PORT+5)&1)){
         u8 c=inb(UPDATE_PORT);
@@ -234,12 +258,11 @@ bool os_update_checking(void){return checking;}
 bool os_update_installing(void){return installing;}
 bool os_update_auto_stage(void){return auto_stage;}
 void os_update_toggle_auto(void){
-    if(native_mode()){status("Manual native updates","No automatic OS writes or reboot");return;}
     if(!owner_can_apply()){status("Owner approval required","Only primary account may change update mode");return;}
     auto_stage=!auto_stage;
     SET.update_auto_install=auto_stage;
     (void)diskdb_save();
-    status(auto_stage?"Automatic install ON":"Automatic install OFF",
-        "Checks happen automatically. Auto-install is opt-in. Restart is manual.");
-    if(auto_stage&&has_update&&!staged)os_update_apply();
+    status(auto_stage?"Automatic download ON":"Automatic download OFF",
+        native_mode()?"Opt-in verified staging only. No automatic reboot or boot partition writes.":"Checks happen automatically. Auto-stage is opt-in. Restart is manual.");
+    if(auto_stage&&has_update&&!staged&&(!native_mode()||!os_candidate||lfs_ready()))os_update_apply();
 }

@@ -55,7 +55,7 @@ static void load(void){
             (pins[i].label[0]&&!printable(pins[i].label,sizeof pins[i].label)))k_memset(&pins[i],0,sizeof pins[i]);
         return;
     }
-    const i32 defaults[]={1,14,21,22,2,4,18,7,3};
+    const i32 defaults[]={1,13,21,22,2,4,18,7,3};
     for(i32 i=0;i<9;i++)if(apps_shortcut_key(defaults[i],pins[i].key))pins[i].flags=(i<3)?3:2;
 }
 static i32 find(i32 id,bool create){

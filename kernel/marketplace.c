@@ -148,6 +148,7 @@ bool market_validate_app_pkg(const char *p,u32 len){
     }
     if(pos>=len||p[pos]!='\n')return false;
     pos++;
+    if(!fapp_ui_validate(p+pos,len-pos))return false;
     bool command=false;
     while(pos<len){
         u32 start=pos;
