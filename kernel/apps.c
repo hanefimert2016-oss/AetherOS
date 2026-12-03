@@ -6147,6 +6147,9 @@ static void code_init(void)
     k_memcpy(code_text, source, n);
     code_text[n] = 0;
     code_cursor = code_len = n;
+#ifdef FALCON_QEMU_BROWSER_TEST
+    {const char*tag="\nCODEDIUM:EDITOR-READY\n";while(*tag)outb(0xe9,(u8)*tag++);}
+#endif
 }
 static void code_save(void)
 {
@@ -6199,6 +6202,9 @@ static bool code_export(void)
     }
     k_memcpy(file->data,pkg,bytes+1);
     file->len=bytes;
+#ifdef FALCON_QEMU_BROWSER_TEST
+    {u8 digest[32];char hex[65];sha256_hash((const u8*)pkg,bytes,digest);hex_encode(digest,32,hex);const char*tag="\nCODEDIUM:EXPORTED sha256=";while(*tag)outb(0xe9,(u8)*tag++);for(u32 j=0;hex[j];j++)outb(0xe9,(u8)hex[j]);outb(0xe9,'\n');}
+#endif
     code_status = pfs_mounted()&&pfs_flush_all()?"Exported code.app.pkg to Desktop and disk":"Exported code.app.pkg to Desktop (RAM only)";
 #ifdef FALCON_QEMU_UI_GALLERY
     outb(0xE9,'E'); /* package actually built and written */
@@ -6269,6 +6275,8 @@ static void code_input_key(i32 key)
         if(key=='z'||key=='Z'){code_history_apply(true);return;}
         if(key=='y'||key=='Y'){code_history_apply(false);return;}
         if(key=='s'||key=='S'){code_save();return;}
+        if(key==KEY_HOME){code_cursor=0;return;}
+        if(key==KEY_END){code_cursor=code_len;return;}
     }
     if (key == KEY_UP || key == KEY_DOWN) {
         i32 start = code_cursor;

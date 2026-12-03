@@ -379,3 +379,67 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
             with Image.open(shot) as image:image.save("dist/FalconOS-Cached-Tabs.png")
             Path("dist/Falco-Tab-Cache-Result.json").write_text(json.dumps(cache_test,indent=2))
         print("FALCO TAB CACHE",json.dumps(cache_test))
+
+        # One explicit maintainer-authorized public REVIEW (not a release).
+        # A private admin-created test fixture is injected through the SAME
+        # F10 GUI used by customers. It is never logged or included in dist/.
+        import os
+        review_result={"status":"SKIPPED","reason":"No authorized live fixture"}
+        fixture_path=os.environ.get("FALCON_REVIEW_FIXTURE")
+        if fixture_path and Path(fixture_path).is_file():
+            fixture=json.loads(Path(fixture_path).read_text())
+            if fixture.get("status")=="EXISTING":
+                review_result={"status":"EXISTING","issue":fixture["issue"],"sha256":fixture["digest"]}
+            elif fixture.get("status")=="READY":
+                review_result={"status":"FAIL","sha256":fixture["digest"]}
+                code=fixture["code"]
+                # Do not capture any frame while the review code is being entered.
+                try:
+                    def type_ascii(s):
+                        for ch in s:
+                            if ch=="\n":send_enter(monitor)
+                            else:
+                                table={"-":("equal",False),"_":("equal",True),".":("slash",False)," ":("spc",False)}
+                                q,shift=table.get(ch,(ch.lower(),ch.isupper()))
+                                keys=[{"type":"qcode","data":"shift"}] if shift else []
+                                keys.append({"type":"qcode","data":q})
+                                command(monitor,"send-key",{"keys":keys,"hold-time":65})
+                            time.sleep(.10)
+                    send_key(monitor,"f2");time.sleep(.65)
+                    type_ascii("codedium")
+                    mark=len(debug.read_bytes());send_enter(monitor)
+                    wait_marker(b"CODEDIUM:EDITOR-READY",mark,timeout=25)
+                    ctrl("home");send_key(monitor,"end");time.sleep(.3)
+                    for _ in range(len("codedium-demo")):
+                        send_key(monitor,"backspace");time.sleep(.12)
+                    type_ascii("ci-build77-review-smoke")
+                    ctrl("end")
+                    type_ascii("echo automated integration test do not publish\n")
+                    mark=len(debug.read_bytes());send_key(monitor,"f7")
+                    wait_marker(("CODEDIUM:EXPORTED sha256="+fixture["digest"]).encode(),mark,timeout=20)
+                    mark=len(debug.read_bytes());send_key(monitor,"f10")
+                    wait_marker(b"CODEDIUM:REVIEW-FORM",mark,timeout=20)
+                    type_ascii(code)
+                    mark=len(debug.read_bytes());send_enter(monitor)
+                    until=time.monotonic()+90
+                    while time.monotonic()<until:
+                        trace=debug.read_bytes()[mark:]
+                        if b"CODEDIUM:REVIEW-CREATED\n" in trace:
+                            review_result["status"]="PASS";break
+                        if b"CODEDIUM:REVIEW-FAILED\n" in trace:
+                            raise RuntimeError("Codedium rejected live review")
+                        if proc.poll() is not None:raise RuntimeError("Guest exited")
+                        time.sleep(.3)
+                    else:raise RuntimeError("No successful native review marker")
+                except Exception as error:
+                    # Do not expose raw QMP key payloads or guest memory.
+                    review_result["error_type"]=type(error).__name__
+                finally:
+                    code=None;fixture.pop("code",None)
+                    # Escape the secret-entry modal before screenshots.
+                    send_key(monitor,"esc");time.sleep(.4)
+                    if review_result["status"]=="PASS":
+                        capture(monitor,shot)
+                        with Image.open(shot) as image:image.save("dist/FalconOS-Codedium-Review.png")
+        Path("dist/Codedium-Live-Review-Result.json").write_text(json.dumps(review_result,indent=2))
+        print("CODEDIUM LIVE REVIEW",json.dumps(review_result))

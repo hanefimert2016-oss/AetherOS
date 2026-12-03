@@ -231,7 +231,17 @@ jobs:
           set -Eeuo pipefail
           python3 tools/qemu_hda_e2e.py | tee dist/hda-test.txt
 
+      - name: Prepare one authorized live review fixture
+        if: github.event_name == 'push' && github.ref == 'refs/heads/ci/build77-native-web'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          FALCON_REVIEW_FIXTURE: ${{ runner.temp }}/falcon-review-private.json
+        run: node tools/live_review_fixture.mjs mint
+
       - name: Boot-test ISO with UEFI firmware and capture real screenshot
+        env:
+          FALCON_REVIEW_FIXTURE: ${{ runner.temp }}/falcon-review-private.json
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -294,6 +304,14 @@ jobs:
               if audible<1000:raise RuntimeError('no non-silent AC97 samples')
               print('PASS: captured real non-silent AC97 samples',audible)
           PY
+
+      - name: Verify public Marketplace issue and remove unused test code
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/ci/build77-native-web'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          FALCON_REVIEW_FIXTURE: ${{ runner.temp }}/falcon-review-private.json
+        run: node tools/live_review_fixture.mjs verify
 
       - name: Check real website visual smoke result separately
         shell: bash
