@@ -35,6 +35,6 @@ for detail in json.loads(report.read_text()).get("module_details", []):
             if 0 < int(line) <= len(lines):
                 s = lines[int(line)-1]
                 c = max(0, min(len(s), int(col)-1))
-                print("FALCO SOURCE", urlsplit(url).path, line, col, repr(s[max(0,c-80):c+80]))
+                print("FALCO SOURCE", urlsplit(url).path, line, col, repr(s[max(0,c-200):c+300]))
         except Exception as error:
             print("FALCO SOURCE unavailable", urlsplit(url).path, type(error).__name__)

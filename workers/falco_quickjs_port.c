@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <time.h>
 #include "falco_js_abi.h"
 #define MAX_SOURCE FJ_SOURCE_MAX
 #define MAX_DOM FJ_NODES
@@ -13,18 +14,32 @@ typedef fj_page page;
 typedef struct {unsigned remaining;} quota;
 static int interrupted(JSContext*rt,void*opaque){(void)rt;quota*q=opaque;return q->remaining?!--q->remaining:1;}
 static int prop(JSContext*c,JSValue o,const char*k,const char*v){return JS_SetPropertyStr(c,o,k,JS_NewString(c,v));}
+/* Only the initial isolated script lifetime is supported. Use a real
+ * monotonic clock for bounded timer delivery; never simulate elapsed time. */
+static uint64_t monotonic_ms(void){
+ struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return 0;
+ return (uint64_t)t.tv_sec*1000u+(uint64_t)t.tv_nsec/1000000u;
+}
+static void timer_wait(unsigned ms){
+#ifdef FALCO_JS_NATIVE
+ uint64_t end=monotonic_ms()+ms;
+ while(monotonic_ms()<end)__asm__ volatile("pause");
+#else
+ struct timespec t={(time_t)(ms/1000u),(long)(ms%1000u)*1000000L};
+ nanosleep(&t,0);
+#endif
+}
 static const char bootstrap[]=
  "(function(nodes){"
  " const attrs=new WeakMap();const attrMap=s=>{const m=new Map();for(const a of String(s||'').matchAll(/([^\\s=\\/<>]+)(?:\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+)))?/g))m.set(a[1].toLowerCase(),a[2]??a[3]??a[4]??'');return m};"
  " const parent=new WeakMap(),children=new WeakMap();const attach=(e,p)=>{parent.set(e,p);let a=children.get(p);if(!a)children.set(p,a=[]);a.push(e)};"
  " const mk=(tag,a='')=>{const m=attrMap(a),e={tagName:tag,id:m.get('id')||'',className:m.get('class')||'',textContent:'',hidden:m.has('hidden')};attrs.set(e,m);return e};const [ra,ha,ba]=globalThis.__falcoRoots;const root=mk('html',ra),head=mk('head',ha),body=mk('body',ba);const metas=globalThis.__falcoMeta.map(s=>mk('meta',s));attach(head,root);attach(body,root);for(const e of metas)attach(e,head);const dataScripts=globalThis.__falcoDataScripts.map(([a,t])=>{const e=mk('script',a);e.textContent=t;attach(e,head);return e});const all=[root,head,body,...metas,...dataScripts,...nodes];"
  " for(let i=0;i<nodes.length;i++){const e=nodes[i],j=e.__parent;attrs.set(e,attrMap(e.__attrs));delete e.__attrs;delete e.__parent;attach(e,j>=0&&j<i?nodes[j]:body)}"
- " const events=new WeakMap();"
- " class EventTarget{addEventListener(type,fn,options){if(typeof fn!=='function'&&!(fn&&typeof fn.handleEvent==='function'))return;type=String(type);let map=events.get(this);if(!map)events.set(this,map=new Map());let list=map.get(type);if(!list)map.set(type,list=[]);if(!list.some(x=>x.fn===fn))list.push({fn,once:!!(options&&options.once)});}"
- " removeEventListener(type,fn){const list=events.get(this)?.get(String(type));if(list){const i=list.findIndex(x=>x.fn===fn);if(i>=0)list.splice(i,1)}}"
- " dispatchEvent(event){if(!(event instanceof Event))throw TypeError('Expected Event');event.target=this;event.currentTarget=this;const list=events.get(this)?.get(event.type);for(const item of (list||[]).slice()){if(item.once)this.removeEventListener(event.type,item.fn);if(typeof item.fn==='function')item.fn.call(this,event);else item.fn.handleEvent(event);if(event.__stop)break;}event.currentTarget=null;return !event.defaultPrevented;}}"
- " class Event{constructor(type,opts={}){this.type=String(type);this.bubbles=!!opts.bubbles;this.cancelable=!!opts.cancelable;this.defaultPrevented=false;this.target=null;this.currentTarget=null;this.__stop=false}preventDefault(){if(this.cancelable)this.defaultPrevented=true}stopImmediatePropagation(){this.__stop=true}stopPropagation(){this.__stop=true}}"
- " class CustomEvent extends Event{constructor(type,opts={}){super(type,opts);this.detail=opts.detail??null}}"
+ " const events=new WeakMap();const abortState=new WeakMap();const secret=Object.freeze({});const captureOf=o=>typeof o==='boolean'?o:!!o?.capture;function removeEntry(target,type,entry){const list=events.get(target)?.get(type);if(!list)return;const i=list.indexOf(entry);if(i>=0)list.splice(i,1);if(entry.signal&&entry.hook)abortState.get(entry.signal)?.hooks.delete(entry.hook)}"
+ " class EventTarget{addEventListener(type,fn,options){if(typeof fn!=='function'&&!(fn&&typeof fn.handleEvent==='function'))return;type=String(type);const capture=captureOf(options),signal=options&&typeof options==='object'?options.signal:null;if(signal!=null&&!(signal instanceof AbortSignal))throw TypeError('Invalid abort signal');if(signal?.aborted)return;let map=events.get(this);if(!map)events.set(this,map=new Map());let list=map.get(type);if(!list)map.set(type,list=[]);if(list.some(x=>x.fn===fn&&x.capture===capture))return;const entry={fn,capture,once:!!(options&&options.once),signal,hook:null};if(signal){entry.hook=()=>removeEntry(this,type,entry);abortState.get(signal).hooks.add(entry.hook)}list.push(entry)}removeEventListener(type,fn,opts){type=String(type);const entry=events.get(this)?.get(type)?.find(x=>x.fn===fn&&x.capture===captureOf(opts));if(entry)removeEntry(this,type,entry)}dispatchEvent(event){if(!(event instanceof Event)||event.__dispatch)throw TypeError('Invalid event');event.__dispatch=true;event.__stop=false;event.target=this;event.currentTarget=this;try{const list=events.get(this)?.get(event.type)||[];for(const entry of list.slice()){if(!list.includes(entry))continue;if(entry.once)removeEntry(this,event.type,entry);if(typeof entry.fn==='function')entry.fn.call(this,event);else entry.fn.handleEvent(event);if(event.__stop)break}if(!event.__stop&&typeof this['on'+event.type]==='function')this['on'+event.type].call(this,event);return !event.defaultPrevented}finally{event.currentTarget=null;event.__dispatch=false}}}"
+ " class Event{constructor(type,opts={}){this.type=String(type);this.bubbles=!!opts.bubbles;this.cancelable=!!opts.cancelable;this.defaultPrevented=false;this.target=null;this.currentTarget=null;this.__stop=false;this.__dispatch=false}preventDefault(){if(this.cancelable)this.defaultPrevented=true}stopImmediatePropagation(){this.__stop=true}stopPropagation(){this.__propagationStopped=true}}class CustomEvent extends Event{constructor(type,opts={}){super(type,opts);this.detail=opts.detail??null}}"
+ " const legacyCodes={IndexSizeError:1,HierarchyRequestError:3,WrongDocumentError:4,InvalidCharacterError:5,NoModificationAllowedError:7,NotFoundError:8,NotSupportedError:9,InvalidStateError:11,SyntaxError:12,InvalidModificationError:13,NamespaceError:14,InvalidAccessError:15,TypeMismatchError:17,SecurityError:18,NetworkError:19,AbortError:20,URLMismatchError:21,QuotaExceededError:22,TimeoutError:23,InvalidNodeTypeError:24,DataCloneError:25};class DOMException extends Error{constructor(message='',name='Error'){super(String(message));Object.defineProperty(this,'name',{value:String(name),configurable:true});}get code(){return legacyCodes[this.name]||0}}function abort(signal,reason){const state=abortState.get(signal);if(!state||state.aborted)return;state.aborted=true;state.reason=reason===undefined?new DOMException('The operation was aborted','AbortError'):reason;const hooks=[...state.hooks];state.hooks.clear();for(const fn of hooks)fn();signal.dispatchEvent(new Event('abort'))}"
+ " class AbortSignal extends EventTarget{constructor(key){super();if(key!==secret)throw TypeError('Illegal constructor');abortState.set(this,{aborted:false,reason:undefined,hooks:new Set()});this.onabort=null}get aborted(){return abortState.get(this).aborted}get reason(){return abortState.get(this).reason}throwIfAborted(){if(this.aborted)throw this.reason}static abort(reason){const signal=new AbortSignal(secret);abort(signal,reason);return signal}static timeout(ms){ms=Number(ms);if(!Number.isFinite(ms)||ms<0||ms>2147483647)throw RangeError('Invalid timeout');const signal=new AbortSignal(secret);setTimeout(()=>abort(signal,new DOMException('The operation timed out','TimeoutError')),Math.trunc(ms));return signal}static any(signals){const list=[...signals];for(const s of list)if(!(s instanceof AbortSignal))throw TypeError('Invalid abort signal');const result=new AbortSignal(secret);for(const s of list){if(s.aborted){abort(result,s.reason);return result}}const links=[];for(const s of new Set(list)){const fn=()=>abort(result,s.reason);abortState.get(s).hooks.add(fn);links.push([s,fn])}abortState.get(result).hooks.add(()=>{for(const [s,fn] of links)abortState.get(s).hooks.delete(fn)});return result}}class AbortController{#signal=new AbortSignal(secret);get signal(){return this.#signal}abort(reason){abort(this.#signal,reason)}}"
  " class Node extends EventTarget{} class Element extends Node{} class HTMLElement extends Element{} class Document extends Node{} class DocumentFragment extends Node{} const proto=HTMLElement.prototype;"
  " const parts=e=>String(e.className).trim().split(/\\s+/).filter(Boolean);"
  " const own=(e,s)=>{let m=s.match(/^(\\*|[a-zA-Z][\\w-]*)?/),t=m[0];if(t&&t!=='*'&&e.tagName.toLowerCase()!==t.toLowerCase())return false;s=s.slice(t.length);"
@@ -64,13 +79,15 @@ static const char bootstrap[]=
  " getElementsByClassName(q){q=String(q).trim();return list(q?[root,...descendants(root)].filter(e=>q.split(/\\s+/).every(x=>e.classList.contains(x))):[])}};"
  " setProto(doc,Document.prototype);"
  " const listen=doc.addEventListener;doc.addEventListener=function(type,fn,opts){listen.call(this,type,fn,opts);if(type==='DOMContentLoaded'&&typeof fn==='function')Promise.resolve().then(()=>{fn.call(doc,new Event(type));if(opts&&opts.once)doc.removeEventListener(type,fn)})};"
- " for(const [name,value] of Object.entries({EventTarget,Event,CustomEvent,Node,Element,HTMLElement,Document,DocumentFragment,DOMTokenList,CustomElementRegistry,customElements}))Object.defineProperty(globalThis,name,{value,writable:true,configurable:true});"
+ " for(const [name,value] of Object.entries({EventTarget,Event,CustomEvent,Node,Element,HTMLElement,Document,DocumentFragment,DOMTokenList,CustomElementRegistry,customElements,DOMException,AbortSignal,AbortController}))Object.defineProperty(globalThis,name,{value,writable:true,configurable:true});"
  " const viewport=globalThis.__falcoViewport;function queryMedia(q){return String(q).split(',').some(part=>{let s=part.trim().toLowerCase();if(s==='all'||s==='screen'||!s)return true;s=s.replace(/^(only\\s+)?(all|screen)\\s+and\\s+/,'');return s.split(/\\s+and\\s+/).every(t=>{const m=t.match(/^\\(\\s*([\\w-]+)\\s*:\\s*([^)]*?)\\s*\\)$/);if(!m)return false;const [_,key,v]=m;return key==='prefers-reduced-motion'?v==='reduce':key==='prefers-color-scheme'?v==='light':key==='prefers-contrast'?v==='no-preference':key==='forced-colors'?v==='none':key==='min-width'&&/^\\d+px$/.test(v)?viewport>=parseInt(v):key==='max-width'&&/^\\d+px$/.test(v)?viewport<=parseInt(v):false})})}"
  " class MediaQueryList extends EventTarget{constructor(q){super();this.media=String(q);this.matches=queryMedia(q);this.onchange=null}addListener(fn){this.addEventListener('change',fn)}removeListener(fn){this.removeEventListener('change',fn)}}Object.defineProperty(globalThis,'matchMedia',{value:q=>new MediaQueryList(q),configurable:true});Object.defineProperty(globalThis,'innerWidth',{value:viewport,configurable:true});"
  " const css={supports(prop,value){if(value===undefined){const m=String(prop).match(/^\\(\\s*([\\w-]+)\\s*:\\s*([\\w-]+)\\s*\\)$/);return m?this.supports(m[1],m[2]):false}return prop==='display'?['block','flex','grid','none'].includes(value):prop==='position'?['relative','absolute','fixed','static'].includes(value):false}};Object.defineProperty(globalThis,'CSS',{value:css,configurable:true});"
  " Object.defineProperty(globalThis,'queueMicrotask',{value:fn=>{if(typeof fn!=='function')throw TypeError('Callback required');Promise.resolve().then(fn)},configurable:true});"
  " const nativePerformance=globalThis.performance;const nativeNow=typeof nativePerformance?.now==='function'?nativePerformance.now.bind(nativePerformance):()=>Date.now();const initial=nativeNow();const origin=Date.now();const entries=[];let sequence=0;function stamp(){return Math.max(0,nativeNow()-initial)}class PerformanceEntry{constructor(name,type,start,duration,detail=null){this.name=name;this.entryType=type;this.startTime=start;this.duration=duration;this.detail=detail}toJSON(){return {name:this.name,entryType:this.entryType,startTime:this.startTime,duration:this.duration,detail:this.detail}}}class PerformanceMark extends PerformanceEntry{constructor(name,opts={}){const start=opts.startTime===undefined?stamp():Number(opts.startTime);if(!Number.isFinite(start)||start<0)throw TypeError('Invalid mark timestamp');super(String(name),'mark',start,0,opts.detail??null)}}class PerformanceMeasure extends PerformanceEntry{constructor(name,start,end,detail=null){super(String(name),'measure',start,end-start,detail)}}const record=e=>{if(entries.length>=2048)throw RangeError('Performance timeline capacity');entries.push({entry:e,seq:sequence++});return e};const select=(name,type)=>entries.filter(x=>(name===undefined||x.entry.name===String(name))&&(type===undefined||x.entry.entryType===String(type))).sort((a,b)=>a.entry.startTime-b.entry.startTime||a.seq-b.seq).map(x=>x.entry);const point=v=>{if(typeof v==='number'){if(!Number.isFinite(v)||v<0)throw TypeError('Invalid timestamp');return v}const a=entries.filter(x=>x.entry.entryType==='mark'&&x.entry.name===String(v));if(!a.length)throw Error('Unknown performance mark: '+v);return a[a.length-1].entry.startTime};const clear=(type,name)=>{for(let i=entries.length-1;i>=0;i--)if(entries[i].entry.entryType===type&&(name===undefined||entries[i].entry.name===String(name)))entries.splice(i,1)};"
  " class Performance extends EventTarget{get timeOrigin(){return origin}now(){return stamp()}mark(name,opts){if(arguments.length===0)throw TypeError('Name required');return record(new PerformanceMark(name,opts))}measure(name,startOrOptions,endMark){if(arguments.length===0)throw TypeError('Name required');let start=0,end=stamp(),detail=null;if(startOrOptions!==null&&typeof startOrOptions==='object'){const o=startOrOptions;detail=o.detail??null;const hasStart=o.start!==undefined,hasEnd=o.end!==undefined,hasDuration=o.duration!==undefined;if(endMark!==undefined||hasStart&&hasEnd&&hasDuration||hasDuration&&!hasStart&&!hasEnd)throw TypeError('Invalid measure options');if(hasStart)start=point(o.start);if(hasEnd)end=point(o.end);if(hasDuration){const duration=Number(o.duration);if(!Number.isFinite(duration)||duration<0)throw TypeError('Invalid duration');if(hasStart)end=start+duration;else start=end-duration}}else{if(startOrOptions!==undefined)start=point(startOrOptions);if(endMark!==undefined)end=point(endMark)}return record(new PerformanceMeasure(name,start,end,detail))}getEntries(){return select()}getEntriesByName(name,type){return select(name,type)}getEntriesByType(type){return select(undefined,type)}clearMarks(name){clear('mark',name)}clearMeasures(name){clear('measure',name)}}Object.defineProperty(globalThis,'performance',{value:new Performance(),configurable:true,writable:true});for(const [name,value] of Object.entries({Performance,PerformanceEntry,PerformanceMark,PerformanceMeasure}))Object.defineProperty(globalThis,name,{value,writable:true,configurable:true});"
+ " const timers=new Map();let nextTimer=1;function schedule(fn,delay,args,repeat){if(typeof fn!=='function')throw TypeError('Timer callback must be a function');if(timers.size>=512)throw new DOMException('Too many timers','QuotaExceededError');delay=Number(delay);delay=Number.isFinite(delay)?Math.min(2147483647,Math.max(0,Math.trunc(delay))):0;if(repeat)delay=Math.max(4,delay);const id=nextTimer++;timers.set(id,{id,fn,args,repeat,delay,due:stamp()+delay});return id}const clearTimer=id=>timers.delete(Number(id));Object.defineProperties(globalThis,{setTimeout:{value:(fn,ms=0,...args)=>schedule(fn,ms,args,false),writable:true,configurable:true},clearTimeout:{value:clearTimer,writable:true,configurable:true},setInterval:{value:(fn,ms=0,...args)=>schedule(fn,ms,args,true),writable:true,configurable:true},clearInterval:{value:clearTimer,writable:true,configurable:true},requestAnimationFrame:{value:fn=>{if(typeof fn!=='function')throw TypeError('Callback required');return schedule(()=>fn(stamp()),16,[],false)},writable:true,configurable:true},cancelAnimationFrame:{value:clearTimer,writable:true,configurable:true}});function pumpTimers(){let first=null;for(const t of timers.values())if(!first||t.due<first.due||t.due===first.due&&t.id<first.id)first=t;if(!first)return -1;const now=stamp();if(first.due>now)return Math.ceil(first.due-now);if(first.repeat)first.due=now+first.delay;else timers.delete(first.id);first.fn.apply(globalThis,first.args);return 0}Object.defineProperty(globalThis,'__falcoPumpTimers',{value:pumpTimers,configurable:true});"
+ " const navigator=Object.freeze({userAgent:'Falco/2.0 (FalconOS; x86_64)',appName:'Netscape',appVersion:'2.0',platform:'FalconOS x86_64',vendor:'FalconOS',product:'Falco',cookieEnabled:true,language:'en-US',languages:Object.freeze(['en-US','en'])});Object.defineProperty(globalThis,'navigator',{value:navigator,configurable:true});"
  " const windowEvents=new EventTarget();for(const name of ['addEventListener','removeEventListener','dispatchEvent'])Object.defineProperty(globalThis,name,{value:windowEvents[name].bind(windowEvents),writable:true,configurable:true});"
  " Object.defineProperty(globalThis,'document',{value:Object.freeze(doc),writable:false,configurable:false});"
  " Object.defineProperty(globalThis,'window',{value:globalThis,writable:false,configurable:false});"
@@ -226,7 +243,7 @@ static int eval_graph(page*p,const char*source,size_t size,int module,const char
  quota q={1500};JS_SetInterruptHandler(rt,interrupted,&q);
  JSContext*c=JS_NewContext(rt);if(!c){JS_FreeRuntime(rt);return 0;}
  graph_ctx graph={in,out,JS_UNDEFINED};
- int ok=0;JSValue global=JS_UNDEFINED,nodes=JS_UNDEFINED,result=JS_UNDEFINED,compiled=JS_UNDEFINED;
+ int ok=0;JSValue global=JS_UNDEFINED,nodes=JS_UNDEFINED,result=JS_UNDEFINED,compiled=JS_UNDEFINED,timer_pump=JS_UNDEFINED;
  static page staged;
  if(out)out->failure=4;
  if(in&&in->import_map_size){if(in->import_map_size>=FJ_IMPORT_MAP)goto done;graph.map=JS_ParseJSON(c,in->import_map,in->import_map_size,"importmap.json");if(JS_IsException(graph.map))goto done;}
@@ -266,7 +283,10 @@ static int eval_graph(page*p,const char*source,size_t size,int module,const char
  if(out)out->failure=3;
  result=JS_Eval(c,bootstrap,sizeof bootstrap-1,"falco-dom.js",JS_EVAL_TYPE_GLOBAL);
  if(JS_IsException(result))goto done;
- JS_FreeValue(c,result);
+ JS_FreeValue(c,result);result=JS_UNDEFINED;
+ timer_pump=JS_GetPropertyStr(c,global,"__falcoPumpTimers");
+ if(!JS_IsFunction(c,timer_pump))goto done;
+ JSAtom pump_atom=JS_NewAtom(c,"__falcoPumpTimers");JS_DeleteProperty(c,global,pump_atom,0);JS_FreeAtom(c,pump_atom);
  if(out)out->failure=4;
  if(module){
   if(out)out->failure=5;
@@ -274,12 +294,30 @@ static int eval_graph(page*p,const char*source,size_t size,int module,const char
  }else result=JS_Eval(c,source,size,name,JS_EVAL_TYPE_GLOBAL);
  if(JS_IsException(result))goto done;
  if(out)out->failure=6;
- JSContext*job_ctx=NULL;int job=0;
- /* Drain real microtasks until the queue is empty; preserve a separate
-  * finite safety ceiling and the engine interrupt/isolated CPU guards. */
- for(unsigned i=0;i<8192u;i++){job=JS_ExecutePendingJob(rt,&job_ctx);if(job<=0)break;}
- if(job<0){JSValue exc=JS_GetException(job_ctx?job_ctx:c);failure_detail(job_ctx?job_ctx:c,out,exc);JS_FreeValue(job_ctx?job_ctx:c,exc);goto done;}
- if(job>0){if(out)strcpy(out->detail,"Microtask safety ceiling reached");goto done;}
+ JSContext*job_ctx=NULL;int job=0;unsigned jobs=0,timer_steps=0;
+ /* Drain promise jobs between tasks. The real initial-navigation window
+  * is bounded; pending top-level await still fails rather than passing. */
+ const uint64_t timer_start=monotonic_ms();
+ for(;;){
+  do{
+   if(jobs>=8192u){if(out)strcpy(out->detail,"Microtask safety ceiling reached");goto done;}
+   job=JS_ExecutePendingJob(rt,&job_ctx);
+   if(job>0)jobs++;
+  }while(job>0);
+  if(job<0){JSValue exc=JS_GetException(job_ctx?job_ctx:c);failure_detail(job_ctx?job_ctx:c,out,exc);JS_FreeValue(job_ctx?job_ctx:c,exc);goto done;}
+  int pending=module&&JS_IsPromise(result)&&JS_PromiseState(c,result)==JS_PROMISE_PENDING;
+  if(module&&JS_IsPromise(result)&&JS_PromiseState(c,result)==JS_PROMISE_REJECTED)break;
+  uint64_t elapsed=monotonic_ms()-timer_start,limit=pending?500u:100u;
+  if(elapsed>=limit||timer_steps>=256u)break;
+  JSValue wait=JS_Call(c,timer_pump,JS_UNDEFINED,0,NULL);
+  if(JS_IsException(wait)){JS_FreeValue(c,wait);goto done;}
+  int32_t ms=0;int converted=JS_ToInt32(c,&ms,wait);JS_FreeValue(c,wait);
+  if(converted<0)goto done;
+  if(ms<0)break;
+  if(!ms){timer_steps++;continue;}
+  if((uint64_t)ms>limit-elapsed)break;
+  timer_wait((unsigned)(ms>10?10:ms));
+ }
  if(module&&JS_IsPromise(result)){
   JSPromiseStateEnum state=JS_PromiseState(c,result);
   if(state==JS_PROMISE_REJECTED){JSValue reason=JS_PromiseResult(c,result);failure_detail(c,out,reason);JS_FreeValue(c,reason);goto done;}
@@ -304,7 +342,7 @@ static int eval_graph(page*p,const char*source,size_t size,int module,const char
  *p=staged;ok=1;if(out)out->failure=0;
 done:
  if(!ok){JSValue exc=JS_GetException(c);if(out&&!out->detail[0]&&!JS_IsNull(exc)&&!JS_IsUndefined(exc))failure_detail(c,out,exc);JS_FreeValue(c,exc);}
- JS_FreeValue(c,compiled);JS_FreeValue(c,graph.map);JS_FreeValue(c,result);JS_FreeValue(c,nodes);JS_FreeValue(c,global);JS_FreeContext(c);JS_FreeRuntime(rt);
+ JS_FreeValue(c,timer_pump);JS_FreeValue(c,compiled);JS_FreeValue(c,graph.map);JS_FreeValue(c,result);JS_FreeValue(c,nodes);JS_FreeValue(c,global);JS_FreeContext(c);JS_FreeRuntime(rt);
  return ok;
 }
 #ifndef FALCO_JS_NATIVE
@@ -383,6 +421,9 @@ int main(void){
  strcpy(in.cookie,out.cookie);const char cookie_next[]="if(document.cookie!=='probe=yes')throw Error('cookie transfer');document.cookie='probe=; Max-Age=0';if(document.cookie!=='')throw Error('cookie deletion');";
  if(!eval_graph(&p,cookie_next,sizeof cookie_next-1,1,in.root,&in,&out)||out.cookie[0])return 1;
  puts("PASS actual JSON script DOM, URL and search params, CSS declaration state and navigation-scoped cookie transfer");
+ const char cancel[]="const a=new AbortController();const b=new AbortController();const any=AbortSignal.any([a.signal,b.signal]);let calls=0,removed=0;const target=document.getElementById('status');target.addEventListener('probe',()=>removed++,{signal:a.signal});a.signal.addEventListener('abort',()=>calls++);a.signal.onabort=()=>calls++;a.abort('reason');a.abort('ignored');target.dispatchEvent(new Event('probe'));if(!any.aborted||any.reason!=='reason'||calls!==2||removed!==0)throw Error('abort state');let threw=false;try{any.throwIfAborted()}catch(e){threw=e==='reason'}if(!threw||AbortSignal.abort().reason.name!=='AbortError'||AbortSignal.abort().reason.code!==20)throw Error('abort reason');const s=AbortSignal.timeout(20);let timer=0;const canceled=setTimeout(()=>timer=99,0);clearTimeout(canceled);const started=performance.now();await new Promise((resolve,reject)=>{s.addEventListener('abort',()=>{if(!s.aborted||s.reason.name!=='TimeoutError'||performance.now()-started<10){reject(Error('timeout state'));return}resolve()},{once:true})});await new Promise(resolve=>setTimeout(()=>{timer=7;resolve()},10));if(timer!==7)throw Error('timer delivery');target.textContent='Abort API passed';";
+ if(!eval_graph(&p,cancel,sizeof cancel-1,1,in.root,&in,&out)||strcmp(p.nodes[0].text,"Abort API passed")){fprintf(stderr,"abort/timer failed: %u %s\n",out.failure,out.detail);return 1;}
+ puts("PASS real AbortSignal/AbortController, reason propagation, listener cancellation and timed task delivery");
  static page heavy;heavy.count=MAX_DOM;
  for(unsigned i=0;i<heavy.count;i++){strcpy(heavy.nodes[i].tag,"div");strcpy(heavy.nodes[i].klass,"content item");snprintf(heavy.nodes[i].id,sizeof heavy.nodes[i].id,"node-%u",i);strcpy(heavy.nodes[i].text,"old");heavy.nodes[i].parent=i?0:-1;}
  const char modern[]="const nodes=document.getElementsByClassName('content item'); if(nodes.length!==2048)throw Error('count'); const e=document.getElementById('node-2047'); if(!e.classList.contains('item')||e.nodeType!==1||e.nodeName!=='DIV')throw Error('DOM'); if(e.parentElement!==document.getElementById('node-0')||!e.matches('div.content.item')||e.closest('#node-0')!==e.parentElement||e.parentElement.querySelector('div#node-2047')!==e)throw Error('tree'); e.setAttribute('hidden','');e.removeAttribute('hidden');e.innerText='heavy page ready';";
