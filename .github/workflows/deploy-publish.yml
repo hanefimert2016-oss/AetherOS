@@ -55,11 +55,15 @@ jobs:
           const page=await fetch(origin+"/",opts);
           if(page.status!==200||page.headers.get("referrer-policy")!=="same-origin"||!(await page.text()).includes('action="/code"'))throw Error("Live form is not ready");
           const health=await fetch(origin+"/healthz",opts);
-          if(health.status!==200||(await health.json()).status!=="ready")throw Error("Live service configuration incomplete");
+          const state=await health.json();
+          if(health.status!==200||state.status!=="ready"||state.revision!=="form-d1-v2")throw Error("Live service configuration incomplete or stale deployment");
           for(const value of ["null","https://invalid.example",origin]){
             const response=await fetch(origin+"/code",{...opts,method:"POST",headers:{"origin":value,"content-type":"application/x-www-form-urlencoded"},body:""});
             const expected=value===origin?400:403;
             if(response.status!==expected)throw Error("Unexpected live form guard status: "+response.status);
           }
-          console.log("PASS: live form, D1 and secret configuration, rejected foreign/null origins, accepted same-origin form guard. No code or GitHub issue created.");
+          const invalid=await fetch(origin+"/code",{...opts,method:"POST",headers:{"origin":origin,"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({"cf-turnstile-response":"invalid-deployment-probe"})});
+          const result=await invalid.json();
+          if(invalid.status!==403||result.error!=="verification failed")throw Error("Live D1/Siteverify probe failed: HTTP "+invalid.status+" / "+(result.stage||result.error||"unknown"));
+          console.log("PASS: live same-origin form, actual D1 quota write and real Siteverify rejection of invalid challenge. No code or GitHub issue created.");
           JS

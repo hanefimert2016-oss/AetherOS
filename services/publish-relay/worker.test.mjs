@@ -25,7 +25,7 @@ test("unconfigured or arbitrary routes never call GitHub",async()=>{
 });
 test("single-use relay only sends server token to fixed repository",async()=>{
  let consumed=false,reserved=false,calls=0;
- const DB={prepare(sql){return {bind(){return {async first(){if(sql.startsWith("DELETE FROM codes")){if(consumed)return null;consumed=true;return {hash:"fixture"};}if(sql.startsWith("INSERT INTO submissions")){if(reserved)return null;reserved=true;return {digest:"fixture"};}return {n:1};},async run(){return {};}};}};}};
+ const DB={prepare(sql){return {bind(){return {async run(){let changes=1;if(sql.startsWith("DELETE FROM codes")){changes=consumed?0:1;consumed=true;}if(sql.startsWith("INSERT INTO submissions")){changes=reserved?0:1;reserved=true;}return {success:true,meta:{changes}};}};}};}};
  const env={PUBLISH_HOST:"publish.falconos.tech",DB,GITHUB_TOKEN:"SERVER_ONLY",TURNSTILE_SECRET:"fixture",IP_HASH_SECRET:"fixture"};
  const w=createWorker(async(url,options)=>{calls++;assert.equal(url,"https://api.github.com/repos/hanefimert2016-oss/FalconOS-Marketplace/issues");assert.equal(options.redirect,"error");assert.equal(options.headers.authorization,"Bearer SERVER_ONLY");assert(!options.body.includes("fp_012345"));return new Response('{"number":12}',{status:201});});
  const make=async()=>new Request("https://publish.falconos.tech/v1/reviews",{method:"POST",headers:{"CF-Connecting-IP":"192.0.2.1","authorization":"Bearer fp_0123456789abcdef0123456789abcdef","content-type":"application/json"},body:await payload()});
@@ -36,11 +36,11 @@ test("single-use relay only sends server token to fixed repository",async()=>{
 test("HTML form policy permits same-origin POST, rejects null and foreign origins, still requires Turnstile",async()=>{
  const origin="https://publish.falconos.tech";
  let checked=0,created=0;
- const DB={prepare(sql){return {bind(...params){return {async first(){return {n:1};},async run(){assert.match(sql,/^INSERT INTO codes/);assert.match(params[0],/^[a-f0-9]{64}$/);assert(params[1]>Date.now()/1000);created++;return {};}};}};}};
+ const DB={prepare(sql){return {bind(...params){return {async run(){if(sql.startsWith("INSERT INTO codes")){assert.match(params[0],/^[a-f0-9]{64}$/);assert(params[1]>Date.now()/1000);created++;}else assert.match(sql,/^INSERT INTO quota/);return {success:true,meta:{changes:1}};}};}};}};
  const env={PUBLISH_HOST:"publish.falconos.tech",DB,GITHUB_TOKEN:"fixture",TURNSTILE_SECRET:"fixture",IP_HASH_SECRET:"fixture",TURNSTILE_SITE_KEY:"fixture_site_key"};
  const w=createWorker(async(url,options)=>{
    checked++;assert.equal(url,"https://challenges.cloudflare.com/turnstile/v0/siteverify");
-   assert.equal(options.body.get("response"),"fixture-challenge");
+   assert.equal(JSON.parse(options.body).response,"fixture-challenge");
    return new Response(JSON.stringify({success:true,hostname:env.PUBLISH_HOST,action:"publish"}),{status:200});
  });
  const get=await w.fetch(new Request(origin+"/"),env);
@@ -56,4 +56,36 @@ test("HTML form policy permits same-origin POST, rejects null and foreign origin
  const valid=await w.fetch(make(origin),env);
  assert.equal(valid.status,200);assert.match(await valid.text(),/fp_[0-9a-f]{32}/);
  assert.equal(checked,1);assert.equal(created,1);
+});
+
+test("real SQLite-backed form and review: quotas, challenge rejection, hashed one-use code and replay",async()=>{
+ const {DatabaseSync}=await import("node:sqlite");
+ const {readFileSync}=await import("node:fs");
+ const db=new DatabaseSync(":memory:");
+ db.exec(readFileSync(new URL("./schema.sql",import.meta.url),"utf8"));
+ const DB={prepare(sql){return {bind(...args){return {async first(){return db.prepare(sql).get(...args)??null;},async run(){const r=db.prepare(sql).run(...args);return {success:true,meta:{changes:r.changes}};}};}};}};
+ const host="https://publish.falconos.tech";
+ const env={PUBLISH_HOST:"publish.falconos.tech",DB,GITHUB_TOKEN:"SERVER_ONLY",TURNSTILE_SECRET:"fixture",IP_HASH_SECRET:"fixture",TURNSTILE_SITE_KEY:"fixture_site_key"};
+ let githubCalls=0;
+ const w=createWorker(async(url,options)=>{
+  if(url==="https://challenges.cloudflare.com/turnstile/v0/siteverify"){
+   const token=JSON.parse(options.body).response;
+   return new Response(JSON.stringify(token==="valid"?{success:true,hostname:env.PUBLISH_HOST,action:"publish"}:{success:false}),{status:200});
+  }
+  githubCalls++;assert.equal(url,"https://api.github.com/repos/hanefimert2016-oss/FalconOS-Marketplace/issues");return new Response('{"number":1}',{status:201});
+ });
+ const form=token=>new Request(host+"/code",{method:"POST",headers:{"CF-Connecting-IP":"192.0.2.1",origin:host,"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({"cf-turnstile-response":token})});
+ assert.equal((await w.fetch(form("invalid"),env)).status,403);
+ assert.equal(db.prepare("SELECT count(*) AS n FROM codes").get().n,0);
+ let code;
+ for(let i=0;i<3;i++){
+  const response=await w.fetch(form("valid"),env);assert.equal(response.status,200);
+  code=(await response.text()).match(/fp_[0-9a-f]{32}/)[0];
+ }
+ assert.equal((await w.fetch(form("valid"),env)).status,429);
+ const hashes=db.prepare("SELECT hash FROM codes").all();assert.equal(hashes.length,3);assert(hashes.every(x=>/^[a-f0-9]{64}$/.test(x.hash)&&!x.hash.includes(code)));
+ const submit=async()=>new Request(host+"/v1/reviews",{method:"POST",headers:{"CF-Connecting-IP":"192.0.2.1",authorization:"Bearer "+code,"content-type":"application/json"},body:await payload()});
+ assert.equal((await w.fetch(await submit(),env)).status,201);
+ assert.equal((await w.fetch(await submit(),env)).status,401);assert.equal(githubCalls,1);
+ db.close();
 });

@@ -61,8 +61,24 @@ function page(env,code=null){
   const form=code?'<h2>Single-use code</h2><p>Enter this in Codedium F10 within 10 minutes:</p><pre>'+code+'</pre><p>Do not share it. It authorizes one public review submission, not GitHub access.</p>':'<p>Complete verification to request a one-use code. Then enter it in Codedium. Your package will be public and requires maintainer approval.</p><form method="post" action="/code"><div class="cf-turnstile" data-sitekey="'+key+'" data-action="publish"></div><button>Get submission code</button></form><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>';
   return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>FalconOS Publish</title><style>body{font:17px system-ui;max-width:600px;margin:60px auto;padding:20px;color:#172538}button{padding:12px;margin-top:16px}pre{overflow-wrap:anywhere;white-space:pre-wrap;background:#eef2f8;padding:15px}</style><h1>FalconOS application review</h1>'+form+'</html>',{headers:{...HEADERS,"referrer-policy":"same-origin","content-type":"text/html; charset=utf-8","content-security-policy":"default-src 'none'; script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"}});
 }
+// D1 writes use the mutation result, not a returned row. A single guarded
+// SQL statement keeps quota, replay prevention and deduplication atomic.
+async function changed(stmt){
+  const r=await stmt.run();
+  if(r?.success!==true||!Number.isSafeInteger(r?.meta?.changes)||r.meta.changes<0||r.meta.changes>1)throw Error("mutation-result");
+  return r.meta.changes===1;
+}
 async function quota(db,key,limit,day){
-  return !!await db.prepare("INSERT INTO quota(k,n,day) VALUES(?1,1,?2) ON CONFLICT(k) DO UPDATE SET n=n+1 WHERE n<?3 RETURNING n").bind(key,day,limit).first();
+  return changed(db.prepare("INSERT INTO quota(k,n,day) VALUES(?,1,?) ON CONFLICT(k) DO UPDATE SET n=quota.n+1 WHERE quota.n<?").bind(key,day,limit));
+}
+async function step(label,fn){
+  try{return await fn();}
+  catch(e){
+    // Never log raw upstream responses, secrets, challenge tokens or IPs.
+    const kind=e instanceof TypeError?"type":e instanceof Error?"operation":"unknown";
+    console.error("falconos-publish",label,kind);
+    const err=new Error("service-stage");err.stage=label;throw err;
+  }
 }
 async function handle(request,env,fetcher){
   const url=new URL(request.url);
@@ -71,7 +87,7 @@ async function handle(request,env,fetcher){
     const configured=!!(env.DB&&env.GITHUB_TOKEN&&env.TURNSTILE_SECRET&&env.IP_HASH_SECRET&&/^[A-Za-z0-9_-]{10,100}$/.test(env.TURNSTILE_SITE_KEY||""));
     if(!configured)return json(503,{status:"setup-required"});
     const r=await env.DB.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('codes','quota','submissions')").first();
-    return r?.n===3?json(200,{status:"ready"}):json(503,{status:"database-unavailable"});
+    return r?.n===3?json(200,{status:"ready",revision:"form-d1-v2"}):json(503,{status:"database-unavailable"});
   }
   if(!env.DB||!env.GITHUB_TOKEN||!env.TURNSTILE_SECRET||!env.IP_HASH_SECRET)return json(503,{error:"not configured"});
   if(request.method==="GET"&&url.pathname==="/")return page(env);
@@ -88,14 +104,21 @@ async function handle(request,env,fetcher){
     let form;try{form=new URLSearchParams(await limitedBody(request,4096));}catch{return json(400,{error:"body"});}
     const token=form.get("cf-turnstile-response");
     if(!token||token.length>2048||form.getAll("cf-turnstile-response").length!==1)return json(400,{error:"verification required"});
-    if(!await quota(env.DB,"code-attempt:"+day+":"+iphash,12,day))return json(429,{error:"limit"});
-    const verified=await fetcher("https://challenges.cloudflare.com/turnstile/v0/siteverify",{method:"POST",redirect:"error",body:new URLSearchParams({secret:env.TURNSTILE_SECRET,response:token,remoteip:ip})});
-    if(!verified.ok)return json(503,{error:"verification unavailable"});
-    const check=await verified.json();
+    if(!await step("code-quota",()=>quota(env.DB,"code-attempt:"+day+":"+iphash,12,day)))return json(429,{error:"limit"});
+    const check=await step("turnstile-verify",async()=>{
+      const verified=await fetcher("https://challenges.cloudflare.com/turnstile/v0/siteverify",{
+        method:"POST",redirect:"error",headers:{"content-type":"application/json"},
+        body:JSON.stringify({secret:env.TURNSTILE_SECRET,response:token,remoteip:ip}),
+        signal:AbortSignal.timeout(10000)
+      });
+      if(!verified.ok)throw Error("siteverify-status");
+      return verified.json();
+    });
     if(check.success!==true||check.hostname!==env.PUBLISH_HOST||check.action!=="publish")return json(403,{error:"verification failed"});
-    if(!await quota(env.DB,"codes:"+day+":"+iphash,3,day)||!await quota(env.DB,"codes-global:"+day,100,day))return json(429,{error:"limit"});
+    if(!await step("issue-quota",()=>quota(env.DB,"codes:"+day+":"+iphash,3,day))||!await step("issue-quota",()=>quota(env.DB,"codes-global:"+day,100,day)))return json(429,{error:"limit"});
     const code="fp_"+hex(crypto.getRandomValues(new Uint8Array(16)));
-    await env.DB.prepare("INSERT INTO codes(hash,expires) VALUES(?1,?2)").bind(await sha(code),Math.floor(Date.now()/1000)+600).run();
+    const hash=await sha(code);
+    if(!await step("store-code",()=>changed(env.DB.prepare("INSERT INTO codes(hash,expires) VALUES(?,?)").bind(hash,Math.floor(Date.now()/1000)+600))))return json(503,{error:"code storage unavailable"});
     return page(env,code);
   }
   if(url.pathname!=="/v1/reviews")return json(404,{error:"route"});
@@ -104,11 +127,12 @@ async function handle(request,env,fetcher){
   if(!/^application\/json(?:;|$)/i.test(request.headers.get("content-type")||""))return json(415,{error:"type"});
   if(!await quota(env.DB,"review-attempt:"+day+":"+iphash,12,day))return json(429,{error:"limit"});
   let item;try{item=await parseReview(await limitedBody(request,8192));}catch{return json(422,{error:"invalid package"});}
-  const consumed=await env.DB.prepare("DELETE FROM codes WHERE hash=?1 AND expires>=?2 RETURNING hash").bind(await sha(code),Math.floor(Date.now()/1000)).first();
+  const codeHash=await sha(code);
+  const consumed=await step("consume-code",()=>changed(env.DB.prepare("DELETE FROM codes WHERE hash=? AND expires>=?").bind(codeHash,Math.floor(Date.now()/1000))));
   if(!consumed)return json(401,{error:"invalid or expired code"});
   if(!await quota(env.DB,"reviews:"+day+":"+iphash,3,day)||!await quota(env.DB,"reviews-global:"+day,30,day))return json(429,{error:"daily limit"});
   // Unknown upstream outcome stays reserved to avoid duplicate issues.
-  const reserved=await env.DB.prepare("INSERT INTO submissions(digest,created) VALUES(?1,?2) ON CONFLICT(digest) DO NOTHING RETURNING digest").bind(item.digest,Math.floor(Date.now()/1000)).first();
+  const reserved=await step("reserve-review",()=>changed(env.DB.prepare("INSERT INTO submissions(digest,created) VALUES(?,?) ON CONFLICT(digest) DO NOTHING").bind(item.digest,Math.floor(Date.now()/1000))));
   if(!reserved)return json(409,{error:"package already submitted"});
   const response=await fetcher("https://api.github.com/repos/"+REPO+"/issues",{method:"POST",redirect:"error",headers:{"authorization":"Bearer "+env.GITHUB_TOKEN,"accept":"application/vnd.github+json","content-type":"application/json","user-agent":"FalconOS-Publish-Relay","x-github-api-version":"2022-11-28"},body:JSON.stringify({title:"FalconOS FAPP review: "+item.meta.id,body:"FALCON-FAPP-REVIEW/1\nsha256="+item.digest+"\npackage_base64="+item.base64+"\n"})});
   if(response.status!==201)return json(502,{error:"review service rejected request"});
@@ -117,8 +141,8 @@ async function handle(request,env,fetcher){
   await env.DB.prepare("UPDATE submissions SET issue=?2 WHERE digest=?1").bind(item.digest,result.number).run();
   return json(201,{status:"review-created",issue:result.number});
 }
-export function createWorker(fetcher=fetch){return {
-  async fetch(request,env){try{return await handle(request,env,fetcher);}catch{return json(503,{error:"review service unavailable"});}},
+export function createWorker(fetcher=(input,init)=>globalThis.fetch(input,init)){return {
+  async fetch(request,env){try{return await handle(request,env,fetcher);}catch(e){const stage=["code-quota","turnstile-verify","issue-quota","store-code","consume-code","reserve-review"].includes(e?.stage)?e.stage:"request";return json(503,{error:"review service unavailable",stage});}},
   async scheduled(_event,env){if(!env.DB)return;await env.DB.batch([env.DB.prepare("DELETE FROM codes WHERE expires<?1").bind(Math.floor(Date.now()/1000)),env.DB.prepare("DELETE FROM quota WHERE day<?1").bind(new Date(Date.now()-2*86400000).toISOString().slice(0,10))]);}
 };}
 export default createWorker();
