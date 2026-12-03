@@ -9,6 +9,8 @@ import json
 import hashlib
 import subprocess
 import time
+import sys
+layout_only = '--layout-only' in sys.argv
 
 out=Path("build/visual-inputs");out.mkdir(parents=True,exist_ok=True)
 class Links(HTMLParser):
@@ -25,7 +27,8 @@ def get(url,hosts,limit):
         data=r.read(limit+1)
         if len(data)>limit:raise ValueError("response size")
         return data
-for name,url,hosts in [("github","https://github.com/",{"github.com","github.githubassets.com"}),("falconos","https://falconos.tech/",{"falconos.tech"})]:
+targets=[("github","https://github.com/",{"github.com","github.githubassets.com"}),("falconos","https://falconos.tech/",{"falconos.tech"})]
+for name,url,hosts in targets[:1] if layout_only else targets:
     dest=out/name;dest.mkdir(exist_ok=True)
     body=get(url,hosts,8*1024*1024)
     (dest/"page.html").write_bytes(body)
@@ -42,4 +45,5 @@ for name,url,hosts in [("github","https://github.com/",{"github.com","github.git
     print(name,"HTML",len(body),"CSS",len(manifest),"bytes",sum(m.get("bytes",0) for m in manifest),flush=True)
     if any("error" in m for m in manifest):raise RuntimeError("Missing CSS input")
     # Reference browser screenshot, not a FalconOS screenshot.
+    if layout_only:continue
     subprocess.run(["google-chrome","--headless","--no-sandbox","--disable-dev-shm-usage","--disable-gpu","--incognito","--hide-scrollbars","--window-size=1150,700","--virtual-time-budget=8000",f"--screenshot={dest/'Chromium-reference.png'}",url],timeout=40,check=False)

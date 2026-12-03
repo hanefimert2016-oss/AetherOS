@@ -16,10 +16,10 @@ int main(void){
     _Static_assert(sizeof(fj_input)<=FJ_OUTPUT-FJ_INPUT-4096u,"input overlaps output");
     _Static_assert(sizeof(fj_output)<=FJ_HEAP_BASE-FJ_OUTPUT-4096u,"output overlaps heap");
     _Static_assert(FI_BASE+FJ_MAX_ARENA<=0x40000000ull,"arena crosses first page directory");
-    assert(fj_select_heap(67ull*FJ_MIB,0)==0);
-    assert(fj_select_heap(68ull*FJ_MIB,0)==48u*FJ_MIB);
-    assert(fj_select_heap(180ull*FJ_MIB,0)==128u*FJ_MIB);
-    assert(fj_select_heap(308ull*FJ_MIB,2u*FJ_MIB)==256u*FJ_MIB);
+    assert(fj_select_heap(69ull*FJ_MIB,0)==0);
+    assert(fj_select_heap(70ull*FJ_MIB,0)==48u*FJ_MIB);
+    assert(fj_select_heap(182ull*FJ_MIB,0)==128u*FJ_MIB);
+    assert(fj_select_heap(310ull*FJ_MIB,2u*FJ_MIB)==256u*FJ_MIB);
     assert(fj_select_heap(480ull*FJ_MIB,4u*FJ_MIB)==384u*FJ_MIB);
     assert(FJ_MEMORY_LIMIT(48u*FJ_MIB)==44u*FJ_MIB);
     assert(FJ_MEMORY_LIMIT(128u*FJ_MIB)==119u*FJ_MIB);

@@ -169,11 +169,26 @@ static i32 children(const fmw_page_t*p,fmw_box_t*b,i32 parent,const fmw_node_t*s
             if(h)cy+=h+gap+n->margin_top+n->margin_bottom;
         }return cy>y?cy-y-gap:0;
     }
-    i32 grid_widths[FMW_GRID_TRACKS],grid_count=0,grid_total=0;
     if(style->display==FMW_GRID){
-        grid_count=grid_sizes(style,w,gap,count,grid_widths);
-        grid_total=(grid_count-1)*gap;for(i32 i=0;i<grid_count;i++)grid_total+=grid_widths[i];
+        i32 tracks[FMW_GRID_TRACKS],cols=grid_sizes(style,w,gap,count,tracks);
+        i32 starts[FMW_GRID_TRACKS],at=0;for(i32 k=0;k<cols;k++){starts[k]=at;at+=tracks[k]+gap;}
+        i32 j=0;
+        while(j<count){
+            i32 first=j,col=0,rowh=0;
+            while(j<count){
+                i32 id=ids[j];const fmw_node_t*n=&p->nodes[id];i32 span=max(1,min(cols,n->grid_span?n->grid_span:1));
+                i32 start=n->grid_start?min(cols-1,n->grid_start-1):col;
+                if(start<col||start+span>cols){if(j>first)break;start=0;}
+                i32 cell=0;for(i32 k=0;k<span;k++)cell+=tracks[start+k]+(k?gap:0);
+                i32 cw=width_of(n,cell),dx=(style->justify==FMW_CENTER||n->auto_center)?(cell-cw)/2:0;
+                i32 h=node(p,b,id,x+starts[start]+dx,cy+n->margin_top,cw,available_h,depth);
+                rowh=max(rowh,h+n->margin_top+n->margin_bottom);col=start+span;j++;if(col>=cols)break;
+            }
+            for(i32 k=first;k<j;k++){i32 id=ids[k];if(!b[id].valid)continue;const fmw_node_t*n=&p->nodes[id];i32 delta=max(0,rowh-b[id].h-n->margin_top-n->margin_bottom);if(style->items==FMW_CENTER)translate(p,b,id,0,delta/2);else if(style->items==FMW_END)translate(p,b,id,0,delta);}
+            if(rowh)cy+=rowh+gap;
+        }return cy>y?cy-y-gap:0;
     }
+    i32 grid_widths[FMW_GRID_TRACKS],grid_count=0,grid_total=0;
     i32 j=0;
     while(j<count){
         i32*widths=child_widths[depth],first=j,nrow=0,total=0,grow=0;

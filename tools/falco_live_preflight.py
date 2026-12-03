@@ -21,7 +21,7 @@ I=C.c_int32
 B=C.c_ubyte
 S=C.c_char
 class Node(C.Structure):
-    _fields_=[("id",S*32),("klass",S*128),("tag",S*12),("text",S*224),("parent",I),("hidden",B),("removed",B)]
+    _fields_=[("id",S*32),("klass",S*256),("tag",S*32),("text",S*224),("parent",I),("hidden",B),("removed",B)]
 class Page(C.Structure):
     _fields_=[("count",U),("nodes",Node*N)]
 class DataScript(C.Structure):
@@ -36,9 +36,9 @@ class Input(C.Structure):
     _fields_=[(x,U) for x in "size module module_count pool_used external_root import_map_size viewport viewport_height meta_count data_count data_used fetch_count fetch_used".split()]+[
         ("epoch_seconds",C.c_uint64),("uptime_ms",C.c_uint64),("page",Page),
         ("source",S*(256*1024)),("root",S*2048),("document_url",S*2048),("import_map",S*(64*1024)),
-        ("attrs",(S*128)*N),("root_attrs",(S*512)*3),("meta_attrs",(S*384)*32),
+        ("attrs",(S*384)*N),("root_attrs",(S*512)*3),("meta_attrs",(S*384)*32),
         ("data_scripts",DataScript*32),("data_pool",S*(256*1024)),("cookie",S*4096),
-        ("fetches",Fetch*8),("fetch_pool",B*(512*1024)),("rects",Rect*N),
+        ("fetches",Fetch*8),("fetch_pool",B*(512*1024)),("inline_styles",(S*384)*N),("rects",Rect*N),
         ("modules",Module*120),("pool",S*(8*1024*1024))]
 VOID=set("area base br col embed hr img input link meta param source track wbr".split())
 IGNORED={"head","html","body","title","style","script","template","noscript"}
@@ -118,8 +118,9 @@ class Snapshot(HTMLParser):
         job=Input();job.document_url=fit(url,2048);job.viewport=1024;job.viewport_height=768;job.epoch_seconds=int(time.time())
         job.page.count=len(self.nodes)
         for i,(tag,a,raw,parent,text) in enumerate(self.nodes):
-            n=job.page.nodes[i];n.id=fit(a.get("id") or "",32);n.klass=fit(a.get("class") or "",128);n.tag=fit(tag,12);n.text=fit(text,224);n.parent=parent;n.hidden=int("hidden" in a)
-            job.attrs[i].value=fit(raw,128)
+            n=job.page.nodes[i];n.id=fit(a.get("id") or "",32);n.klass=fit(a.get("class") or "",256);n.tag=fit(tag,32);n.text=fit(text,224);n.parent=parent;n.hidden=int("hidden" in a)
+            job.attrs[i].value=fit(raw,384)
+            job.inline_styles[i].value=fit(a.get("style") or "",384)
             # Geometry unavailable without FalconOS renderer: do not invent boxes.
         for i,raw in enumerate(self.roots):job.root_attrs[i].value=fit(raw,512)
         for i,raw in enumerate(self.metas):job.meta_attrs[i].value=fit(raw,384)

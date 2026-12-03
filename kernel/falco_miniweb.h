@@ -33,7 +33,7 @@ enum {FMW_TOP,FMW_RIGHT,FMW_BOTTOM,FMW_LEFT};
 typedef struct {u16 base,fr;u8 percent;} fmw_grid_track_t;
 typedef struct {i16 x[FMW_SVG_POINTS],y[FMW_SVG_POINTS];u32 color;u8 count,opacity;} fmw_svg_path_t;
 typedef struct {
-    char id[32],klass[128],tag[12],text[224],onclick[192],href[224];
+    char id[32],klass[256],tag[32],text[224],onclick[192],href[224];
     char animation[32],listener[32],image_src[224];
     u16 image_width,image_height;
     i16 image_slot;
@@ -48,7 +48,7 @@ typedef struct {
     u8 align,hidden,button,bold,display,column,wrap,grid_cols,justify,items;
     u8 details_closed,details_suppressed,js_removed;
     u8 width_pct,grow,repeat,opacity;
-    u8 grid_explicit,grid_auto;
+    u8 grid_explicit,grid_auto,grid_span,grid_start;
     fmw_grid_track_t grid_tracks[FMW_GRID_TRACKS];
     u16 pad[4],margin_left,margin_right,aspect_milli;
     u8 pos,offset_set,offset_pct,height_unit,clip,ignore_pointer,margin_auto_left,margin_auto_right,radius_pct;
@@ -95,6 +95,11 @@ bool fmw_quickjs_graph(fmw_page_t*,const char*,const char*,const char*,u32,const
 u32 fmw_js_run(fmw_page_t*,const char*,u32);
 bool fmw_js_click(fmw_page_t*,u32);
 bool fmw_dom_set(fmw_page_t*,u32,const char*,const char*);
+/* These apply only to the current document during its synchronous parse. */
+const char*fmw_render_inline(const fmw_page_t*,u32);
+bool fmw_render_hidden(const fmw_page_t*,u32);
+bool fmw_render_update(fmw_page_t*,u32,const char*,const char*,bool,const char*);
+bool fmw_render_restyle(fmw_page_t*);
 i32 fmw_selector_score(const fmw_page_t*,i32,const char*);
 i32 fmw_layout(const fmw_page_t*,i32,fmw_box_t*);
 i32 fmw_layout_viewport(const fmw_page_t*,i32,i32,fmw_box_t*);

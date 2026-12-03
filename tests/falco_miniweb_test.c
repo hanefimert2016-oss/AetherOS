@@ -245,5 +245,15 @@ int main(void){
     assert(node(&page,"final")->color==0xabcdef&&node(&page,"final")->font_px==42);
     assert(fmw_layout_viewport(&page,960,600,boxes)>0&&boxes[node(&page,"final")-page.nodes].valid);
     puts("PASS 48001 CSS rules, shared declaration storage and final matching hero style");
+    const char*range_grid="<style>body{margin:0;--outer:12px}.bar{height:68px;display:block}@media(width>=63.25rem){.bar{display:flex}} @media(width<=1011.98px){.bar{height:300px}} #g{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:0;--fg:#123456} .hero{grid-column:auto/span 12;color:var(--fg);font-size:56px;width:100%;width:broken(10px)} .hero.reveal{opacity:1!important} .hero{opacity:0} .hero p{color:var(--fg)} .next{grid-column:auto/span 6}</style><div class='bar' id='bar'><p>A</p><p>B</p></div><div id='g'><div class='hero' id='hero' style='opacity:0'><p id='title'>Heading</p></div><p class='next' id='n1'>One</p><p class='next' id='n2'>Two</p></div>";
+    assert(falco_miniweb_parse_viewport(&page,range_grid,0,0,1150));
+    assert(node(&page,"bar")->display==FMW_FLEX&&node(&page,"bar")->height==68);
+    assert(node(&page,"hero")->grid_span==12&&node(&page,"hero")->width_pct&&node(&page,"hero")->width==100&&node(&page,"title")->color==0x123456&&node(&page,"hero")->opacity==0);
+    assert(fmw_layout_viewport(&page,1150,530,boxes)>0&&boxes[node(&page,"hero")-page.nodes].w==1150);
+    assert(boxes[node(&page,"n1")-page.nodes].y==boxes[node(&page,"n2")-page.nodes].y&&boxes[node(&page,"n1")-page.nodes].w+boxes[node(&page,"n2")-page.nodes].w==1150&&boxes[node(&page,"n1")-page.nodes].w>=570&&boxes[node(&page,"n1")-page.nodes].w<=580);
+    u32 hero_idx=(u32)(node(&page,"hero")-page.nodes);assert(fmw_render_update(&page,hero_idx,"hero","hero reveal",false,"opacity: 0;"));assert(fmw_render_restyle(&page));assert(node(&page,"hero")->opacity==255);
+    assert(fmw_render_update(&page,hero_idx,"hero","hero",false,"opacity: 1;"));assert(fmw_render_restyle(&page));assert(node(&page,"hero")->opacity==255);
+    assert(fmw_render_update(&page,hero_idx,"hero","hero",false,""));assert(fmw_render_restyle(&page));assert(node(&page,"hero")->opacity==0);
+    puts("PASS range breakpoints, scoped variables, full-width grid span, invalid width retention, important cascade and real style recascade");
     return 0;
 }

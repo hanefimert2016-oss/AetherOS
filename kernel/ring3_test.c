@@ -374,9 +374,10 @@ static bool read_js(const void*data,void*ctx){
         if(!n||n>=sizeof out->missing)return false;
         result->status=out->status;k_memcpy(result->missing,out->missing,n+1u);return true;
     }
-    if(out->status!=FJ_OK||out->page.count>FJ_NODES)return false;
+    if(out->status!=FJ_OK||out->page.count>FJ_NODES||out->style_used>FJ_STYLE_POOL)return false;
     bool cookie_end=false;for(u32 i=0;i<sizeof out->cookie;i++){u8 c=(u8)out->cookie[i];if(!c){cookie_end=true;break;}if(c<32u||c>=127u)return false;}if(!cookie_end)return false;
     for(u32 i=0;i<out->page.count;i++){
+        u32 off=out->style_off[i];if(off){if(off>out->style_used)return false;bool end=false;for(u32 k=off-1;k<out->style_used&&k-(off-1)<FJ_INLINE_STYLE;k++){if(!out->style_pool[k]){end=true;break;}}if(!end)return false;}
         bool terminated=false;
         for(u32 j=0;j<sizeof out->page.nodes[i].text;j++)if(!out->page.nodes[i].text[j]){terminated=true;break;}
         const fj_node*n=&out->page.nodes[i];

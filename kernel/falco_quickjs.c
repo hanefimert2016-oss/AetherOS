@@ -58,7 +58,7 @@ static bool prepare(fmw_page_t*p,const char*source,u32 size,bool module){
         g->pad_top=m->pad[0];g->pad_right=m->pad[1];g->pad_bottom=m->pad[2];g->pad_left=m->pad[3];
         g->color=m->color;g->bg=m->bg;g->font_px=m->font_px;g->opacity=m->opacity;g->display=m->display;g->position=m->pos;g->inline_run=m->inline_run;
         bounded(n->id,sizeof n->id,m->id);bounded(n->klass,sizeof n->klass,m->klass);
-        bounded(n->tag,sizeof n->tag,m->tag);bounded(n->text,sizeof n->text,m->text);n->hidden=m->hidden!=0;n->removed=m->js_removed!=0;n->parent=m->parent;
+        bounded(n->tag,sizeof n->tag,m->tag);bounded(n->text,sizeof n->text,m->text);n->hidden=fmw_render_hidden(p,i);bounded(job.inline_styles[i],sizeof job.inline_styles[i],fmw_render_inline(p,i));n->removed=m->js_removed!=0;n->parent=m->parent;
     }
     return true;
 }
@@ -76,17 +76,22 @@ static bool apply(fmw_page_t*p){
         u32 depth=0;for(i32 j=n->parent;j>=0;j=result.page.nodes[j].parent)if(++depth>=FMW_DEPTH)return false;
     }
     bounded(doc_cookie,sizeof doc_cookie,result.cookie);
+    bool restyle=false;
     for(u32 i=0;i<old_count;i++){
-        if(result.page.nodes[i].removed){if(!p->nodes[i].js_removed)p->js_mutations++;p->nodes[i].js_removed=1;p->nodes[i].hidden=1;continue;}
+        if(result.page.nodes[i].removed){if(!p->nodes[i].js_removed){p->js_mutations++;restyle=true;}p->nodes[i].js_removed=1;p->nodes[i].hidden=1;continue;}
         if(k_strcmp(p->nodes[i].text,result.page.nodes[i].text)){bounded(p->nodes[i].text,sizeof p->nodes[i].text,result.page.nodes[i].text);p->js_mutations++;}
-        if(p->nodes[i].hidden!=result.page.nodes[i].hidden){p->nodes[i].hidden=result.page.nodes[i].hidden;p->js_mutations++;}
+        const fj_node*n=&result.page.nodes[i];
+        const char*style=result.style_off[i]?result.style_pool+result.style_off[i]-1u:0;
+        if(fmw_render_update(p,i,n->id,n->klass,n->hidden!=0,style)){p->js_mutations++;restyle=true;}
     }
     for(u32 i=old_count;i<result.page.count;i++){
         const fj_node*n=&result.page.nodes[i];
         if(!fmw_js_append_render_node(p,n->parent,n->tag,n->id,n->klass,n->text,n->hidden!=0))return false;
-        p->js_mutations++;
+        const char*style=result.style_off[i]?result.style_pool+result.style_off[i]-1u:0;
+        if(style)fmw_render_update(p,i,n->id,n->klass,n->hidden!=0,style);
+        p->js_mutations++;restyle=true;
     }
-    return true;
+    return !restyle||fmw_render_restyle(p);
 }
 static bool run(fmw_page_t*p,const char*s,u32 n,bool module){
     return prepare(p,s,n,module)&&falco_quickjs_isolated(&job,&result)&&apply(p);
