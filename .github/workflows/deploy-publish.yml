@@ -56,7 +56,7 @@ jobs:
           if(page.status!==200||page.headers.get("referrer-policy")!=="same-origin"||!(await page.text()).includes('action="/code"'))throw Error("Live form is not ready");
           const health=await fetch(origin+"/healthz",opts);
           const state=await health.json();
-          if(health.status!==200||state.status!=="ready"||state.revision!=="siteverify-form-v3")throw Error("Live service configuration incomplete or stale deployment");
+          if(health.status!==200||state.status!=="ready"||state.revision!=="publish-ui-v4")throw Error("Live service configuration incomplete or stale deployment");
           for(const value of ["null","https://invalid.example",origin]){
             const response=await fetch(origin+"/code",{...opts,method:"POST",headers:{"origin":value,"content-type":"application/x-www-form-urlencoded"},body:""});
             const expected=value===origin?400:403;

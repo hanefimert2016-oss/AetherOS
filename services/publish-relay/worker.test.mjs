@@ -124,3 +124,17 @@ test("Siteverify production transport fails closed and reports safe diagnostics"
  }
  assert.equal(created,0);
 });
+
+test("responsive publish portal preserves strict CSP and native form",async()=>{
+ const env={PUBLISH_HOST:"publish.falconos.tech",DB:{},GITHUB_TOKEN:"fixture",TURNSTILE_SECRET:"fixture",IP_HASH_SECRET:"fixture",TURNSTILE_SITE_KEY:"fixture_site_key"};
+ const response=await createWorker().fetch(new Request("https://publish.falconos.tech/"),env);
+ assert.equal(response.status,200);
+ assert.match(response.headers.get("content-security-policy"),/form-action 'self'/);
+ assert.match(response.headers.get("content-security-policy"),/script-src https:\/\/challenges\.cloudflare\.com 'nonce-[a-f0-9]{32}'/);
+ const body=await response.text();
+ assert.match(body,/FalconOS Developer Platform/);
+ assert.match(body,/data-size="flexible"/);
+ assert.match(body,/prefers-color-scheme:dark/);
+ assert.match(body,/method="post" action="\/code"/);
+ assert(!body.includes("fixture-secret"));
+});
