@@ -53,6 +53,7 @@ void capture_studio_icon(i32 cx,i32 cy);
 bool capture_studio_hotkey(i32 key);
 void capture_studio_after_present(void);
 bool capture_studio_recording(void);
+void capture_studio_privacy_pause(void);
 
 /* ---- theme system (FalconOS 1) ------------------------------------------- */
 /*  Palette is selected at runtime; mutate SET.theme and the next frame

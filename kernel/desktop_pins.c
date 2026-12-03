@@ -105,25 +105,27 @@ void desktop_pins_render(u32 frame){
     for(i32 i=0;i<LIMIT;i++)if(pins[i].flags&1){
         i32 id=id_for(&pins[i]);if(id<0)continue;
         i32 x,y;geometry(slot++,&x,&y);if(x+108>(i32)FB.width)break;
-        if(id==selected){gfx_round_rect_a(x,y,108,85,8,0x477CBEu,130);gfx_round_outline(x,y,108,85,8,0x76B8FFu);}
-        gfx_round_rect_a(x+20,y+3,64,56,11,PAL_PANEL,220);
+        if(id==selected){gfx_round_rect_a(x,y,108,85,13,0x3C7DCCu,105);gfx_round_outline(x,y,108,85,13,0x94CBFFu);}
+        gfx_round_rect_a(x+22,y+5,60,54,15,0x152840u,62);
+        gfx_round_rect_a(x+23,y+2,58,54,15,PAL_PANEL,242);
         apps_draw_icon(id,x+52,y+31);
         char label[48];const char *name=desktop_pin_label(id);i32 n=0;
         while(name[n]&&n<47){label[n]=name[n];n++;}label[n]=0;
         while(n>0&&gfx_text_width(label)>104){do{n--;}while(n>0&&((u8)label[n]&0xC0u)==0x80u);label[n]=0;}
-        gfx_round_rect_a(x,y+62,108,20,5,0x182C48u,180);
+        gfx_round_rect_a(x+2,y+62,104,21,9,0x182C48u,142);
         gfx_text_centered(x+54,y+64,label,0xFFFFFFu);
     }
     slot=pinned_count();
     for(i32 i=0;i<SHFS_MAX_ENTRIES;i++){
         shfs_ent_t*f=shfs_slot(i);if(!desktop_child(f))continue;
         i32 x,y;geometry(slot++,&x,&y);if(x+108>(i32)FB.width)break;
-        if(k_strcmp(selected_file,f->path)==0){gfx_round_rect_a(x,y,108,85,8,0x477CBEu,130);gfx_round_outline(x,y,108,85,8,0x76B8FFu);}
-        gfx_round_rect_a(x+20,y+3,64,56,11,PAL_PANEL,220);
+        if(k_strcmp(selected_file,f->path)==0){gfx_round_rect_a(x,y,108,85,13,0x3C7DCCu,105);gfx_round_outline(x,y,108,85,13,0x94CBFFu);}
+        gfx_round_rect_a(x+22,y+5,60,54,15,0x152840u,62);
+        gfx_round_rect_a(x+23,y+2,58,54,15,PAL_PANEL,242);
         apps_draw_icon(1,x+52,y+31);
         char label[SHFS_PATH];k_strcpy(label,f->path+sizeof(SHFS_DESKTOP "/")-1);
         i32 n=k_strlen(label);while(n>0&&gfx_text_width(label)>104){do{n--;}while(n>0&&((u8)label[n]&0xc0u)==0x80u);label[n]=0;}
-        gfx_round_rect_a(x,y+62,108,20,5,0x182C48u,180);gfx_text_centered(x+54,y+64,label,0xFFFFFFu);
+        gfx_round_rect_a(x+2,y+62,104,21,9,0x182C48u,142);gfx_text_centered(x+54,y+64,label,0xFFFFFFu);
     }
 }
 i32 desktop_pins_hit(i32 mx,i32 my){

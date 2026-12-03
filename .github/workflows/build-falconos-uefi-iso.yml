@@ -156,7 +156,7 @@ jobs:
           ffmpeg -v error -f lavfi -i sine=frequency=523:duration=2 -c:a aac -ar 48000 -ac 2 -movflags empty_moov+default_base_moof+frag_keyframe -frag_duration 500000 -use_editlist 0 -y /tmp/falcon-frag-audio.mp4
           cc -O2 -std=gnu11 -Ikernel tests/falco_source_buffer_test.c kernel/falco_source_buffer.c -o /tmp/falcon-source-buffer-test
           /tmp/falcon-source-buffer-test /tmp/falcon-muxed.mp4 /tmp/falcon-fragmented.mp4 /tmp/falcon-frag-audio.mp4
-          cc -O2 -std=gnu11 -Ikernel -Idrivers tests/fpassword_test.c kernel/fpassword_crypto.c kernel/auth.c drivers/wifi_aes.c -o /tmp/falcon-fpassword-test
+          cc -O2 -std=gnu11 -Ikernel -Idrivers tests/fpassword_test.c kernel/fpassword_crypto.c kernel/auth.c drivers/wifi_aes.c drivers/wpa2_psk.c -o /tmp/falcon-fpassword-test
           /tmp/falcon-fpassword-test
           python3 tests/test_stage_efi_update.py
           cc -O2 -std=gnu11 -Ikernel tests/largefs_full_tcp_test.c kernel/largefs.c kernel/auth.c -o /tmp/falcon-full-tcp-test

@@ -215,7 +215,7 @@ void os_update_poll(void){
     if(native_mode()){
         /* No unsolicited serial replies. Never update while locked or from
          * another user's session. Automatic transfers are opt-in. */
-        if(!lockscreen_is_unlocked()||!owner_can_apply()||!net_connected()||checking||installing)return;
+        if(!lockscreen_is_unlocked()||!owner_can_apply()||!net_connected()||checking||installing||apps_active()>=0||launchpad_is_open()||capture_studio_recording())return;
         u32 now=pit_ms();
         if((!boot_started&&(u32)(now-launch_ms)>30000u)||(boot_started&&(u32)(now-last_check)>21600000u)){
             boot_started=true;native_update_check();

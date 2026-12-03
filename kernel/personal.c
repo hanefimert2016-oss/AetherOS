@@ -195,10 +195,11 @@ static void quick_cards(bool input){
 static void shelf(bool input,bool right){
     i32 W=(i32)FB.width,H=(i32)FB.height,y=H-64;shelf_collect();
     i32 mx,my;bool held;mouse_get(&mx,&my,&held);bool click=input&&!window_overview&&!launchpad_is_open()&&mouse_peek_click();
-    u32 bg=aero_dark()?0x152536u:0xE4EDFAu;
+    u32 bg=aero_dark()?0x171D27u:0xF3F6FBu;
     gfx_rect(0,y,W,64,bg);gfx_rect(0,y,W,1,aero_line());
+    gfx_round_rect_a(5,y+4,W-10,56,15,PAL_PANEL,160);
     bool hot=within(mx,my,8,y+7,48,49);
-    gfx_round_rect(8,y+7,48,49,8,hot?0x2A7DDAu:0x1364C7u);
+    gfx_round_rect(8,y+7,48,49,14,hot?0x3289E8u:0x1765CEu);
     gfx_text_lg_centered(32,y+16,"F",0xffffffu);
     if(click&&hot){(void)mouse_consume_click();launchpad_open();click=false;}
     bool overview=within(mx,my,62,y+7,44,49);
@@ -221,9 +222,9 @@ static void shelf(bool input,bool right){
     }
     for(i32 k=0;k<visible&&shelf_first+k<shelf_count;k++){
         i32 i=shelf_first+k,bx=left+k*(tile+gap),id=shelf_ids[i];bool hover=within(mx,my,bx,y+5,tile,54),running=apps_is_open(id);
-        if(hover||running||i==shelf_cursor)aero_card(bx,y+5,tile,54,7,hover||apps_active()==id);
+        if(hover||running||i==shelf_cursor)aero_card(bx,y+5,tile,54,13,hover||apps_active()==id);
         apps_draw_icon(id,bx+tile/2,y+28);
-        if(running)gfx_round_rect(bx+tile/2-10,y+55,20,4,2,apps_active()==id?0x178CFFu:aero_dim());
+        if(running){i32 width=apps_active()==id?24:10;gfx_round_rect(bx+tile/2-width/2,y+55,width,4,2,apps_active()==id?0x178CFFu:aero_dim());}
         if(input&&hover&&!window_overview&&!launchpad_is_open()){
             const char*name=apps_display_name(id);i32 tw=gfx_text_width(name)+24;if(tw>240)tw=240;
             i32 tx=bx+tile/2-tw/2;if(tx<0)tx=0;if(tx+tw>W)tx=W-tw;

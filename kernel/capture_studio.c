@@ -51,11 +51,19 @@ static void capture_stop(void){
     emit_stop=true;
 }
 bool capture_studio_recording(void){return cap_recording;}
+/* Never copy the vault framebuffer into the native recorder or preview.
+ * External cameras/hypervisor capture cannot be controlled by the guest. */
+void capture_studio_privacy_pause(void){
+ if(cap_recording)capture_stop();
+ if(emit_stop){cap_trace("\nFCAP/1 STOP\n");emit_stop=false;}
+ emit_start=emit_snap=false;cap_preview_ready=false;k_memset(cap_preview,0,sizeof cap_preview);
+}
 bool capture_studio_hotkey(i32 key){
     /* System-wide shortcuts: Ctrl+Shift+R for capture, Ctrl+Shift+P PNG.
      * Accessible even while Falco or other apps are focused. */
     u32 mods=kbd_mod_state();
     if((mods&(KMOD_CTRL|KMOD_SHIFT))!=(KMOD_CTRL|KMOD_SHIFT))return false;
+    if(apps_active()==22&&(key=='r'||key=='R'||key=='p'||key=='P')){capture_studio_privacy_pause();return true;}
     if(key=='R'||key=='r'){
         if(cap_recording)capture_stop();else capture_start();
         return true;
@@ -86,6 +94,7 @@ void capture_studio_input(i32 key){
 void capture_studio_after_present(void){
     /* This callback follows gfx_present() in the kernel main loop: copies
      * only completed, actually drawn pixels, never staged app state. */
+    if(apps_active()==22){capture_studio_privacy_pause();return;}
     u32 now=pit_ms();
     if((cap_recording||!cap_preview_ready) &&
        (cap_last_sample==0||now-cap_last_sample>=CAP_DELAY_MS)){

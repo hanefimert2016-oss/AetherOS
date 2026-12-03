@@ -96,6 +96,7 @@ static bool wm_click_enabled(void) {
     mouse_get(&mx,&my,&held);
     return mx>=x&&mx<x+w&&my>=y+44&&my<y+h;
 }
+bool fpassword_click_enabled(void){return active_app==22&&wm_click_enabled();}
 static void wm_store_top(void) {
     if (wm_slot_count <= 0 || active_app < 0) return;
     wm_slot_t *w=&wm_slots[wm_slot_count-1];
@@ -169,6 +170,7 @@ bool apps_is_open(i32 app) {
 void apps_open(i32 app) {
     if(app<0||app>=apps_count())return;
     if(app!=22&&active_app==22)fpassword_lock();
+    if(app==22)capture_studio_privacy_pause();
     if(app>=builtin_app_count()){
         i32 idx=app-builtin_app_count();
         if(apps_is_open(app)){apps_open_window(app);return;}
@@ -3733,7 +3735,7 @@ static char falco_http[4096],falco_results[3100];
 static char falco_status[128]="Enter a website or search Wikipedia over HTTPS.";
 static bool falco_has_results;
 static bool falco_dhcp_done;
-static bool falco_web_view;
+static bool falco_web_view=true; /* normal Falco opens in the full browser chrome */
 static bool falco_native_view;
 static bool falco_native_dhcp_started;
 static i32 falco_native_scroll;
@@ -6475,6 +6477,7 @@ static void render_network_center(i32 x,i32 y,i32 w,i32 h,u32 frame){
 
 /* Stable built-in slot 22: native encrypted password vault. */
 static void render_fpassword(i32 x,i32 y,i32 w,i32 h,u32 frame){
+ if(!wm_passive_paint)capture_studio_privacy_pause();
  if(wm_passive_paint){gfx_rect(x+3,y,w-6,h-4,PAL_PANEL);gfx_text_lg(x+20,y+20,"Fpassword - locked",PAL_TEXT);return;}
  fpassword_render(x,y,w,h,frame);
 }

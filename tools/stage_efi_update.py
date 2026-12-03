@@ -81,8 +81,17 @@ def verified_extract(iso, info):
     verify_iso(iso, info)
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)
+        private_iso = root/"verified.iso"
+        with iso.open("rb") as src, private_iso.open("xb") as dst:
+            remaining = info["bytes"]
+            while remaining:
+                data = src.read(min(1024*1024, remaining))
+                if not data: raise ValueError("ISO changed during copy")
+                dst.write(data); remaining -= len(data)
+            if src.read(1): raise ValueError("ISO changed during copy")
+        verify_iso(private_iso, info)
         esp, efi = root/"esp.img", root/"BOOTX64.EFI"
-        subprocess.run(["xorriso", "-osirrox", "on", "-indev", str(iso), "-extract", "/falcon-esp.img", str(esp)], check=True, timeout=120, stdout=subprocess.DEVNULL)
+        subprocess.run(["xorriso", "-osirrox", "on", "-indev", str(private_iso), "-extract", "/falcon-esp.img", str(esp)], check=True, timeout=120, stdout=subprocess.DEVNULL)
         if not esp.is_file() or not 512 <= esp.stat().st_size <= MAX_ISO:
             raise ValueError("Invalid embedded ESP")
         subprocess.run(["mcopy", "-i", str(esp), "::/EFI/BOOT/BOOTX64.EFI", str(efi)], check=True, timeout=60)
@@ -121,21 +130,13 @@ def stage(esp, info, data, apply=False):
     if not apply:
         return target
     target.parent.mkdir(exist_ok=True)
-    # Use a unique same-directory temporary, fsync it, verify, publish
-    # without replacing an existing candidate. FAT does not support hard
-    # links, so keep the old loader as a separate, untouched recovery path.
-    fd, tmp_name = tempfile.mkstemp(prefix=".falcon-stage-", suffix=".tmp", dir=target.parent)
-    tmp = Path(tmp_name)
+    # Exclusive create works on FAT and prevents overwrite even if another
+    # candidate appears concurrently. The original loader is never touched.
+    # Interrupted writes may leave a partial candidate; do not boot it.
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
         with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        if digest_file(tmp) != hashlib.sha256(data).hexdigest() or target.exists():
-            raise ValueError("Candidate changed or destination appeared")
-        # Single-user offline maintenance context only. No existing boot file
-        # is overwritten; candidate name is version-specific.
-        tmp.rename(target)
+            f.write(data); f.flush(); os.fsync(f.fileno())
         if digest_file(target) != hashlib.sha256(data).hexdigest():
             raise ValueError("Read-back verification failed")
         try:
@@ -143,11 +144,11 @@ def stage(esp, info, data, apply=False):
             try: os.fsync(dfd)
             finally: os.close(dfd)
         except OSError:
-            # Some FAT drivers do not permit directory fsync. Explicitly sync
-            # the mounted filesystem before unplugging in maintenance mode.
             if hasattr(os, "sync"): os.sync()
-    finally:
-        if tmp.exists(): tmp.unlink()
+    except BaseException:
+        try: target.unlink()
+        except OSError: pass
+        raise
     return target
 
 def main():

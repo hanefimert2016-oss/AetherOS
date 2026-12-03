@@ -8,3 +8,5 @@
 - Files includes clickable package setup actions. FAPP/1 UI directives are validated before install/export, unknown directives, duplicate title/description and unsafe commands rejected. Existing 4095-byte limit, interpreter allowlist and owner review remain. The legacy WinPack library is retained for regression history but no longer exposed as an app or file action.
 - Shared window chrome and AeroFlow surfaces refreshed, Falco favored on new desktops. Not every application's unique content layout has been redesigned.
 - Beta source branch only. No Marketplace update feed advance or release publication until exact artifact passes CI.
+
+Follow-up: the default Falco view uses the modern chrome; desktop tiles, taskbar and launchpad received additional visual changes. Native capture is paused while Fpassword is focused, though external host captures cannot be blocked. Automatic native network checks wait until the unlocked owner's desktop is idle. The first CI run found the missing AES test dependency; the corrected test links the real secret wipe implementation.

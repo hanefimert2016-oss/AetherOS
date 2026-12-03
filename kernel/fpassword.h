@@ -22,4 +22,5 @@ void fpassword_tick(void);
 void fpassword_site(const char*);
 void fpassword_input(i32);
 void fpassword_render(i32,i32,i32,i32,u32);
+bool fpassword_click_enabled(void);
 #endif

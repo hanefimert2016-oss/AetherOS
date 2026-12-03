@@ -143,7 +143,7 @@ void launchpad_render(u32 frame){
     gfx_round_rect(x+29,y+27,43,43,14,aero_accent());
     gfx_text_lg_centered(x+50,y+33,"F",aero_accent_ink());
     gfx_text(x+84,y+31,"FalconOS",aero_text());
-    gfx_text(x+84,y+52,"V2  /  AeroFlow",aero_dim());
+    gfx_text(x+84,y+52,"V2  /  Workspace",aero_dim());
 
     const char *tab_labels[3]={
         T("Favorites","Favoriler"),T("System","Sistem"),
@@ -220,13 +220,17 @@ void launchpad_render(u32 frame){
         const i32 id=visible[k],cx=tx+tile_w/2;
         gfx_round_rect(cx-25,ty+11,50,49,15,apps_tint(id));
         apps_draw_icon(id,cx,ty+35);
-        gfx_text_centered(cx,ty+69,apps_display_name(id),aero_text());
+        char name[64];const char*full=apps_display_name(id);i32 n=0;
+        while(full[n]&&n<63){name[n]=full[n];n++;}name[n]=0;
+        while(n>0&&gfx_text_width(name)>tile_w-14){do{n--;}while(n>0&&((u8)name[n]&0xc0)==0x80);name[n]=0;}
+        gfx_text_centered(cx,ty+69,name,aero_text());
         if(tile_h>102){
             /* App-supplied long descriptions must never bleed into the
              * adjacent tile. Use short, factual, locally translated labels
              * for the primary native applications and truncate others. */
             const char *sub=id==1?T("Local files","Dosyalar"):
-                            id==13?T("Web search","Web arama"):
+                            id==13?T("Web browser","Web tarayici"):
+                            id==22?T("Password vault","Sifre kasasi"):
                             id==14?T("Text browser","Metin tarayici"):
                             id==20?T("Screen capture","Ekran kaydi"):
                             id==6?T("Calculator","Hesaplama"):

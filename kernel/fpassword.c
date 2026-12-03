@@ -86,7 +86,7 @@ void fpassword_input(i32 k){
  if(editing){if(k==KEY_TAB){focus=(focus+1)%3;return;}if(k==KEY_F8||k==KEY_ENTER){edit_save();return;}type(draft[focus],k);return;}
  if(k==KEY_UP&&selected>0){selected--;reveal=0;}else if(k==KEY_DOWN&&selected<FP_ENTRIES-1){selected++;reveal=0;}
  else if(k==KEY_F2||k==KEY_ENTER)edit_begin();
- else if(k==KEY_F6&&vault.entry[selected].host[0])reveal=pit_ms()+10000u;
+ else if(k==KEY_F6&&vault.entry[selected].host[0]&&!capture_studio_recording())reveal=pit_ms()+10000u;
  else if(k==KEY_DEL&&vault.entry[selected].host[0]){fp_entry old=vault.entry[selected];fp_wipe(&vault.entry[selected],sizeof old);if(!persist())vault.entry[selected]=old;fp_wipe(&old,sizeof old);reveal=0;}
 }
 static void label(i32 x,i32 y,i32 w,const char*s,u32 c){if(w>0)gfx_web_text(x,y,s,16,c,false,x,y,x+w,y+22);}
@@ -103,7 +103,7 @@ void fpassword_render(i32 x,i32 y,i32 w,i32 h,u32 frame){
  gfx_text_lg(x+82,y+19,"Fpassword",aero_text());label(x+82,y+49,w-105,"Private local password vault",aero_dim());
  if(owner<0)return;
  i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
- bool click=apps_active()==FP_APP&&mouse_peek_click();
+ bool click=fpassword_click_enabled();
  if(!unlocked){
   field(x+24,y+90,w-48,"Master passphrase",master,true,focus==0);
   if(creating)field(x+24,y+166,w-48,"Confirm passphrase",confirm,true,focus==1);
