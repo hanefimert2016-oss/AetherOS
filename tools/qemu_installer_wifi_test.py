@@ -242,6 +242,10 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
             if not match:raise AssertionError("No actual computed style report")
             rules,resources,bg,title=int(match[1]),int(match[2]),int(match[3],16),int(match[4])
             heading_bg,opacity,valid,y=int(match[5],16),int(match[6]),int(match[7]),int(match[8])
+            result["native_fetch"]="PASS" if "FALCO:LIVE-FETCH-PASS" in raw else "FAIL"
+            result["native_fetch_started"]="FALCO:LIVE-FETCH-START" in raw
+            result["native_fetch_details"]=re.findall(r"FALCO:MODULE-DETAIL ([^\r\n]+)",raw)[-12:]
+            print("FALCO NATIVE FETCH",json.dumps({k:v for k,v in result.items() if k.startswith("native_fetch")}))
             result.update(rules=rules,resources=resources,document_background=f"#{bg:06x}",heading_background=f"#{heading_bg:06x}",h1_px=title,h1_opacity=opacity,h1_box=valid,h1_y=y)
             # The live page has a LIGHT document canvas and a DARK hero.
             # Validate the real first laid-out heading and its own painted

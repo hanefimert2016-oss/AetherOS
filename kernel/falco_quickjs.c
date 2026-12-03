@@ -157,7 +157,8 @@ static bool add_fetch(fmw_page_t*p,const char*base,const char*requested){
                 p->resources_loaded++;p->resource_bytes+=n;
             }
         }
-        if(!f->status)p->resources_failed++;
+        if(!f->status){p->resources_failed++;module_detail("fetch transport",native_https_status());}
+        else{char diag[64],num[16];k_strcpy(diag,"status=");k_itoa((i32)f->status,num,10);k_strcat(diag,num);k_strcat(diag," bytes=");k_itoa((i32)f->size,num,10);k_strcat(diag,num);module_detail("fetch response",diag);}
     }
 #endif
     return true;
