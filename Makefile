@@ -232,12 +232,10 @@ $(BUILD)/wuffs/wuffs-v0.4.c: tools/bootstrap_wuffs.py
 $(BUILD)/media-codecs/verified.stamp: tools/bootstrap_media_codecs.py
 	python3 tools/bootstrap_media_codecs.py
 
-$(BUILD)/falco-image-worker.elf: $(BUILD)/media-codecs/verified.stamp workers/falco_avc_aac_decode.c workers/falco_avc_aac_abi.h workers/falco_adts.h workers/codec_compat/Arduino.h workers/codec_compat/pgmspace.h workers/falco_image_worker.c workers/falco_image_abi.h workers/falco_mp3_abi.h workers/falco_mp3_decode.h third_party/minimp3/minimp3.h workers/falco_image.ld $(BUILD)/wuffs/wuffs-v0.4.c
+$(BUILD)/falco-image-worker.elf: tools/build_media_codec_objects.py $(BUILD)/media-codecs/verified.stamp workers/falco_avc_aac_decode.c workers/falco_avc_aac_abi.h workers/falco_adts.h workers/codec_compat/Arduino.h workers/codec_compat/pgmspace.h workers/falco_image_worker.c workers/falco_image_abi.h workers/falco_mp3_abi.h workers/falco_mp3_decode.h third_party/minimp3/minimp3.h workers/falco_image.ld $(BUILD)/wuffs/wuffs-v0.4.c
 	gcc -std=c11 -O2 -ffreestanding -fno-builtin -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone -mno-avx -ffunction-sections -fdata-sections -I$(BUILD)/wuffs -Iworkers -c workers/falco_image_worker.c -o $(BUILD)/falco-image-raw.o
 	mkdir -p $(BUILD)/codec-obj
-	set -e; for f in $(BUILD)/media-codecs/h264/*.c $(BUILD)/media-codecs/aac/*.c workers/falco_avc_aac_decode.c; do \
-	  gcc -std=gnu11 -O2 -DNDEBUG -DESP8266 -DUSE_DEFAULT_STDLIB -ffreestanding -fno-builtin -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone -mno-avx -ffunction-sections -fdata-sections -Iworkers -Iworkers/codec_compat -I$(BUILD)/media-codecs/h264 -I$(BUILD)/media-codecs/aac -c "$f" -o "$(BUILD)/codec-obj/$(basename "$f").o"; \
-	done
+	python3 tools/build_media_codec_objects.py $(BUILD)
 	ld -m elf_x86_64 --gc-sections -T workers/falco_image.ld -o $@ $(BUILD)/falco-image-raw.o $(BUILD)/codec-obj/*.o
 	nm -n $@ | grep -Eq '^0000000022000000 [Tt] falco_image_entry'
 

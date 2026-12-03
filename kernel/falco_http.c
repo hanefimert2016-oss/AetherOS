@@ -173,7 +173,8 @@ bool fh_search_url(const char*q,char*out,u32 cap){
 }
 
 bool fh_youtube_host(const char*h){
- return h&&(!k_strcmp(h,"youtube.com")||!k_strcmp(h,"www.youtube.com")||!k_strcmp(h,"m.youtube.com")||!k_strcmp(h,"youtu.be")||!k_strcmp(h,"www.youtube-nocookie.com"));
+ if(!h)return false;u32 n=(u32)k_strlen(h);
+ return field(h,n,"youtube.com")||field(h,n,"www.youtube.com")||field(h,n,"m.youtube.com")||field(h,n,"youtu.be")||field(h,n,"www.youtube-nocookie.com");
 }
 u32 fh_media_kind(const char*p){
  if(!p)return 0;const char*e=p,*dot=0;

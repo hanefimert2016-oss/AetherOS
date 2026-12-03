@@ -5180,10 +5180,10 @@ static bool media_open_path(const char*p,bool wallpaper){
  #ifdef FALCON_IMAGE_WORKER
  if(media_suffix(p,".mp4")){
   media_audio_play=false;media_video_play=false;media_background=false;media_video_path[0]=0;media_mp4=false;
-  if(!fmp4_parse(media_mp4_read,(void*)p,len,&mp4_movie)||!media_mp4_frame(p,0)){files_action_status="MP4 needs MJPEG or H264 Baseline, 1-24fps, <=320x180";return false;}
+  if(!fmp4_parse(media_mp4_read,(void*)p,len,&mp4_movie)||!media_mp4_frame(p,0)){files_action_status="MP4/fMP4 needs MJPEG or H264 Baseline, 1-24fps, <=320x180";return false;}
   media_mp4=true;media_video=(fvid_info){mp4_movie.w,mp4_movie.h,mp4_movie.fps,mp4_movie.count,0};
   k_strcpy(media_video_path,p);media_frame_id=0;media_epoch=pit_ms();media_pause=0;media_video_play=true;media_background=wallpaper;media_owner=SET.active_user;
-  media_message=mp4_movie.codec==FMP4_AVC?"MP4 H264 Baseline | bounded GOP | silent video":"MP4 Motion JPEG | silent native video";files_action_status=wallpaper?"MP4 video wallpaper enabled":"Native MP4 opened";
+  media_message=mp4_movie.codec==FMP4_AVC?"MP4/fMP4 H264 Baseline | bounded GOP | silent video":"MP4 Motion JPEG | silent native video";files_action_status=wallpaper?"MP4 video wallpaper enabled":"Native MP4 opened";
   if(!wallpaper)apps_open(12);return true;
  }
 #endif
