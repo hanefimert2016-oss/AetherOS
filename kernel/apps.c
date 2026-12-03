@@ -4094,7 +4094,7 @@ static bool browser_host_gateway=true;
 #endif
 static bool browser_dhcp_attempted=false;
 static char browser_result[FH_BROWSER_RAW];
-static char web_media[FH_BROWSER_RAW],web_media_path[SHFS_PATH];
+static char web_media[FH_MEDIA_RAW],web_media_path[SHFS_PATH];
 static u32 web_media_size,web_media_at,browser_media_requested;
 static i32 web_media_owner=-1;
 static char browser_media_pending[FH_URL];
@@ -4133,10 +4133,11 @@ static i32 browser_resource(void*ctx,const char*ref,bool script,char*out,u32 cap
     if(!browser_work_poll())return -1;
     const char*base=(const char*)ctx;
     static char url[FH_URL],path[FH_PATH],origin_path[FH_PATH],host[201],origin[201],response[FH_BROWSER_RAW];
-    if(browser_host_gateway||!fh_resolve(base,ref,url,sizeof url)||!fh_split(url,host,path)||!fh_split(base,origin,origin_path)||k_strcmp(host,origin)!=0)return -1;
+    if(browser_host_gateway||!fh_resolve(base,ref,url,sizeof url)||!fh_split(url,host,path)||!fh_split(base,origin,origin_path)||(script&&k_strcmp(host,origin)!=0))return -1;
     browser_phase=script?"Loading JavaScript":"Loading CSS";
     browser_resource_active=true;browser_resource_start=pit_ms();
     u32 receive_cap=cap>FH_BROWSER_BODY?sizeof response:cap+FH_BROWSER_OVERHEAD;
+    if(receive_cap>sizeof response)receive_cap=sizeof response;
     bool ok=native_https_browser_get(host,path,response,receive_cap);
     browser_resource_active=false;browser_phase="Parsing HTML and CSS";
     if(!ok)return -1;
@@ -4541,7 +4542,7 @@ normalized_address:;
             "HOST-verified HTTPS | local VM link plaintext | read-only");
     else if(browser_loaded){
         browser_tls_verified=true;
-        k_strcpy(browser_status,browser_miniweb?"NATIVE TLS verified | MiniWeb/14 CSS + JS subset":"NATIVE TLS verified | SemanticText/2 fallback (unsupported HTML)");
+        k_strcpy(browser_status,browser_miniweb?"NATIVE TLS verified | MiniWeb/15 CSS + JS subset":"NATIVE TLS verified | SemanticText/2 fallback (unsupported HTML)");
         const char *tag="FALCON_NATIVE_HTTPS_OK\n";
         while(*tag)outb(0xE9,(u8)*tag++);
     }
@@ -4606,11 +4607,28 @@ static void browser_load(void){
         browser_request[0]=0;browser_layout_width=-1;
         k_strcpy(browser_status,browser_cancelled?"Navigation cancelled. Enter or F5 to retry.":"Page time limit reached (60 s). Enter or F5 to retry.");
         const char*tag=browser_cancelled?"\nFALCO:CANCELLED\n":"\nFALCO:TIMEOUT\n";while(*tag)outb(0xe9,(u8)*tag++);
-    }else if(browser_loaded&&browser_miniweb&&browser_dom.limits_hit)
-        k_strcpy(browser_status,"HTTPS page loaded partially: DOM, CSS or script budget reached.");
+    }else if(browser_loaded&&browser_miniweb&&browser_dom.limits_hit){
+        char num[16];k_strcpy(browser_status,"Partial: ");
+        if(browser_dom.node_limits)k_strcat(browser_status,"DOM ");
+        if(browser_dom.depth_limits)k_strcat(browser_status,"depth ");
+        if(browser_dom.css_limits)k_strcat(browser_status,"CSS ");
+        if(browser_dom.script_limits)k_strcat(browser_status,"scripts ");
+        if(browser_dom.resource_limits)k_strcat(browser_status,"resources ");
+        k_strcat(browser_status,"limit | nodes ");k_itoa(browser_dom.count,num,10);k_strcat(browser_status,num);
+        k_strcat(browser_status," CSS ");k_itoa(browser_dom.css_rules,num,10);k_strcat(browser_status,num);
+    }
     else if(browser_loaded&&browser_miniweb&&(browser_resource_limited||browser_dom.resources_failed||browser_dom.js_errors))
         k_strcpy(browser_status,"HTTPS page loaded; some resources or scripts unsupported.");
     if(browser_loaded&&!browser_cancelled&&!browser_timed_out){
+#ifdef FALCON_QEMU_BROWSER_TEST
+        if(browser_miniweb){char n[16];const char*tag="\nFALCO:HEAVY nodes=";while(*tag)outb(0xe9,(u8)*tag++);
+            k_itoa(browser_dom.count,n,10);for(u32 i=0;n[i];i++)outb(0xe9,(u8)n[i]);
+            tag=" limits=";while(*tag)outb(0xe9,(u8)*tag++);
+            k_itoa(browser_dom.limits_hit,n,10);for(u32 i=0;n[i];i++)outb(0xe9,(u8)n[i]);
+            tag=" main=";while(*tag)outb(0xe9,(u8)*tag++);
+            bool main=false;for(u32 i=0;i<browser_dom.count;i++)if(!k_strcmp(browser_dom.nodes[i].tag,"main")&&!browser_dom.nodes[i].hidden)main=true;
+            outb(0xe9,main?'1':'0');outb(0xe9,'\n');}
+#endif
         char host[201],path[FH_PATH];
         if(fh_split(browser_base,host,path)&&fh_youtube_host(host))
             k_strcpy(browser_status,"YouTube page: interactive player / MSE not supported yet");

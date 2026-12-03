@@ -314,3 +314,32 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
                 with Image.open(shot) as image:image.save("dist/FalconOS-Falco-Live-Website.png")
             Path("dist/Falco-Live-Visual-Result.json").write_text(json.dumps(result,indent=2))
         print("FALCO LIVE VISUAL",json.dumps(result))
+
+        heavy={"url":"https://github.com/","status":"FAIL"}
+        try:
+            send_key(monitor,"f4");time.sleep(.25)
+            for ch in "github.com":
+                qcode,shift=special.get(ch,(ch,False))
+                keys=[{"type":"qcode","data":"shift"}] if shift else []
+                keys.append({"type":"qcode","data":qcode})
+                command(monitor,"send-key",{"keys":keys,"hold-time":80});time.sleep(.10)
+            offset=len(debug.read_bytes());send_enter(monitor)
+            deadline=time.monotonic()+85
+            while time.monotonic()<deadline:
+                raw=debug.read_bytes()[offset:].decode("ascii",errors="replace")
+                match=re.search(r"FALCO:HEAVY nodes=(\d+) limits=(\d+) main=(\d+)",raw)
+                if match:
+                    heavy.update(nodes=int(match[1]),limits=int(match[2]),main=bool(int(match[3])))
+                    heavy["status"]="PASS" if heavy["main"] and not heavy["limits"] else "PARTIAL"
+                    break
+                if any(tag in raw for tag in ("FALCON_NATIVE_HTTPS_FAIL","FALCO:TIMEOUT","FALCO:CANCELLED")):
+                    raise RuntimeError("Live GitHub navigation failed: "+raw[-1200:])
+                time.sleep(.3)
+            else: raise TimeoutError("No live GitHub document report")
+        except Exception as error:
+            heavy["error"]=str(error)
+        finally:
+            capture(monitor,shot)
+            with Image.open(shot) as image:image.save("dist/FalconOS-GitHub-Heavy-Page.png")
+            Path("dist/Falco-GitHub-Result.json").write_text(json.dumps(heavy,indent=2))
+        print("FALCO GITHUB LIVE",json.dumps(heavy))

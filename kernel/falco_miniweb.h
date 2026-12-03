@@ -3,13 +3,14 @@
 #ifndef FALCO_MINIWEB_H
 #define FALCO_MINIWEB_H
 #include "falcon.h"
-#define FMW_NODES 1536
-#define FMW_STYLES 2048
-#define FMW_HTML_LIMIT (4u*1024u*1024u+1u)
+#define FMW_NODES 4096
+#define FMW_STYLES 8192
+#define FMW_DEPTH 48u
+#define FMW_HTML_LIMIT (8u*1024u*1024u+1u)
 #define FMW_RESOURCE_LIMIT (4u*1024u*1024u)
-#define FMW_RESOURCE_TOTAL (16u*1024u*1024u)
-#define FMW_RESOURCES 32u
-#define FMW_SCRIPTS 32u
+#define FMW_RESOURCE_TOTAL (32u*1024u*1024u)
+#define FMW_RESOURCES 64u
+#define FMW_SCRIPTS 64u
 #define FMW_SCRIPT_LIMIT (256u*1024u)
 #define FMW_JS_FUEL 16384u
 #define FMW_ANIMS 16
@@ -65,6 +66,7 @@ typedef struct {
     fmw_js_var_t vars[FMW_JS_VARS];
     fmw_js_func_t funcs[FMW_JS_FUNCS];
     u32 var_count,func_count,js_errors,resource_bytes,limits_hit;
+    u32 node_limits,depth_limits,css_limits,script_limits,resource_limits;
     char title[96];
 } fmw_page_t;
 typedef struct {i32 x,y,w,h,text_y,text_rows,text_cols;u8 valid;} fmw_box_t;

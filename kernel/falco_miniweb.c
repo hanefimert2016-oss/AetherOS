@@ -45,12 +45,12 @@ static u32 hex(char c){
 static u32 css_viewport=1024;
 static u32 css_root_px=16;
 typedef struct {char name[64],value[512];} custom_t;
-static custom_t custom[128];
+static custom_t custom[512];
 static u32 custom_count;
 static void custom_set(const char*name,const char*value){
     if(!starts(name,"--")||k_strlen(name)>=sizeof custom[0].name||k_strlen(value)>=sizeof custom[0].value)return;
     for(u32 i=0;i<custom_count;i++)if(eq(name,custom[i].name)){strcopy(custom[i].value,sizeof custom[i].value,value);return;}
-    if(custom_count<128){strcopy(custom[custom_count].name,sizeof custom[0].name,name);strcopy(custom[custom_count++].value,sizeof custom[0].value,value);}
+    if(custom_count<sizeof custom/sizeof custom[0]){strcopy(custom[custom_count].name,sizeof custom[0].name,name);strcopy(custom[custom_count++].value,sizeof custom[0].value,value);}
 }
 static bool expand_vars(const char*src,char*out,u32 cap,u32 depth){
     if(depth>8||!cap)return false;u32 at=0;
@@ -497,7 +497,34 @@ static void declarations(fmw_node_t*n,const char*data,u32 len){
         }
     }
 }
-typedef struct{char selector[160];char decl[1024];} rule_t;
+/* A cheap necessary-condition filter: rightmost simple atom hashes.
+ * Collisions can only admit extra candidates, never bypass matching. */
+static u64 atom_bit(char kind,const char*b,const char*e){
+    u32 h=(u8)kind+2166136261u;while(b<e)h=(h^(u8)low(*b++))*16777619u;return 1ull<<(h&63u);
+}
+static u64 selector_filter(const char*s){
+    const char*last=s;for(const char*p=s;*p;p++)if(space(*p)||*p=='>')last=p+1;
+    if(!*last)return 0;
+    const char*p=last;char kind='t';
+    if(*p=='*')p++;
+    else if(alpha(*p)){
+        const char*b=p;while(alpha(*p)||(*p>='0'&&*p<='9')||*p=='-')p++;
+        if(p>b&&!*p)return atom_bit('t',b,p);
+    }
+    u64 bit=0;
+    while(*p){kind=*p++;if(kind!='.'&&kind!='#')return 0;
+        const char*b=p;while(alpha(*p)||(*p>='0'&&*p<='9')||*p=='-'||*p=='_')p++;
+        if(b==p)return 0;bit|=atom_bit(kind,b,p);}
+    return bit;
+}
+static u64 node_filter(const fmw_node_t*n){
+    u64 bits=atom_bit('t',n->tag,n->tag+k_strlen(n->tag));
+    if(n->id[0])bits|=atom_bit('#',n->id,n->id+k_strlen(n->id));
+    const char*p=n->klass;
+    while(*p){while(space(*p))p++;const char*b=p;while(*p&&!space(*p))p++;if(p>b)bits|=atom_bit('.',b,p);}
+    return bits;
+}
+typedef struct{char selector[160];char decl[1024];u64 filter;} rule_t;
 static rule_t rules[FMW_STYLES];
 static u32 rule_count;
 static const char *block_end(const char*p,const char*end){
@@ -589,14 +616,14 @@ static void parse_css(fmw_page_t*page,const char*begin,const char*end,u32 viewpo
                 const char*q=s;while(*q&&*q!=',')q++;
                 rule_t*r=&rules[rule_count];if(q-s<(i32)sizeof r->selector&&e-p<(i32)sizeof r->decl){
                     slice(r->selector,sizeof r->selector,s,q);slice(r->decl,sizeof r->decl,p,e);
-                    if(r->selector[0]&&r->decl[0])rule_count++;
+                    if(r->selector[0]&&r->decl[0]){r->filter=selector_filter(r->selector);rule_count++;}
                 }
                 s=*q?q+1:q;
             }
         }
         p=e+1;
     }
-    page->css_rules=rule_count;if(rule_count==FMW_STYLES&&p<end)page->limits_hit++;
+    page->css_rules=rule_count;if(rule_count==FMW_STYLES&&p<end){page->limits_hit++;page->css_limits++;}
 }
 /* Compound simple selectors with CSS specificity; unsupported combinators
  * are rejected, not interpreted as broad selectors. */
@@ -658,10 +685,11 @@ static void root_custom_properties(void){
 static void apply_rules(fmw_page_t*p,fmw_node_t*n,i32 id){
     /* Match once and order ONLY matching selectors. Stable sort retains
      * document order for equal specificity, without repeated full scans. */
-    struct {u16 index; i16 score;} matches[FMW_STYLES];
-    u32 count=0;
+    static struct {u16 index; i16 score;} matches[FMW_STYLES];
+    u32 count=0;u64 bits=node_filter(n);
     for(u32 i=0;i<rule_count;i++){
         if((i&63u)==0&&!work_ok())return;
+        if(id>=0&&(rules[i].filter&bits)!=rules[i].filter)continue;
         i32 score=fmw_selector_score(p,id,rules[i].selector);
         if(id<0&&(eq(rules[i].selector,":root")||eq(rules[i].selector,"html")))score=eq(rules[i].selector,":root")?16:1;
         if(score<0)continue;
@@ -748,10 +776,27 @@ static void svg_read(fmw_node_t*n,const char*tag,const char*gt,const char*begin,
         n->svg[n->svg_count++]=shape;
     }
 }
+static bool tag_char(char c){return alpha(c)||(c>='0'&&c<='9')||c=='-'||c==':'||c=='_';}
+/* Boolean attributes need not have a value. Skip quoted/unquoted values
+ * before considering another attribute, so text cannot spoof hidden. */
+static bool attr_present(const char*b,const char*end,const char*key){
+    while(b<end){
+        while(b<end&&(space(*b)||*b=='/'))b++;
+        const char*s=b;while(b<end&&tag_char(*b))b++;
+        if(s==b){if(b<end)b++;continue;}
+        char name[64];slice(name,sizeof name,s,b);
+        bool found=eq(name,key);while(b<end&&space(*b))b++;
+        if(b<end&&*b=='='){b++;while(b<end&&space(*b))b++;
+            if(b<end&&(*b=='"'||*b==39)){char q=*b++;while(b<end&&*b!=q)b++;if(b<end)b++;}
+            else while(b<end&&!space(*b))b++;
+        }
+        if(found)return true;
+    }return false;
+}
 static bool is_node(const char*t){
     return eq(t,"svg")||eq(t,"span")||eq(t,"strong")||eq(t,"em")||eq(t,"b")||eq(t,"i")||eq(t,"small")||eq(t,"h5")||eq(t,"h6")||eq(t,"figure")||eq(t,"figcaption")||eq(t,"details")||eq(t,"summary")||eq(t,"img")||eq(t,"video")||eq(t,"audio")||eq(t,"iframe")||eq(t,"h1")||eq(t,"h2")||eq(t,"h3")||eq(t,"p")||eq(t,"div")||
            eq(t,"section")||eq(t,"article")||eq(t,"li")||eq(t,"button")||
-           eq(t,"a")||eq(t,"blockquote")||eq(t,"label")||eq(t,"h4")||eq(t,"pre")||eq(t,"code")||eq(t,"main")||eq(t,"header")||eq(t,"footer")||eq(t,"nav")||eq(t,"aside")||eq(t,"ul")||eq(t,"ol")||eq(t,"dl")||eq(t,"dt")||eq(t,"dd")||eq(t,"form");
+           eq(t,"a")||eq(t,"blockquote")||eq(t,"label")||eq(t,"h4")||eq(t,"pre")||eq(t,"code")||eq(t,"main")||eq(t,"header")||eq(t,"footer")||eq(t,"nav")||eq(t,"aside")||eq(t,"ul")||eq(t,"ol")||eq(t,"dl")||eq(t,"dt")||eq(t,"dd")||eq(t,"form")||eq(t,"table")||eq(t,"tbody")||eq(t,"thead")||eq(t,"tfoot")||eq(t,"tr")||eq(t,"td")||eq(t,"th");
 }
 static void push_text(fmw_node_t*n,const char*p,const char*end){
     u32 used=(u32)k_strlen(n->text);
@@ -786,7 +831,7 @@ static char external_text[FMW_RESOURCE_LIMIT+1u];
 static i32 load_resource(fmw_page_t*page,fmw_resource_fn load,void*ctx,const char*ref,bool script){
     if(!load||!ref[0])return -1;
     if(page->resources_loaded+page->resources_failed>=FMW_RESOURCES||page->resource_bytes>=FMW_RESOURCE_TOTAL){
-        page->limits_hit++;return -1;
+        page->limits_hit++;page->resource_limits++;return -1;
     }
     u32 cap=FMW_RESOURCE_TOTAL-page->resource_bytes+1u;
     if(cap>sizeof external_text)cap=sizeof external_text;
@@ -808,11 +853,14 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         if(!work_ok())return false;
         if(p[i]!='<'){i++;continue;}
         if(starts(p+i,"<!--")){const char*e=find_ci(p+i+4,"-->");if(!e)break;i=(u32)(e-p)+3;continue;}
-        const char*name=p+i+1,*b=name;while(alpha(*b)||(*b>='0'&&*b<='9'))b++;
+        const char*name=p+i+1,*b=name;while(tag_char(*b))b++;
         char tag[16];slice(tag,sizeof tag,name,b);
         const char*gt=b;char q=0;
         while(*gt&&(u32)(gt-p)<FMW_HTML_LIMIT){if(q){if(*gt==q)q=0;}else if(*gt==39||*gt=='"')q=*gt;else if(*gt=='>')break;gt++;}
         if(*gt!='>')break;i=(u32)(gt-p)+1;
+        if(eq(tag,"template")||eq(tag,"noscript")){
+            const char*end=find_ci(p+i,eq(tag,"template")?"</template>":"</noscript>");if(!end)break;i=(u32)(end-p)+11u;continue;
+        }
         if(eq(tag,"style")||eq(tag,"script")){
             const char*end=find_ci(p+i,eq(tag,"style")?"</style>":"</script>");if(!end)break;
             if(eq(tag,"style"))parse_css(page,p+i,end,viewport,0);
@@ -841,7 +889,7 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         }
         const char*tag=p+i+1;bool closing=false;
         if(*tag=='/'){closing=true;tag++;}
-        const char*name=tag;while(alpha(*tag)||(*tag>='0'&&*tag<='9'))tag++;
+        const char*name=tag;while(tag_char(*tag))tag++;
         char node_tag[16];slice(node_tag,sizeof node_tag,name,tag);
         const char*gt=tag;char q=0;
         while(*gt&&(u32)(gt-p)<FMW_HTML_LIMIT){
@@ -852,6 +900,9 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         }
         if(*gt!='>')break;
         i=(u32)(gt-p)+1u;
+        if(!closing&&(eq(node_tag,"template")||eq(node_tag,"noscript"))){
+            const char*end=find_ci(p+i,eq(node_tag,"template")?"</template>":"</noscript>");if(!end)break;i=(u32)(end-p)+11u;continue;
+        }
         const char*svg_end=0;
         if(!closing&&eq(node_tag,"svg")){svg_end=find_ci(p+i,"</svg>");if(!svg_end)continue;}
         if(!closing&&eq(node_tag,"br")){if(cur>=0){fmw_node_t*n=&page->nodes[cur];u32 len=(u32)k_strlen(n->text);
@@ -865,13 +916,13 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
                 close[n++]='>';close[n]=0;
                 const char*end=find_ci(p+i,close);if(!end)break;
                 if(eq(node_tag,"script")){
-                    if(script_count>=FMW_SCRIPTS){page->limits_hit++;i=(u32)(end-p)+(u32)k_strlen(close);continue;}
                     char src[224],type[40];attr(tag,gt,"src",src,sizeof src);attr(tag,gt,"type",type,sizeof type);
                     u32 count=(u32)(end-(p+i));
                     if(!type[0]||eq(type,"text/javascript")||eq(type,"application/javascript")){
+                        if(script_count>=FMW_SCRIPTS){page->limits_hit++;page->script_limits++;i=(u32)(end-p)+(u32)k_strlen(close);continue;}
                         if(src[0]||count<=FMW_SCRIPT_LIMIT){
                             scripts[script_count]=p+i;sizes[script_count]=count;strcopy(sources[script_count],sizeof sources[0],src);script_count++;
-                        }else page->limits_hit++;
+                        }else{page->limits_hit++;page->script_limits++;}
                     }
                 }
                 if(eq(node_tag,"title"))slice(page->title,sizeof page->title,p+i,end);
@@ -901,7 +952,13 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
             }
             continue;
         }
-        if(!is_node(node_tag)||page->count>=FMW_NODES||depth>=16){if(is_node(node_tag)&&(page->count>=FMW_NODES||depth>=16))page->limits_hit++;if(svg_end)i=(u32)(svg_end-p)+6u;continue;}
+        if(!is_node(node_tag)||page->count>=FMW_NODES||depth>=FMW_DEPTH){
+            if(is_node(node_tag)){
+                page->limits_hit++;
+                if(page->count>=FMW_NODES)page->node_limits++;else page->depth_limits++;
+            }
+            if(svg_end)i=(u32)(svg_end-p)+6u;continue;
+        }
         i32 parent=cur;cur=(i32)page->count++;depth++;
         fmw_node_t*n=&page->nodes[cur];node_defaults(n,(i16)parent,parent>=0?page->nodes[parent].color:page->page_fg);
         strcopy(n->tag,sizeof n->tag,node_tag);
@@ -934,6 +991,7 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         apply_rules(page,n,cur);
         char inline_style[512];attr(tag,gt,"style",inline_style,sizeof inline_style);
         declarations(n,inline_style,(u32)k_strlen(inline_style));
+        if(attr_present(tag,gt,"hidden"))n->hidden=1;
         if(n->button)page->buttons++;
         if(svg_end){svg_read(n,tag,gt,p+i,svg_end);i=(u32)(svg_end-p)+6u;if(!n->svg_count)n->hidden=1;cur=parent;depth--;}
         else if(eq(node_tag,"iframe")){

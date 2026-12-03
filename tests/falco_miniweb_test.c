@@ -199,5 +199,22 @@ int main(void){
     assert(!strcmp(node(&page,"after")->text,"After media")&&!strstr(node(&page,"v")->text,"fake"));
     assert(fmw_layout_viewport(&page,800,600,boxes)>0);
     puts("PASS: explicit video/audio sources and inert YouTube embed links; no autoplay");
+    static char heavy[1024u*1024u];used=(u32)sprintf(heavy,"<style>");
+    for(u32 j=0;j<6000;j++)used+=(u32)sprintf(heavy+used,".heavy%u{color:#123456}",j);
+    used+=(u32)sprintf(heavy+used,"</style><template>");
+    for(u32 j=0;j<5000;j++)used+=(u32)sprintf(heavy+used,"<div>Inert template</div>");
+    used+=(u32)sprintf(heavy+used,"</template><main>");
+    for(u32 j=0;j<32;j++)used+=(u32)sprintf(heavy+used,"<div>");
+    for(u32 j=0;j<3000;j++)used+=(u32)sprintf(heavy+used,"<p id='heavy%u' class='heavy%u'>Item %u</p>",j,j,j);
+    for(u32 j=0;j<32;j++)used+=(u32)sprintf(heavy+used,"</div>");
+    used+=(u32)sprintf(heavy+used,"<p hidden id='hidden'>Invisible</p><p id='tail' class='heavy5999'>End of heavy page</p></main>");
+    assert(falco_miniweb_parse(&page,heavy));
+    assert(page.count==3035&&page.css_rules==6000&&!page.limits_hit);
+    assert(node(&page,"heavy2999")->color==0x123456&&node(&page,"tail")->color==0x123456);
+    assert(node(&page,"hidden")->hidden);
+    assert(fmw_layout_viewport(&page,1024,768,boxes)>0);
+    assert(boxes[node(&page,"tail")-page.nodes].valid&&!boxes[node(&page,"hidden")-page.nodes].valid);
+    static u16 order[FMW_NODES];fmw_paint_order(&page,order);assert(order[page.count-1]==page.count-1);
+    puts("PASS heavy DOM: 3000 content nodes, 6000 CSS rules, 32 deep wrappers, inert templates, hidden nodes, layout and paint order");
     return 0;
 }

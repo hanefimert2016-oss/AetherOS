@@ -25,21 +25,31 @@ static i32 specified_height(const fmw_node_t*n,i32 parent_height,i32 viewport_he
     }
     return n->aspect_milli?max(1,w*1000/n->aspect_milli):0;
 }
+static i32 first_child[FMW_NODES+1],last_child[FMW_NODES+1],next_child[FMW_NODES];
+static void index_children(const fmw_page_t*p){
+    for(u32 i=0;i<=p->count;i++)first_child[i]=last_child[i]=-1;
+    for(u32 i=0;i<p->count;i++){
+        i32 parent=p->nodes[i].parent;
+        next_child[i]=-1;if(parent< -1||parent>=(i32)i)continue;
+        i32 slot=parent+1;if(last_child[slot]<0)first_child[slot]=(i32)i;
+        else next_child[last_child[slot]]=(i32)i;last_child[slot]=(i32)i;
+    }
+}
 static void translate(const fmw_page_t*p,fmw_box_t*b,i32 id,i32 dx,i32 dy){
     b[id].x+=dx;b[id].y+=dy;b[id].text_y+=dy;
-    for(u32 i=(u32)id+1;i<p->count;i++)if(b[i].valid&&p->nodes[i].parent==id&&!out_of_flow(&p->nodes[i]))translate(p,b,(i32)i,dx,dy);
+    for(i32 i=first_child[id+1];i>=0;i=next_child[i])if(b[i].valid&&!out_of_flow(&p->nodes[i]))translate(p,b,(i32)i,dx,dy);
 }
 /* Bounded per-depth workspace and intrinsic-width cache. No heap or
  * recursive arrays on the kernel stack. Layout remains synchronous. */
-static i32 child_ids[17][FMW_NODES],child_widths[17][FMW_NODES],natural[FMW_NODES];
+static i32 child_ids[FMW_DEPTH+1u][FMW_NODES],child_widths[FMW_DEPTH+1u][FMW_NODES],natural[FMW_NODES];
 static i32 viewport_h;
 static bool simple_inline(const fmw_page_t*p,i32 id){
     const fmw_node_t*n=&p->nodes[id];if(!n->text[0]||n->display!=FMW_BLOCK)return false;
     for(const char*q=n->text;*q;q++)if(*q=='\n')return false;
     bool child=false;
-    for(u32 j=(u32)id+1;j<p->count;j++)if(p->nodes[j].parent==id&&!p->nodes[j].hidden){
+    for(i32 j=first_child[id+1];j>=0;j=next_child[j])if(!p->nodes[j].hidden){
         const fmw_node_t*c=&p->nodes[j];if(!c->inline_run||out_of_flow(c)||c->width||!c->text[0])return false;
-        for(u32 k=j+1;k<p->count;k++)if(p->nodes[k].parent==(i32)j&&!p->nodes[k].hidden)return false;child=true;
+        for(i32 k=first_child[j+1];k>=0;k=next_child[k])if(!p->nodes[k].hidden)return false;child=true;
     }return child;
 }
 static void intrinsic(const fmw_page_t*p){
@@ -50,7 +60,7 @@ static void intrinsic(const fmw_page_t*p){
         char line[224];
         while(1){if(*q=='\n'||!*q){u32 k=(u32)(q-b);if(k>=sizeof line)k=sizeof line-1;for(u32 j=0;j<k;j++)line[j]=b[j];line[k]=0;text=max(text,fmw_measure_text(line,n->font_px));if(!*q)break;b=q+1;}q++;}
         i32 child=0,number=0;bool inline_text=simple_inline(p,i),row=(n->display==FMW_FLEX&&!n->column)||inline_text;
-        for(u32 j=(u32)i+1;j<p->count;j++)if(p->nodes[j].parent==i&&!p->nodes[j].hidden&&!out_of_flow(&p->nodes[j])){
+        for(i32 j=first_child[i+1];j>=0;j=next_child[j])if(!p->nodes[j].hidden&&!out_of_flow(&p->nodes[j])){
             if(row){child+=natural[j]+(number?n->gap:0)+p->nodes[j].margin_left+p->nodes[j].margin_right;number++;}
             else child=max(child,natural[j]+p->nodes[j].margin_left+p->nodes[j].margin_right);
         }
@@ -99,7 +109,7 @@ static i32 grid_sizes(const fmw_node_t*s,i32 width,i32 gap,i32 items,i32*out){
 }
 static i32 children(const fmw_page_t*,fmw_box_t*,i32,const fmw_node_t*,i32,i32,i32,i32,u32);
 static i32 node(const fmw_page_t*p,fmw_box_t*b,i32 id,i32 x,i32 y,i32 w,i32 parent_height,u32 depth){
-    const fmw_node_t*n=&p->nodes[id];if(n->hidden||depth>16)return 0;
+    const fmw_node_t*n=&p->nodes[id];if(n->hidden||depth>FMW_DEPTH)return 0;
     w=max(1,w);
     i32 pl=min(n->pad[3],max(0,w-1)),pr=min(n->pad[1],max(0,w-pl-1)),pt=n->pad[0],pb=n->pad[2],inside=max(1,w-pl-pr);
     fmw_box_t*q=&b[id];q->x=x;q->y=y;q->w=w;q->valid=1;
@@ -119,7 +129,7 @@ static i32 node(const fmw_page_t*p,fmw_box_t*b,i32 id,i32 x,i32 y,i32 w,i32 pare
     if(n->button&&used)used=max(used,20);
     if(q->text_rows==1&&simple_inline(p,id)&&natural[id]<=w){
         i32 cx=x+pl+fmw_measure_text(n->text,n->font_px),rowh=used;
-        for(u32 j=(u32)id+1;j<p->count;j++)if(p->nodes[j].parent==id&&!p->nodes[j].hidden){
+        for(i32 j=first_child[id+1];j>=0;j=next_child[j])if(!p->nodes[j].hidden){
             i32 cw=natural[j];i32 h=node(p,b,(i32)j,cx,y+pt,cw,0,depth+1);rowh=max(rowh,h);cx+=cw;
         }
         q->h=max(definite,pt+pb+rowh);return max(1,q->h);
@@ -135,7 +145,7 @@ static i32 node(const fmw_page_t*p,fmw_box_t*b,i32 id,i32 x,i32 y,i32 w,i32 pare
      * out-of-flow decoration. */
     if(content_height>content&&content>0&&(n->display==FMW_GRID||(n->display==FMW_FLEX&&!n->column))){
         i32 extra=content_height-content,delta=n->items==FMW_CENTER?extra/2:n->items==FMW_END?extra:0;
-        if(delta){q->text_y+=delta;for(u32 j=(u32)id+1;j<p->count;j++)if(b[j].valid&&p->nodes[j].parent==id&&!out_of_flow(&p->nodes[j]))translate(p,b,(i32)j,0,delta);}
+        if(delta){q->text_y+=delta;for(i32 j=first_child[id+1];j>=0;j=next_child[j])if(b[j].valid&&!out_of_flow(&p->nodes[j]))translate(p,b,(i32)j,0,delta);}
     }
     if(n->pos==FMW_RELATIVE){
         i32 dx=(n->offset_set&(1u<<FMW_LEFT))?off(n,FMW_LEFT,w):(n->offset_set&(1u<<FMW_RIGHT))?-off(n,FMW_RIGHT,w):0;
@@ -145,9 +155,9 @@ static i32 node(const fmw_page_t*p,fmw_box_t*b,i32 id,i32 x,i32 y,i32 w,i32 pare
     return max(1,q->h);
 }
 static i32 children(const fmw_page_t*p,fmw_box_t*b,i32 parent,const fmw_node_t*style,i32 x,i32 y,i32 w,i32 available_h,u32 depth){
-    if(depth>16||w<1)return 0;
+    if(depth>FMW_DEPTH||w<1)return 0;
     i32*ids=child_ids[depth],count=0;
-    for(u32 i=0;i<p->count;i++)if(p->nodes[i].parent==parent&&!p->nodes[i].hidden&&!out_of_flow(&p->nodes[i]))ids[count++]=(i32)i;
+    for(i32 i=first_child[parent+1];i>=0;i=next_child[i])if(!p->nodes[i].hidden&&!out_of_flow(&p->nodes[i]))ids[count++]=(i32)i;
     if(!count)return 0;
     i32 gap=min(style->gap,max(0,w/4)),cy=y;
     if(style->display==FMW_BLOCK||(style->display==FMW_FLEX&&style->column)){
@@ -215,8 +225,8 @@ static i32 children(const fmw_page_t*p,fmw_box_t*b,i32 parent,const fmw_node_t*s
     return cy>y?cy-y-gap:0;
 }
 i32 fmw_layout_viewport(const fmw_page_t*p,i32 width,i32 height,fmw_box_t*boxes){
-    if(!p||!boxes||width<1||height<1)return 0;
-    viewport_h=height;
+    if(!p||!boxes||p->count>FMW_NODES||width<1||height<1)return 0;
+    index_children(p);viewport_h=height;
     k_memset(boxes,0,sizeof(fmw_box_t)*FMW_NODES);
     if(p->root.hidden)return 0;
     intrinsic(p);
@@ -228,7 +238,7 @@ i32 fmw_layout_viewport(const fmw_page_t*p,i32 width,i32 height,fmw_box_t*boxes)
     for(u32 i=0;i<p->count;i++){
         const fmw_node_t*n=&p->nodes[i];if(n->hidden||!out_of_flow(n))continue;
         bool visible=true;u32 depth=0;for(i32 j=n->parent;j>=0;j=p->nodes[j].parent){if(p->nodes[j].hidden){visible=false;break;}depth++;}
-        if(!visible||depth>16)continue;
+        if(!visible||depth>FMW_DEPTH)continue;
         i32 x=0,y=0,w=width,h=height;
         if(n->pos!=FMW_FIXED)for(i32 j=n->parent;j>=0;j=p->nodes[j].parent){
             if(p->nodes[j].pos!=FMW_STATIC&&boxes[j].valid){x=boxes[j].x;y=boxes[j].y;w=boxes[j].w;h=boxes[j].h;break;}
@@ -248,18 +258,18 @@ i32 fmw_layout_viewport(const fmw_page_t*p,i32 width,i32 height,fmw_box_t*boxes)
 }
 i32 fmw_layout(const fmw_page_t*p,i32 width,fmw_box_t*boxes){return fmw_layout_viewport(p,width,768,boxes);}
 /* Stable sibling stacking order (limited CSS stacking-context model). */
-static i32 paint_ids[17][FMW_NODES];
+static i32 paint_ids[FMW_DEPTH+1u][FMW_NODES];
 static void order_children(const fmw_page_t*p,i32 parent,u16*out,u32*used,u32 depth){
-    if(depth>16)return;
+    if(depth>FMW_DEPTH)return;
     i32*ids=paint_ids[depth],count=0;
-    for(u32 i=0;i<p->count;i++)if(p->nodes[i].parent==parent){
+    for(i32 i=first_child[parent+1];i>=0;i=next_child[i]){
         i32 z=p->nodes[i].z_index,j=count++;
         while(j&&p->nodes[ids[j-1]].z_index>z){ids[j]=ids[j-1];j--;}
         ids[j]=(i32)i;
     }
     for(i32 j=0;j<count;j++){i32 id=ids[j];if(*used>=p->count)return;out[(*used)++]=(u16)id;order_children(p,id,out,used,depth+1);}
 }
-void fmw_paint_order(const fmw_page_t*p,u16*out){u32 used=0;order_children(p,-1,out,&used,0);while(used<p->count){out[used]=(u16)used;used++;}}
+void fmw_paint_order(const fmw_page_t*p,u16*out){if(!p||!out||p->count>FMW_NODES)return;index_children(p);u32 used=0;order_children(p,-1,out,&used,0);while(used<p->count){out[used]=(u16)used;used++;}}
 /* Rounded paint clipping, exact enough for bounded integer CSS corners. */
 i32 fmw_corner_inset(i32 row,i32 height,i32 radius){
     if(radius<1||height<1||row<0||row>=height)return 0;

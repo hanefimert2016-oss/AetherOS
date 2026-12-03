@@ -216,7 +216,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
     u32 at=0;
     const char*p=review?"POST ":"GET ";
     const char*middle=browser_mode||review?" HTTP/1.1\r\nHost: ":" HTTP/1.0\r\nHost: ";
-    const char*suffix=review?"\r\nUser-Agent: FalconOS-Codedium/1\r\nAccept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\nContent-Type: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\nAuthorization: Bearer ":browser_mode?"\r\nUser-Agent: FalconOS-Falco/14\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n":"\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
+    const char*suffix=review?"\r\nUser-Agent: FalconOS-Codedium/1\r\nAccept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\nContent-Type: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\nAuthorization: Bearer ":browser_mode?"\r\nUser-Agent: FalconOS-Falco/15\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n":"\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
     char len_header[64]="";
     if(review){char number[16];k_itoa(review->bytes,number,10);k_strcpy(len_header,"\r\nContent-Length: ");k_strcat(len_header,number);k_strcat(len_header,"\r\n\r\n");}
     const char*pieces[]={p,path,middle,host,suffix,review?review->token:"",len_header};
@@ -237,13 +237,24 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
 #endif
     if(stream_begin&&stream_data){result_ok=read_stream();goto end;}
     last_status="HTTPS: incomplete or unsupported HTTP response";
-    static fh_info info;k_memset(&info,0,sizeof info);i32 framing=FH_MORE;u32 started=pit_ms();bool clean_close=false;
+    static fh_info info;k_memset(&info,0,sizeof info);fh_progress progress={0};u32 informational=0;i32 framing=FH_MORE;u32 started=pit_ms();bool clean_close=false;
     for(u32 i=0;i<(browser_mode?16384u:4096u)&&received+1<cap;i++){
         if(pit_ms()-started>60000u){last_status="HTTPS: response time limit";break;}
         int n=br_sslio_read(&SSLIO,result+received,cap-received-1u);
         if(n<1){clean_close=br_ssl_engine_current_state(&CLIENT.eng)==BR_SSL_CLOSED&&br_ssl_engine_last_error(&CLIENT.eng)==0;break;}
         received+=(u32)n;result[received]=0;
-        framing=browser_mode?fh_browser_parse(result,received,&info):fh_parse_expected(result,received,&info,review?201:200);
+        for(;;){
+            framing=browser_mode?fh_browser_progress(result,received,&info,&progress):fh_parse_expected(result,received,&info,review?201:200);
+            if(framing!=FH_INTERIM)break;
+            if(++informational>8||!info.head||info.head>received){framing=FH_BAD;break;}
+            u32 rest=received-info.head;
+            for(u32 j=0;j<rest;j++)result[j]=result[info.head+j];
+            received=rest;result[received]=0;k_memset(&progress,0,sizeof progress);k_memset(&info,0,sizeof info);
+        }
+        if(framing==FH_STATUS){
+            static char status[64];char code[16];k_itoa(info.code,code,10);k_strcpy(status,"HTTPS: server returned HTTP ");k_strcat(status,code);
+            last_status=status;break;
+        }
         if(framing==FH_REDIRECT){k_strcpy(redirect_url,info.location);last_status="HTTPS: redirect";break;}
         if(framing==FH_BAD){
             if(review){
@@ -252,8 +263,10 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
                 else if(info.code==422)last_status="Publish: invalid submission (422)";
                 else if(info.code==429)last_status="Publish: API rate limited (429)";
                 else last_status="Publish: API rejected request or invalid response";
-            }else if(browser_mode&&info.length&&info.len>FH_BROWSER_BODY)last_status="Falco: HTTP body exceeds 4 MiB browser limit";
-            else if(browser_mode&&!info.identity)last_status="Falco: unsupported compressed HTTP encoding";
+            }else if(browser_mode&&info.error==FH_ERR_BODY)last_status="Falco: response length invalid or exceeds 8 MiB";
+            else if(browser_mode&&info.error==FH_ERR_ENCODING)last_status="Falco: server ignored identity encoding; compression unsupported";
+            else if(browser_mode&&info.error==FH_ERR_CHUNK)last_status="Falco: malformed or oversized HTTP chunks";
+            else if(browser_mode&&info.error==FH_ERR_HEADER)last_status="Falco: invalid or oversized HTTP headers (64 KiB)";
             else last_status="HTTPS: invalid HTTP framing or body limit";
             break;
         }

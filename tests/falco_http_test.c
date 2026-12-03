@@ -74,6 +74,27 @@ int main(void){
     assert(fh_media_kind("/film.MP4")==FH_MEDIA_MP4);
     assert(fh_media_kind("/film.mp4/page")==0&&fh_media_kind("/page?x=.mp4")==0);
     assert(fh_media_kind("/sound.aac")==FH_MEDIA_AAC);
+    n=(u32)sprintf(large,"HTTP/1.1 200 OK\r\nX-Big: ");
+    memset(large+n,'x',20000);n+=20000;strcpy(large+n,"\r\nContent-Length: 5\r\n\r\nhello");n+=(u32)strlen(large+n);
+    assert(fh_browser_parse(large,n,&i)==FH_DONE&&i.len==5&&i.head>8192);
+    assert(fh_parse(large,n,&i)==FH_BAD);
+    strcpy(large,"HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx");
+    n=(u32)strlen(large);fh_progress progress={0};
+    assert(fh_browser_progress(large,n,&i,&progress)==FH_INTERIM);
+    u32 skip=i.head;memmove(large,large+skip,n-skip+1);n-=skip;memset(&progress,0,sizeof progress);
+    assert(fh_browser_progress(large,n,&i,&progress)==FH_DONE&&i.len==1);
+    strcpy(large,"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");assert(fh_browser_parse(large,strlen(large),&i)==FH_STATUS&&i.code==403);
+    strcpy(large,"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx");assert(fh_browser_parse(large,strlen(large),&i)==FH_DONE);assert(fh_parse(large,strlen(large),&i)==FH_BAD);
+    strcpy(large,"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nx");assert(fh_browser_parse(large,strlen(large),&i)==FH_BAD);
+    strcpy(large,"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");n=(u32)strlen(large);
+    for(u32 j=0;j<2000;j++){memcpy(large+n,"1\r\nx\r\n",6);n+=6;}
+    strcpy(large+n,"0\r\nX-Test: ok\r\n\r\n");n+=(u32)strlen(large+n);memset(&progress,0,sizeof progress);
+    for(u32 j=1;j<n;j++)assert(fh_browser_progress(large,j,&i,&progress)==FH_MORE);
+    assert(fh_browser_progress(large,n,&i,&progress)==FH_DONE&&i.len==2000&&progress.chunks==2000);
+    assert(fh_browser_finish(large,&n,sizeof large,&i)&&fh_browser_parse(large,n,&i)==FH_DONE&&i.len==2000);
+    u32 bigbody=7u*1024u*1024u;n=(u32)sprintf(large,"HTTP/1.1 200 OK\r\nContent-Length: %u\r\n\r\n",bigbody);memset(large+n,'a',bigbody);n+=bigbody;large[n]=0;
+    assert(fh_browser_parse(large,n,&i)==FH_DONE&&i.len==bigbody);
+    puts("PASS browser 20KiB headers, 103 Early Hints, exact duplicate lengths, status diagnostics, incremental chunks and 7MiB body; strict update parser unchanged");
     puts("PASS: YouTube search URLs and exact native media routing");
     puts("PASS: 3 MiB browser framing, 4 GiB minus 512 stream length, safe search encoding");
     puts("PASS: HTTP exact framing, chunk decoding, binary bytes, secure redirects, authenticated browser EOF and truncation rejection");return 0;

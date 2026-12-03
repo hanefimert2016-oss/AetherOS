@@ -6,13 +6,19 @@
 #define FH_RAW (160u*1024u)
 /* Larger limits are only for read-only browser navigation/resources.
  * Package, publish and OS update parsers retain FH_BODY/FH_RAW. */
-#define FH_BROWSER_BODY (4u*1024u*1024u)
-#define FH_BROWSER_OVERHEAD (256u*1024u)
+#define FH_BROWSER_BODY (8u*1024u*1024u)
+#define FH_BROWSER_OVERHEAD (512u*1024u)
+#define FH_BROWSER_HEADERS (64u*1024u)
+#define FH_MEDIA_RAW (4u*1024u*1024u+256u*1024u)
 #define FH_BROWSER_RAW (FH_BROWSER_BODY+FH_BROWSER_OVERHEAD)
 #define FH_URL 2048u
 #define FH_PATH 1840u
-enum {FH_BAD=-1,FH_MORE=0,FH_DONE=1,FH_REDIRECT=2};
-typedef struct{u32 code,head,len;bool chunked,length,identity;char location[FH_URL];} fh_info;
+enum {FH_BAD=-1,FH_MORE=0,FH_DONE=1,FH_REDIRECT=2,FH_INTERIM=3,FH_STATUS=4};
+enum {FH_ERR_NONE,FH_ERR_HEADER,FH_ERR_ENCODING,FH_ERR_BODY,FH_ERR_CHUNK};
+typedef struct{u32 code,head,len,error;bool chunked,length,identity;char location[FH_URL];} fh_info;
+typedef struct{u32 at,total,chunks,trailer_start;bool trailers,header_done;} fh_progress;
+/* The caller resets state and info after an informational response. */
+i32 fh_browser_progress(const char*,u32,fh_info*,fh_progress*);
 i32 fh_headers(const char*,u32,fh_info*);
 i32 fh_parse(const char*,u32,fh_info*);
 i32 fh_browser_headers(const char*,u32,fh_info*);
