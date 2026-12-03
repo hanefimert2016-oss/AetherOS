@@ -315,6 +315,7 @@ bool falco_aac_isolated(const faac_request*r,const u8*p,faac_result*out){
 extern const u8 _binary_falco_js_worker_bin_start[],_binary_falco_js_worker_bin_end[];
 static bool read_js(const void*data,void*ctx){
     const fj_output*out=data;fj_output*result=ctx;
+    if(out->status==FJ_FAILED&&out->failure>=1u&&out->failure<=7u){result->status=FJ_FAILED;result->failure=out->failure;return true;}
     if(out->status==FJ_NEED_MODULE){
         u32 n=0;while(n<sizeof out->missing&&out->missing[n])n++;
         if(!n||n>=sizeof out->missing)return false;

@@ -7,8 +7,9 @@
 #define FJ_TLS (FI_WORK-4096u)
 #define FJ_OK 0x464a534fu
 #define FJ_NEED_MODULE 0x464a4d4fu
+#define FJ_FAILED 0x464a4641u
 #define FJ_OUTPUT (13u*1024u*1024u)
-#define FJ_MODULES 12u
+#define FJ_MODULES 24u
 #define FJ_MODULE_URL 2048u
 #define FJ_MODULE_POOL (1024u*1024u)
 typedef struct {unsigned offset,size;char url[FJ_MODULE_URL];} fj_module;
@@ -22,5 +23,5 @@ typedef struct {
     fj_module modules[FJ_MODULES];
     char pool[FJ_MODULE_POOL];
 } fj_input;
-typedef struct {unsigned status;char missing[FJ_MODULE_URL];fj_page page;} fj_output;
+typedef struct {unsigned status,failure;char missing[FJ_MODULE_URL];fj_page page;} fj_output;
 #endif

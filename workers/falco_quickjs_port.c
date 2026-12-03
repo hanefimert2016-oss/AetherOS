@@ -15,11 +15,17 @@ static int interrupted(JSContext*rt,void*opaque){(void)rt;quota*q=opaque;return 
 static int prop(JSContext*c,JSValue o,const char*k,const char*v){return JS_SetPropertyStr(c,o,k,JS_NewString(c,v));}
 static const char bootstrap[]=
  "(function(nodes){"
- " for(const e of nodes){ Object.defineProperty(e,'innerText',{get(){return this.textContent},set(v){this.textContent=String(v)}}); e.classList=Object.freeze({contains:x=>e.className.split(/\\s+/).includes(String(x))}); e.getAttribute=x=>x==='id'?e.id:x==='class'?e.className:x==='hidden'?(e.hidden?'':null):null; e.hasAttribute=x=>e.getAttribute(x)!==null; }"
+ " const proto=Object.create(Object.prototype);"
+ " Object.defineProperties(proto,{innerText:{get(){return this.textContent},set(v){this.textContent=String(v)}},"
+ " nodeName:{get(){return this.tagName.toUpperCase()}},nodeType:{get(){return 1}},"
+ " classList:{get(){const e=this;return Object.freeze({contains:x=>e.className.split(/\\s+/).includes(String(x))})}}});"
+ " proto.getAttribute=function(x){return x==='id'?this.id:x==='class'?this.className:x==='hidden'?(this.hidden?'':null):null};"
+ " proto.hasAttribute=function(x){return this.getAttribute(x)!==null};"
+ " const setProto=Object.setPrototypeOf;for(const e of nodes)setProto(e,proto);"
  " const matches=(e,q)=>q.startsWith('#')?e.id===q.slice(1):q.startsWith('.')?e.className.split(/\\s+/).includes(q.slice(1)):e.tagName.toLowerCase()===q.toLowerCase();"
  " const doc={readyState:'complete',addEventListener(type,fn){if(type==='DOMContentLoaded'&&typeof fn==='function')Promise.resolve().then(()=>fn({type}))},getElementById(id){return nodes.find(e=>e.id===String(id))??null},"
  " querySelector(q){return nodes.find(e=>matches(e,String(q)))??null},"
- " querySelectorAll(q){return nodes.filter(e=>matches(e,String(q)))}};"
+ " querySelectorAll(q){return nodes.filter(e=>matches(e,String(q)))},getElementsByTagName(q){q=String(q).toLowerCase();return nodes.filter(e=>q==='*'||e.tagName.toLowerCase()===q)},getElementsByClassName(q){q=String(q).trim();return q?nodes.filter(e=>q.split(/\\s+/).every(x=>e.classList.contains(x))):[]}};"
  " Object.defineProperty(globalThis,'document',{value:Object.freeze(doc),writable:false,configurable:false}); Object.defineProperty(globalThis,'window',{value:globalThis,writable:false,configurable:false});"
  "})(globalThis.__falcoNodes); delete globalThis.__falcoNodes;";
 /* Return success only after all bounded results are extracted. No JS object
@@ -93,6 +99,7 @@ static JSModuleDef* load_module(JSContext*c,const char*name,void*opaque){
 }
 static int eval_graph(page*p,const char*source,size_t size,int module,const char*name,const fj_input*in,fj_output*out){
  if(!p||p->count>MAX_DOM||!source||size>(in?FJ_MODULE_POOL:MAX_SOURCE))return 0;
+ if(out)out->failure=1;
  JSRuntime*rt=JS_NewRuntime();if(!rt)return 0;
  JS_SetMemoryLimit(rt,5u*1024u*1024u);JS_SetMaxStackSize(rt,128u*1024u);
  quota q={1000};JS_SetInterruptHandler(rt,interrupted,&q);
@@ -100,6 +107,7 @@ static int eval_graph(page*p,const char*source,size_t size,int module,const char
  graph_ctx graph={in,out};if(module)JS_SetModuleLoaderFunc(rt,normalize_module,load_module,&graph);
  int ok=0;JSValue global=JS_GetGlobalObject(c),nodes=JS_NewArray(c),result=JS_UNDEFINED;
  static page staged;staged=*p;
+ if(out)out->failure=2;
  if(JS_IsException(nodes))goto done;
  for(unsigned i=0;i<p->count;i++){
     JSValue e=JS_NewObject(c);
@@ -108,20 +116,25 @@ static int eval_graph(page*p,const char*source,size_t size,int module,const char
     if(JS_SetPropertyUint32(c,nodes,i,e)<0)goto done;
  }
  if(JS_SetPropertyStr(c,global,"__falcoNodes",JS_DupValue(c,nodes))<0)goto done;
+ if(out)out->failure=3;
  result=JS_Eval(c,bootstrap,sizeof bootstrap-1,"falco-dom.js",JS_EVAL_TYPE_GLOBAL);
  if(JS_IsException(result))goto done;
  JS_FreeValue(c,result);
+ if(out)out->failure=4;
  if(module){
   result=JS_Eval(c,source,size,name,JS_EVAL_TYPE_MODULE|JS_EVAL_FLAG_COMPILE_ONLY);
   if(JS_IsException(result))goto done;
   set_meta(c,JS_VALUE_GET_PTR(result),name);
+  if(out)out->failure=5;
   result=JS_EvalFunction(c,result);
  }else result=JS_Eval(c,source,size,name,JS_EVAL_TYPE_GLOBAL);
  if(JS_IsException(result))goto done;
+ if(out)out->failure=6;
  JSContext*job_ctx=NULL;int job=0;
  for(unsigned i=0;i<128;i++){job=JS_ExecutePendingJob(rt,&job_ctx);if(job<=0)break;}
  if(job!=0)goto done;
  if(module&&JS_IsPromise(result)&&JS_PromiseState(c,result)!=JS_PROMISE_FULFILLED)goto done;
+ if(out)out->failure=7;
  for(unsigned i=0;i<p->count;i++){
     JSValue e=JS_GetPropertyUint32(c,nodes,i),v=JS_GetPropertyStr(c,e,"textContent");
     size_t n=0;const char*str=JS_ToCStringLen(c,&n,v);
@@ -132,7 +145,7 @@ static int eval_graph(page*p,const char*source,size_t size,int module,const char
     JS_FreeCString(c,str);JS_FreeValue(c,v);JS_FreeValue(c,e);
  }
  if(out&&out->missing[0])goto done;
- *p=staged;ok=1;
+ *p=staged;ok=1;if(out)out->failure=0;
 done:
  if(!ok){JSValue exc=JS_GetException(c);JS_FreeValue(c,exc);}
  JS_FreeValue(c,result);JS_FreeValue(c,nodes);JS_FreeValue(c,global);JS_FreeContext(c);JS_FreeRuntime(rt);
@@ -145,13 +158,14 @@ static int eval_page(page*p,const char*s,size_t n,int module){return eval_graph(
 __attribute__((section(".text.entry"),used,noreturn)) void falco_js_entry(void){
     const fj_input*in=(const fj_input*)(uintptr_t)(FI_BASE+FI_INPUT);
     fj_output*out=(fj_output*)(uintptr_t)(FI_BASE+FJ_OUTPUT);
-    out->status=0;out->missing[0]=0;
+    out->status=0;out->failure=0;out->missing[0]=0;
     if(in->size<=FJ_SOURCE_MAX&&in->page.count<=FJ_NODES&&in->module_count<=FJ_MODULES&&in->pool_used<=FJ_MODULE_POOL&&in->external_root<=1u&&in->module<=1u){
         out->page=in->page;const char*s=in->source;size_t n=in->size;
         if(in->external_root&&in->module_count&&in->modules[0].offset==0&&in->modules[0].size<=in->pool_used){s=in->pool;n=in->modules[0].size;}
         else if(in->external_root)n=0;
         if(n&&eval_graph(&out->page,s,n,in->module,in->root[0]?in->root:"https://falco.invalid/page.js",in,out))out->status=FJ_OK;
         else if(out->missing[0])out->status=FJ_NEED_MODULE;
+        else if(out->failure>=1&&out->failure<=7)out->status=FJ_FAILED;
     }
     __asm__ volatile("mov $2,%%eax; int $0x80; ud2":::"rax","memory");
     __builtin_unreachable();
@@ -188,6 +202,11 @@ int main(void){
  out.missing[0]=0;strcpy(in.modules[0].url,"https://cdn.example/app/dep.js");in.modules[0].size=sizeof dep-1;in.pool_used=sizeof dep-1;in.module_count=1;memcpy(in.pool,dep,sizeof dep);
  if(!eval_graph(&p,root,sizeof root-1,1,in.root,&in,&out)||strcmp(p.nodes[0].text,"42")||out.missing[0])return 1;
  puts("PASS bounded external module graph, relative URL normalization and missing-module IPC");
+ static page heavy;heavy.count=MAX_DOM;
+ for(unsigned i=0;i<heavy.count;i++){strcpy(heavy.nodes[i].tag,"div");strcpy(heavy.nodes[i].klass,"content item");snprintf(heavy.nodes[i].id,sizeof heavy.nodes[i].id,"node-%u",i);strcpy(heavy.nodes[i].text,"old");}
+ const char modern[]="const nodes=document.getElementsByClassName('content item'); if(nodes.length!==2048)throw Error('count'); const e=document.getElementById('node-2047'); if(!e.classList.contains('item')||e.nodeType!==1||e.nodeName!=='DIV')throw Error('DOM'); e.innerText='heavy page ready';";
+ if(!eval_graph(&heavy,modern,sizeof modern-1,1,in.root,&in,&out)||strcmp(heavy.nodes[MAX_DOM-1].text,"heavy page ready")){fprintf(stderr,"heavy DOM graph failed at stage %u\n",out.failure);return 1;}
+ puts("PASS 2048-node DOM module, shared prototype, class and tag queries");
  return 0;
 }
 

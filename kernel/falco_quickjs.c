@@ -78,16 +78,25 @@ static bool sri_matches(const char*integrity,const char*src,u32 n){
     }
     return false;
 }
+static bool module_fail(const char*reason){
+#ifdef FALCON_QEMU_BROWSER_TEST
+    const char*tag="\nFALCO:MODULE-FAIL ";while(*tag)outb(0xe9,(u8)*tag++);
+    while(*reason)outb(0xe9,(u8)*reason++);outb(0xe9,'\n');
+#else
+    (void)reason;
+#endif
+    return false;
+}
 static bool add_module(fmw_page_t*p,const char*url,const char*integrity,fmw_module_resource_fn load,void*ctx){
-    if(!load||!url||job.module_count>=FJ_MODULES||job.pool_used>=FJ_MODULE_POOL-1u)return false;
+    if(!load||!url||job.module_count>=FJ_MODULES||job.pool_used>=FJ_MODULE_POOL-1u)return module_fail("graph capacity");
     for(u32 j=0;j<job.module_count;j++)if(!k_strcmp(job.modules[j].url,url))return false;
     if(p->resources_loaded+p->resources_failed>=FMW_RESOURCES||p->resource_bytes>=FMW_RESOURCE_TOTAL)return false;
     u32 cap=FJ_MODULE_POOL-job.pool_used,remaining=FMW_RESOURCE_TOTAL-p->resource_bytes+1u;
     if(cap>remaining)cap=remaining;
     char*dst=job.pool+job.pool_used;i32 n=load(ctx,url,dst,cap);
-    if(n<=0||(u32)n>=cap){p->resources_failed++;p->script_failed++;return false;}
+    if(n<=0||(u32)n>=cap){p->resources_failed++;p->script_failed++;return module_fail("HTTPS MIME CORS or transfer");}
     for(i32 k=0;k<n;k++)if(!dst[k]){p->resources_failed++;p->script_failed++;return false;}
-    if(!sri_matches(integrity,dst,(u32)n)){p->resources_failed++;p->script_failed++;return false;}
+    if(!sri_matches(integrity,dst,(u32)n)){p->resources_failed++;p->script_failed++;return module_fail("integrity");}
     dst[n]=0;
     fj_module*m=&job.modules[job.module_count++];m->offset=job.pool_used;m->size=(u32)n;
     bounded(m->url,sizeof m->url,url);job.pool_used+=(u32)n+1u;
@@ -103,7 +112,11 @@ bool fmw_quickjs_graph(fmw_page_t*p,const char*base,const char*ref,const char*so
     if(external){job.external_root=1;if(!add_module(p,url,integrity,load,ctx))return false;}
     for(u32 attempt=0;attempt<=FJ_MODULES;attempt++){
         k_memset(&result,0,sizeof result);
-        if(!falco_quickjs_isolated(&job,&result))return false;
+        if(!falco_quickjs_isolated(&job,&result))return module_fail("sandbox or budget");
+        if(result.status==FJ_FAILED){
+            const char*stages[]={"unknown","runtime memory","DOM objects","DOM bootstrap","module compile/import","module evaluation","promise jobs","DOM extraction"};
+            return module_fail(stages[result.failure<=7u?result.failure:0u]);
+        }
         if(result.status==FJ_OK){
             if(!apply(p))return false;
             if(external)p->module_loaded++;
