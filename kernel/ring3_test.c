@@ -292,6 +292,18 @@ bool falco_mp3_isolated(const fm3_request*r,const u8*p,fm3_result*out){
  if(!r||!p||!out||r->magic!=FM3_MAGIC||!r->size||r->size>FM3_INPUT)return false;
  return worker_run(_binary_falco_image_worker_bin_start,_binary_falco_image_worker_bin_end,FI_TEXT,r,sizeof *r,p,r->size,sizeof *out,0,read_mp3,out)&&out->consumed<=r->size;
 }
+#include "../workers/falco_avc_aac_abi.h"
+typedef struct{u8*rgb;u32 w,h;} avc_copy;
+static bool read_avc(const void*p,void*ctx){const favc_result*r=p;avc_copy*c=ctx;if(r->status!=FAVC_OK||r->width!=c->w||r->height!=c->h)return false;k_memcpy(c->rgb,r->rgb565,c->w*c->h*2u);return true;}
+bool falco_avc_isolated(const favc_request*r,const u8*p,u8*out){
+ if(!r||!p||!out||r->magic!=FAVC_MAGIC||!r->bytes||r->bytes>FAVC_INPUT||!r->w||r->w>320||!r->h||r->h>180||r->target>31)return false;
+ avc_copy c={out,r->w,r->h};return worker_run(_binary_falco_image_worker_bin_start,_binary_falco_image_worker_bin_end,FI_TEXT,r,sizeof *r,p,r->bytes,sizeof(favc_result),0,read_avc,&c);
+}
+static bool read_aac(const void*p,void*ctx){const faac_result*r=p;if(r->status!=FAAC_OK||!r->consumed||r->consumed>FAVC_INPUT||r->last_offset>=r->consumed||!r->frames||r->frames>FAAC_MAX_FRAMES)return false;k_memcpy(ctx,r,sizeof *r);return true;}
+bool falco_aac_isolated(const faac_request*r,const u8*p,faac_result*out){
+ if(!r||!p||!out||r->magic!=FAAC_MAGIC||!r->bytes||r->bytes>FAVC_INPUT)return false;
+ return worker_run(_binary_falco_image_worker_bin_start,_binary_falco_image_worker_bin_end,FI_TEXT,r,sizeof *r,p,r->bytes,sizeof *out,0,read_aac,out)&&out->consumed<=r->bytes;
+}
 #ifdef FALCON_QUICKJS_WORKER
 #include "../workers/falco_js_abi.h"
 extern const u8 _binary_falco_js_worker_bin_start[],_binary_falco_js_worker_bin_end[];

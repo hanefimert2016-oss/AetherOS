@@ -38,9 +38,13 @@ extern struct falcon_boot_devices falcon_boot_devices;
 extern u32 falcon_power_hints;
 extern struct falcon_boot_telemetry falcon_telemetry;
 #include "../workers/falco_mp3_abi.h"
+#include "../workers/falco_avc_aac_abi.h"
+#include "../workers/falco_adts.h"
 #ifdef FALCON_IMAGE_WORKER
 extern bool falco_mp3_isolated(const fm3_request*,const u8*,fm3_result*);
 extern bool falco_jpeg565_isolated(const u8*,u32,u8*,u32,u32);
+extern bool falco_avc_isolated(const favc_request*,const u8*,u8*);
+extern bool falco_aac_isolated(const faac_request*,const u8*,faac_result*);
 #endif
 #include "winpack.h"
 #include "version.h"
@@ -4222,7 +4226,7 @@ static bool browser_download_requested;
 typedef struct{char path[56];u32 expected,received;bool opened,small;} web_stream_t;
 static bool web_stream_start(u32 length,void*context){
     web_stream_t*s=context;
-    if(length<=FH_BODY&&!media_suffix(s->path,".fvid")&&!media_suffix(s->path,".wav")&&!media_suffix(s->path,".mp3")&&!media_suffix(s->path,".mp4")){s->small=true;return false;} /* fall back to small-file pipeline */
+    if(length<=FH_BODY&&!media_suffix(s->path,".fvid")&&!media_suffix(s->path,".wav")&&!media_suffix(s->path,".mp3")&&!media_suffix(s->path,".mp4")&&!media_suffix(s->path,".aac")){s->small=true;return false;} /* fall back to small-file pipeline */
     s->expected=length;s->received=0;s->opened=lfs_begin(s->path,length);return s->opened;
 }
 static bool web_stream_write(const u8*p,u32 n,void*context){
@@ -5056,11 +5060,15 @@ static fmp4_movie mp4_movie;
 #endif
 #ifdef FALCON_IMAGE_WORKER
 static fm3_request mp3_request;
-static fm3_result mp3_result;
+static union {fm3_result mp3;faac_result aac;} compressed_audio;
+#define mp3_result compressed_audio.mp3
+#define aac_result compressed_audio.aac
+static u32 aac_preroll;
+static bool media_aac;
 static u8 mp3_input[FM3_INPUT];
 #endif
 static i32 media_owner=-1;
-static const char*media_message="Open .fvid, MJPEG .mp4, .mp3 or PCM .wav from Files";
+static const char*media_message="Open MP4 (MJPEG/AVC), AAC, MP3, WAV or FVID";
 static bool media_suffix(const char*p,const char*suf){
  if(!p||!suf)return false;i32 n=k_strlen(p),m=k_strlen(suf);if(n<m)return false;
  return k_strcmp(p+n-m,suf)==0;
@@ -5082,7 +5090,12 @@ static bool media_read(const char*p,u32 offset,u8*out,u32 n){
 #ifdef FALCON_IMAGE_WORKER
 static bool media_mp4_read(void*ctx,u32 at,u8*p,u32 n){return media_read((const char*)ctx,at,p,n);}
 static bool media_mp4_frame(const char*path,u32 id){
- if(id>=mp4_movie.count)return false;fmp4_sample sample=mp4_movie.sample[id];
+ if(id>=mp4_movie.count)return false;
+ if(mp4_movie.codec==FMP4_AVC){
+  u32 n=0,target=0;if(!fmp4_avc_group(&mp4_movie,media_mp4_read,(void*)path,id,media_samples,sizeof media_samples,&n,&target))return false;
+  favc_request r={FAVC_MAGIC,n,target,mp4_movie.w,mp4_movie.h};return falco_avc_isolated(&r,media_samples,media_frame);
+ }
+ fmp4_sample sample=mp4_movie.sample[id];
  if(sample.bytes>sizeof media_samples||!media_read(path,sample.at,media_samples,sample.bytes))return false;
  return falco_jpeg565_isolated(media_samples,sample.bytes,media_frame,mp4_movie.w,mp4_movie.h);
 }
@@ -5091,7 +5104,7 @@ static void media_wallpaper_clear(void){media_background=false;}
 void media_reset(void){
  media_background=media_video_play=media_audio_play=media_audio_wait=media_mp3=mp3_decoded=media_mp4=false;
  media_video_path[0]=media_audio_path[0]=0;media_frame_id=0xffffffffu;media_owner=-1;
- media_message="Open .fvid, MJPEG .mp4, .mp3 or PCM .wav from Files";
+ media_message="Open MP4 (MJPEG/AVC), AAC, MP3, WAV or FVID";
 }
 static bool media_open_path(const char*p,bool wallpaper){
  u32 len;if(!p||!media_length(p,&len)||!len){files_action_status="Media file missing or unsupported store";return false;}
@@ -5100,10 +5113,10 @@ static bool media_open_path(const char*p,bool wallpaper){
  #ifdef FALCON_IMAGE_WORKER
  if(media_suffix(p,".mp4")){
   media_audio_play=false;media_video_play=false;media_background=false;media_video_path[0]=0;media_mp4=false;
-  if(!fmp4_parse(media_mp4_read,(void*)p,len,&mp4_movie)||!media_mp4_frame(p,0)){files_action_status="MP4 requires local MJPEG, constant 1-24fps, up to 320x180; AVC/AAC unsupported";return false;}
+  if(!fmp4_parse(media_mp4_read,(void*)p,len,&mp4_movie)||!media_mp4_frame(p,0)){files_action_status="MP4 needs MJPEG or H264 Baseline, 1-24fps, <=320x180";return false;}
   media_mp4=true;media_video=(fvid_info){mp4_movie.w,mp4_movie.h,mp4_movie.fps,mp4_movie.count,0};
   k_strcpy(media_video_path,p);media_frame_id=0;media_epoch=pit_ms();media_pause=0;media_video_play=true;media_background=wallpaper;media_owner=SET.active_user;
-  media_message="MP4 Motion JPEG | silent native video | isolated decoder";files_action_status=wallpaper?"MP4 video wallpaper enabled":"MP4 MJPEG opened";
+  media_message=mp4_movie.codec==FMP4_AVC?"MP4 H264 Baseline | bounded GOP | silent video":"MP4 Motion JPEG | silent native video";files_action_status=wallpaper?"MP4 video wallpaper enabled":"Native MP4 opened";
   if(!wallpaper)apps_open(12);return true;
  }
 #endif
@@ -5117,7 +5130,14 @@ static bool media_open_path(const char*p,bool wallpaper){
   if(!wallpaper)apps_open(12);return true;
  }
  #ifdef FALCON_IMAGE_WORKER
+ if(!wallpaper&&media_suffix(p,".aac")){
+  u32 frame,rate,channels;if(!falco_adts_header(media_header,n,&frame,&rate,&channels)||frame>len){files_action_status="Expected AAC-LC ADTS 44.1/48 kHz mono/stereo";return false;}
+  media_aac=true;media_mp3=false;media_audio.bytes=len;media_audio.channels=2;media_audio.offset=0;aac_preroll=0;
+  k_strcpy(media_audio_path,p);media_audio_pos=0;media_audio_wait=false;media_audio_play=true;media_owner=SET.active_user;
+  media_video_path[0]=0;media_background=false;media_message="AAC-LC ADTS | isolated decoder | AC97/HDA";apps_open(12);return true;
+ }
  if(!wallpaper&&media_suffix(p,".mp3")){
+  media_aac=false;
   media_mp3=true;mp3_decoded=false;media_audio.bytes=len;media_audio.channels=2;media_audio.offset=0;
   k_memset(&mp3_request,0,sizeof mp3_request);mp3_request.magic=FM3_MAGIC;mp3_request.reset=1;
   k_strcpy(media_audio_path,p);media_audio_pos=0;media_audio_wait=false;media_audio_play=true;media_owner=SET.active_user;
@@ -5127,7 +5147,11 @@ static bool media_open_path(const char*p,bool wallpaper){
  }
 #endif
  if(!wallpaper&&media_suffix(p,".wav")){
-  media_mp3=false;media_video_path[0]=0;media_background=false;
+  media_mp3=false;
+#ifdef FALCON_IMAGE_WORKER
+  media_aac=false;
+#endif
+  media_video_path[0]=0;media_background=false;
   fwav_info info;if(!fwav_parse(media_header,n,len,&info)){files_action_status="Only exact RIFF PCM 48 kHz 16-bit mono/stereo supported";return false;}
   media_audio=info;k_strcpy(media_audio_path,p);media_audio_pos=0;media_audio_wait=false;media_audio_play=true;media_owner=SET.active_user;
   media_message="WAV PCM | Space pause/resume | AC97/HDA output";
@@ -5142,6 +5166,15 @@ void media_tick(void){
  media_audio_wait=false;
  if(media_audio_pos>=media_audio.bytes){media_audio_play=false;media_message=media_mp3&&!mp3_decoded?"No decodable MP3 samples":"Audio playback completed";return;}
 #ifdef FALCON_IMAGE_WORKER
+ if(media_aac){
+  u32 begin=media_audio_pos?aac_preroll:0,n=media_audio.bytes-begin;if(n>sizeof media_samples)n=sizeof media_samples;
+  faac_request r={FAAC_MAGIC,n,media_audio_pos!=0};
+  if(!media_read(media_audio_path,begin,media_samples,n)||!falco_aac_isolated(&r,media_samples,&aac_result)||begin+aac_result.consumed<=media_audio_pos){
+   media_audio_play=false;media_message="AAC malformed, unsupported or sandbox refused";return;}
+  aac_preroll=begin+aac_result.last_offset;media_audio_pos=begin+aac_result.consumed;
+  if(!audio_pcm_play((const u8*)aac_result.pcm,aac_result.frames*4u,2)){media_audio_play=false;media_message=audio_pcm_status();return;}
+  media_audio_wait=true;return;
+ }
  if(media_mp3){
   u32 n=media_audio.bytes-media_audio_pos;if(n>sizeof mp3_input)n=sizeof mp3_input;
   mp3_request.size=n;mp3_request.final=(n==media_audio.bytes-media_audio_pos);
@@ -5461,7 +5494,7 @@ static void files_prepare_pkg(const char *path){
     shfs_ent_t *file=path&&path[0]?shfs_lookup(path):NULL;
     if(!path||!path[0]){files_action_status="Select a file first";return;}
     if(file&&file->is_dir){k_strcpy(files_root,path);files_scroll=0;files_selected[0]=0;files_filter[0]=0;files_filter_len=0;files_search_mode=false;files_action_status="Folder opened | Backspace: parent";return;}
-    if(media_suffix(path,".fvid")||media_suffix(path,".wav")||media_suffix(path,".mp3")||media_suffix(path,".mp4")){(void)media_open_path(path,false);return;}
+    if(media_suffix(path,".fvid")||media_suffix(path,".wav")||media_suffix(path,".mp3")||media_suffix(path,".mp4")||media_suffix(path,".aac")){(void)media_open_path(path,false);return;}
     if(!file||!market_validate_app_pkg(file->data,file->len)){
         if(suffix_exe(path)){files_action_status="Windows executable | F5 opens WinPack (package only)";return;}
         if(lfs_exists(path)){files_action_status="Large disk file | F6 verifies SHA-256 | Windows packages are not runnable";return;}

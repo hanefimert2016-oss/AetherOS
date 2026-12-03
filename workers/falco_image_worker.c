@@ -1,6 +1,9 @@
 /* Wuffs 0.4 alpha decoder. The library is linked ONLY in a CPL3 binary. */
 #include "falco_image_abi.h"
 #include "falco_mp3_decode.h"
+#include "falco_avc_aac_abi.h"
+int falco_avc_decode(const favc_request*,const unsigned char*,favc_result*);
+int falco_aac_decode(const faac_request*,const unsigned char*,faac_result*);
 #define WUFFS_IMPLEMENTATION
 #define WUFFS_CONFIG__STATIC_FUNCTIONS
 #define WUFFS_CONFIG__AVOID_CPU_ARCH
@@ -84,14 +87,29 @@ void*memmove(void*d,const void*s,size_t n){uint8_t*a=d;const uint8_t*b=s;if((uin
 void*memset(void*d,int v,size_t n){uint8_t*a=d;while(n--)*a++=(uint8_t)v;return d;}
 int memcmp(const void*a,const void*b,size_t n){const uint8_t*x=a,*y=b;for(size_t i=0;i<n;i++)if(x[i]!=y[i])return (int)x[i]-y[i];return 0;}
 size_t strlen(const char*s){size_t n=0;while(s[n])n++;return n;}
-void*malloc(size_t n){(void)n;return NULL;}
-void*calloc(size_t a,size_t b){(void)a;(void)b;return NULL;}
-void*realloc(void*p,size_t n){(void)p;(void)n;return NULL;}
-void free(void*p){(void)p;}
+/* Codec-only bounded heap in the disposable worker arena. */
+typedef struct heap_block {size_t bytes;struct heap_block*next,*prev;unsigned free,magic;} heap_block;
+static heap_block*heap;
+void abort(void);
+static void heap_init(void){if(heap)return;heap=(void*)(uintptr_t)(FI_BASE+FI_WORK);heap->bytes=FI_WORK_BYTES-sizeof *heap;heap->next=heap->prev=0;heap->free=1;heap->magic=0x48454150u;}
+void*malloc(size_t n){
+ if(!n)n=1;if(n>FI_WORK_BYTES-64)return NULL;n=(n+15u)&~(size_t)15u;heap_init();
+ for(heap_block*b=heap;b;b=b->next)if(b->free&&b->bytes>=n){
+  if(b->bytes-n>=sizeof *b+16){heap_block*r=(void*)((char*)(b+1)+n);r->bytes=b->bytes-n-sizeof *r;r->free=1;r->magic=0x48454150u;r->prev=b;r->next=b->next;if(r->next)r->next->prev=r;b->next=r;b->bytes=n;}
+  b->free=0;return b+1;
+ }return NULL;
+}
+static heap_block*heap_check(void*p){uintptr_t v=(uintptr_t)p;if(v<FI_BASE+FI_WORK+sizeof(heap_block)||v>=FI_BASE+FI_WORK+FI_WORK_BYTES||(v&15u))abort();heap_block*b=(heap_block*)p-1;if(b->magic!=0x48454150u||b->free)abort();return b;}
+static void merge(heap_block*b){heap_block*r=b->next;if(!r||!r->free)return;b->bytes+=sizeof *r+r->bytes;b->next=r->next;if(b->next)b->next->prev=b;r->magic=0;}
+void free(void*p){if(!p)return;heap_block*b=heap_check(p);b->free=1;merge(b);if(b->prev&&b->prev->free)merge(b->prev);}
+void*calloc(size_t a,size_t b){if(b&&a>SIZE_MAX/b)return NULL;size_t n=a*b;void*p=malloc(n);if(p)memset(p,0,n);return p;}
+void*realloc(void*p,size_t n){if(!p)return malloc(n);if(!n){free(p);return NULL;}heap_block*b=heap_check(p);if(n<=b->bytes)return p;void*q=malloc(n);if(!q)return NULL;memcpy(q,p,b->bytes);free(p);return q;}
 void abort(void){__asm__ volatile("ud2");__builtin_unreachable();}
 __attribute__((section(".text.entry"),used,noreturn)) void falco_image_entry(void){
     const fm3_request*r=(const fm3_request*)(uintptr_t)(FI_BASE+FI_INPUT);
     if(r->magic==FM3_MAGIC)falco_mp3_decode(r,(const uint8_t*)(r+1),(fm3_result*)(uintptr_t)(FI_BASE+FI_OUTPUT));
+    else if(r->magic==FAVC_MAGIC){const favc_request*q=(const void*)r;falco_avc_decode(q,(const uint8_t*)(q+1),(favc_result*)(uintptr_t)(FI_BASE+FI_OUTPUT));}
+    else if(r->magic==FAAC_MAGIC){const faac_request*q=(const void*)r;falco_aac_decode(q,(const uint8_t*)(q+1),(faac_result*)(uintptr_t)(FI_BASE+FI_OUTPUT));}
     else decode((const fi_input*)(uintptr_t)(FI_BASE+FI_INPUT),(fi_output*)(uintptr_t)(FI_BASE+FI_OUTPUT),(uint8_t*)(uintptr_t)(FI_BASE+FI_WORK));
     __asm__ volatile("mov $2,%%eax; int $0x80; ud2":::"rax","memory");
     __builtin_unreachable();

@@ -1,0 +1,3 @@
+# Build 69 codec candidate
+
+Adds native bounded H.264 Baseline MP4 video (no B frames, integer 1–24 fps, up to 320×180, 32-sample GOP/96KB input), and AAC-LC ADTS mono/stereo 44.1/48 kHz audio using h264bsd and Helix in the existing isolated CPL3 worker. AAC is separate local audio, not synchronized MP4 audio. No WebM, VP9, AV1, MSE or full YouTube playback. Exact upstream revisions and blob hashes pinned; h264bsd Apache/MIT, Helix RPSL/RCSL (license review needed before distribution), no Linux kernel. Host tests exercise real FFmpeg-produced H264 and AAC samples; native worker and physical output still require validation. Physical HDA, VMD runtime I/O and live battery limits from Build68 apply.
