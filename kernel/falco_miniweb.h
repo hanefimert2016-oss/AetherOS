@@ -4,7 +4,8 @@
 #define FALCO_MINIWEB_H
 #include "falcon.h"
 #define FMW_NODES 6144
-#define FMW_STYLES 12288
+#define FMW_STYLES 65535u
+#define FMW_CSS_POOL (12u*1024u*1024u)
 #define FMW_DEPTH 80u
 #define FMW_HTML_LIMIT (8u*1024u*1024u+1u)
 #define FMW_RESOURCE_LIMIT (4u*1024u*1024u)

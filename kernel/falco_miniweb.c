@@ -519,21 +519,18 @@ static void declarations(fmw_node_t*n,const char*data,u32 len){
 static u64 atom_bit(char kind,const char*b,const char*e){
     u32 h=(u8)kind+2166136261u;while(b<e)h=(h^(u8)low(*b++))*16777619u;return 1ull<<(h&63u);
 }
+static const char*selector_end(const char*,const char*,char);
 static u64 selector_filter(const char*s){
-    const char*last=s;for(const char*p=s;*p;p++)if(space(*p)||*p=='>')last=p+1;
-    if(!*last)return 0;
-    for(const char*q=s;*q;q++)if(*q=='['||*q==':'||*q=='('||*q=='+'||*q=='~')return 0;
-    const char*p=last;char kind='t';
-    if(*p=='*')p++;
-    else if(alpha(*p)){
-        const char*b=p;while(alpha(*p)||(*p>='0'&&*p<='9')||*p=='-')p++;
-        if(p>b&&!*p)return atom_bit('t',b,p);
+    const char*end=s+k_strlen(s),*last=s;
+    for(const char*q=s;q<end;){
+        while(q<end&&(space(*q)||*q=='>'||*q=='+'||*q=='~'))q++;
+        if(q==end)break;last=q;q=selector_end(q,end,0);if(q==last)return 0;
     }
-    u64 bit=0;
-    while(*p){kind=*p++;if(kind!='.'&&kind!='#')return 0;
-        const char*b=p;while(alpha(*p)||(*p>='0'&&*p<='9')||*p=='-'||*p=='_')p++;
-        if(b==p)return 0;bit|=atom_bit(kind,b,p);}
-    return bit;
+    const char*p=last;u64 bits=0;
+    if(*p=='*')p++;
+    else if(alpha(*p)){const char*b=p;while(alpha(*p)||(*p>='0'&&*p<='9')||*p=='-'||*p=='_')p++;bits=atom_bit('t',b,p);}
+    while(*p=='.'||*p=='#'){char kind=*p++;const char*b=p;while(alpha(*p)||(*p>='0'&&*p<='9')||*p=='-'||*p=='_')p++;if(b==p)return 0;bits|=atom_bit(kind,b,p);}
+    return bits;
 }
 static u64 node_filter(const fmw_node_t*n){
     u64 bits=atom_bit('t',n->tag,n->tag+k_strlen(n->tag));
@@ -542,9 +539,18 @@ static u64 node_filter(const fmw_node_t*n){
     while(*p){while(space(*p))p++;const char*b=p;while(*p&&!space(*p))p++;if(p>b)bits|=atom_bit('.',b,p);}
     return bits;
 }
-typedef struct{char selector[160];char decl[1024];u64 filter;} rule_t;
+/* Compact CSS storage. A comma-list shares one declaration span; large
+ * stylesheets no longer reserve a 1024-byte declaration for every selector. */
+typedef struct{u32 selector,decl,len;u64 filter;} rule_t;
 static rule_t rules[FMW_STYLES];
-static u32 rule_count;
+static char css_pool[FMW_CSS_POOL];
+static u32 rule_count,css_pool_used;
+static bool css_pool_full;
+static u32 css_store(const char*b,const char*e){
+    while(b<e&&space(*b))b++;while(e>b&&space(e[-1]))e--;
+    u32 n=(u32)(e-b);if(n>=FMW_CSS_POOL-css_pool_used){css_pool_full=true;return 0xffffffffu;}
+    u32 at=css_pool_used;for(u32 j=0;j<n;j++)css_pool[at+j]=b[j];css_pool[at+n]=0;css_pool_used+=n+1;return at;
+}
 static i32 rule_head[65],rule_next[FMW_STYLES];
 static void index_rules(void){
     for(u32 b=0;b<65;b++)rule_head[b]=-1;
@@ -630,14 +636,14 @@ static bool media_matches(const char*q,u32 width){
 static const char*selector_end(const char*,const char*,char);
 static void parse_css(fmw_page_t*page,const char*begin,const char*end,u32 viewport,u32 depth){
     const char*p=begin;
-    while(p<end&&rule_count<FMW_STYLES&&work_ok()){
+    while(p<end&&rule_count<FMW_STYLES&&!css_pool_full&&work_ok()){
         while(p<end&&space(*p))p++;
         if(end-p>=2&&p[0]=='/'&&p[1]=='*'){p+=2;while(end-p>=2&&!(p[0]=='*'&&p[1]=='/'))p++;p=end-p>=2?p+2:end;continue;}
         const char*b=p;
         while(p<end&&*p!='{'&&*p!='}'&&*p!=';')p++;
         if(p>=end)break;
         if(*p!='{'){p++;continue;}
-        char selector[512];slice(selector,sizeof selector,b,p++);
+        const char*prelude_end=p;char selector[512];slice(selector,sizeof selector,b,p++);
         const char*e=block_end(p,end);if(e==end)break;
         if(starts(selector,"@keyframes ")){
             char name[32];strcopy(name,sizeof name,selector+11);trim(name);parse_keyframes(page,name,p,e);
@@ -646,20 +652,23 @@ static void parse_css(fmw_page_t*page,const char*begin,const char*end,u32 viewpo
         }else if(starts(selector,"@layer ")||eq(selector,"@layer")){
             if(depth<4)parse_css(page,p,e,viewport,depth+1);
         }else if(selector[0]!='@'){
-            /* Handle comma-separated simple selectors independently. */
-            const char*s=selector;
-            while(*s&&rule_count<FMW_STYLES){
-                const char*q=selector_end(s,s+k_strlen(s),',');
-                rule_t*r=&rules[rule_count];if(q-s<(i32)sizeof r->selector&&e-p<(i32)sizeof r->decl){
-                    slice(r->selector,sizeof r->selector,s,q);slice(r->decl,sizeof r->decl,p,e);
-                    if(r->selector[0]&&r->decl[0]){r->filter=selector_filter(r->selector);rule_count++;}
+            /* Preserve full selector lists and share the same declaration. */
+            u32 decl=css_store(p,e);if(decl==0xffffffffu)break;
+            u32 len=(u32)k_strlen(css_pool+decl);
+            for(const char*s=b;s<prelude_end&&rule_count<FMW_STYLES&&!css_pool_full;){
+                const char*q=selector_end(s,prelude_end,',');
+                const char*first=s,*last=q;while(first<last&&space(*first))first++;while(last>first&&space(last[-1]))last--;
+                if(first<last&&len){
+                    u32 off=css_store(first,last);if(off==0xffffffffu)break;
+                    rules[rule_count++]=(rule_t){off,decl,len,selector_filter(css_pool+off)};
                 }
-                s=*q?q+1:q;
+                s=q<prelude_end?q+1:prelude_end;
+                if(s<prelude_end&&rule_count==FMW_STYLES){page->limits_hit++;page->css_limits++;}
             }
         }
         p=e+1;
     }
-    page->css_rules=rule_count;if(rule_count==FMW_STYLES&&p<end){page->limits_hit++;page->css_limits++;}
+    page->css_rules=rule_count;if((rule_count==FMW_STYLES&&p<end)||css_pool_full){page->limits_hit++;page->css_limits++;}
 }
 /* Bounded selector grammar: attribute operators, nested simple selector
  * lists, real HTML root and body, and ancestor combinators. */
@@ -768,8 +777,8 @@ i32 fmw_selector_score(const fmw_page_t*p,i32 id,const char*s){
  * Scoped custom properties and full CSS cascade layers are not supported. */
 static void root_custom_properties(const fmw_page_t*page){
     for(u32 i=0;i<rule_count;i++){
-        if(fmw_selector_score(page,-2,rules[i].selector)<0&&fmw_selector_score(page,-1,rules[i].selector)<0)continue;
-        const char*p=rules[i].decl;
+        if(fmw_selector_score(page,-2,css_pool+rules[i].selector)<0&&fmw_selector_score(page,-1,css_pool+rules[i].selector)<0)continue;
+        const char*p=css_pool+rules[i].decl;
         while(*p){const char*b=p;while(*p&&*p!=':'&&*p!=';')p++;
             if(*p!=':'){if(*p)p++;continue;}
             char key[64],value[512];slice(key,sizeof key,b,p++);b=p;while(*p&&*p!=';')p++;
@@ -791,7 +800,7 @@ static void apply_rules(fmw_page_t*p,fmw_node_t*n,i32 id){
         for(i32 i=first;i>=0&&i<(i32)rule_count;i=id<0?i+1:rule_next[i]){
             if((checks++&63u)==0&&!work_ok())return;
             if(id>=0&&(rules[i].filter&bits)!=rules[i].filter)continue;
-            i32 score=fmw_selector_score(p,id,rules[i].selector);
+            i32 score=fmw_selector_score(p,id,css_pool+rules[i].selector);
             if(score<0)continue;
             u32 j=count++;
             while(j&&(matches[j-1].score>score||(matches[j-1].score==score&&matches[j-1].index>(u16)i))){matches[j]=matches[j-1];j--;}
@@ -800,7 +809,7 @@ static void apply_rules(fmw_page_t*p,fmw_node_t*n,i32 id){
     }
     for(u32 i=0;i<count;i++){
         if((i&15u)==0&&!work_ok())return;
-        const rule_t*r=&rules[matches[i].index];declarations(n,r->decl,(u32)k_strlen(r->decl));
+        const rule_t*r=&rules[matches[i].index];declarations(n,css_pool+r->decl,r->len);
     }
 }
 /* HTML attributes are quoted literals only. This ignores events other than
@@ -965,7 +974,7 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
     if(!viewport)viewport=1024;
     if(!page||!html)return false;
     k_memset(page,0,sizeof *page);page->page_bg=0xFFFFFFu;page->page_fg=0x273346u;
-    rule_count=0;custom_count=0;css_viewport=viewport;css_root_px=16;
+    rule_count=0;css_pool_used=0;css_pool_full=false;custom_count=0;css_viewport=viewport;css_root_px=16;
     k_memset(css_node_attrs,0,sizeof css_node_attrs);css_html_attrs[0]=css_body_attrs[0]=0;
     node_defaults(&css_html,-3,page->page_fg);strcopy(css_html.tag,sizeof css_html.tag,"html");
     node_defaults(&page->root,-1,page->page_fg);strcopy(page->root.tag,sizeof page->root.tag,"body");page->root.margin_top=page->root.margin_bottom=page->root.margin_left=page->root.margin_right=8;

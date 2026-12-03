@@ -238,5 +238,12 @@ int main(void){
     assert(fmw_selector_score(&page,(i32)(node(&page,"a")-page.nodes),"html[data-color-mode=light] > body .nav > button[data-title=\"A, B\"]")>=0);
     assert(fmw_layout_viewport(&page,960,600,boxes)>0);assert(boxes[node(&page,"a")-page.nodes].y==boxes[node(&page,"b")-page.nodes].y);
     puts("PASS modern attributes, root-scoped variables, layer rule parsing, rem media, functional selectors and horizontal menu");
+    static char mega_css[4u*1024u*1024u];used=(u32)sprintf(mega_css,"<style>");
+    for(u32 j=0;j<24000;j++)used+=(u32)sprintf(mega_css+used,".unused%u,.x%u{color:#123456}",j,j);
+    used+=(u32)sprintf(mega_css+used,"#final[data-ready=yes]{color:#abcdef;font-size:42px}</style><h1 id='final' data-ready='yes'>Visible hero</h1>");
+    assert(falco_miniweb_parse(&page,mega_css)&&page.css_rules==48001&&!page.css_limits&&!page.limits_hit);
+    assert(node(&page,"final")->color==0xabcdef&&node(&page,"final")->font_px==42);
+    assert(fmw_layout_viewport(&page,960,600,boxes)>0&&boxes[node(&page,"final")-page.nodes].valid);
+    puts("PASS 48001 CSS rules, shared declaration storage and final matching hero style");
     return 0;
 }
