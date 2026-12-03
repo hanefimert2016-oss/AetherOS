@@ -38,7 +38,8 @@ static unsigned char IO_BUFFER[BR_SSL_BUFSIZE_BIDI];
 static const char *last_status="Native TLS not attempted";
 static u32 last_tls_error, last_complete_bytes;
 static char redirect_url[FH_URL],effective_url[FH_URL];
-static char module_origin[224];static bool module_same_origin,browser_io;
+static char module_origin[224];static bool module_same_origin,browser_io,fetch_io;
+static u32 fetch_status;static char fetch_type[128];
 static https_stream_begin_fn stream_begin;
 static https_stream_data_fn stream_data;
 static void *stream_context;
@@ -256,7 +257,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
         if(n<1){clean_close=br_ssl_engine_current_state(&CLIENT.eng)==BR_SSL_CLOSED&&br_ssl_engine_last_error(&CLIENT.eng)==0;break;}
         received+=(u32)n;result[received]=0;
         for(;;){
-            framing=browser_mode?fh_browser_progress(result,received,&info,&progress):fh_parse_expected(result,received,&info,review?201:200);
+            framing=fetch_io?fh_fetch_progress(result,received,&info,&progress):browser_mode?fh_browser_progress(result,received,&info,&progress):fh_parse_expected(result,received,&info,review?201:200);
             if(framing!=FH_INTERIM)break;
             if(++informational>8||!info.head||info.head>received){framing=FH_BAD;break;}
             u32 rest=received-info.head;
@@ -287,14 +288,14 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
             else last_status="HTTPS: invalid HTTP framing or body limit";
             break;
         }
-        if(framing==FH_DONE){result_ok=browser_mode?fh_browser_finish(result,&received,cap,&info):fh_finish(result,&received,cap,&info);if(result_ok)last_complete_bytes=received;break;}
+        if(framing==FH_DONE){result_ok=fetch_io?fh_fetch_finish(result,&received,cap,&info,false):browser_mode?fh_browser_finish(result,&received,cap,&info):fh_finish(result,&received,cap,&info);if(result_ok)last_complete_bytes=received;break;}
     }
     /* HTTP/1.x permits close-delimited bodies. Accept them ONLY for
      * ordinary browser resources and ONLY after the TLS peer authenticated
      * the end of its stream with close_notify. TCP FIN, timeout, truncation,
      * invalid framing and incomplete explicit lengths are still rejected. */
     if(!result_ok&&browser_mode&&framing==FH_MORE&&clean_close&&
-       fh_browser_finish_tls_close(result,&received,cap,true)){
+       (fetch_io?fh_fetch_finish(result,&received,cap,&info,true):fh_browser_finish_tls_close(result,&received,cap,true))){
         result_ok=true;last_complete_bytes=received;
     }
     if(!result_ok&&framing==FH_MORE){
@@ -323,7 +324,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
         framing=fh_parse(result,received,&info);
         if(framing==FH_MORE&&info.head&&info.code==200&&info.identity&&!info.chunked&&received>info.head)result_ok=true;
     }
-    if(result_ok)last_status=review?"Publish: GitHub review created":"HTTPS: native TLS verified";
+    if(result_ok){last_status=review?"Publish: GitHub review created":"HTTPS: native TLS verified";if(fetch_io){fetch_status=info.code;k_strcpy(fetch_type,info.content_type);}}
 end:
     k_explicit_bzero(request,sizeof request);
     last_tls_error=(u32)br_ssl_engine_last_error(&CLIENT.eng);
@@ -398,6 +399,17 @@ bool native_https_module_get(const char*document,const char*url,char*response,u3
     k_strcpy(module_origin,"https://");k_strcat(module_origin,origin);module_same_origin=!k_strcmp(host,origin);
     bool ok=https_request(host,path,response,capacity,NULL,443,false,true,NULL);
     module_origin[0]=0;module_same_origin=false;return ok;
+}
+/* Read-only, same-origin anonymous HTTPS. Never forward credentials or
+ * caller-controlled headers, never follow redirects in this broker. */
+bool native_https_fetch_get(const char*document,const char*url,char*body,u32 capacity,u32*status,char*type){
+    char origin[201],host[201],origin_path[FH_PATH],path[FH_PATH];
+    if(!status||!type||fetch_io||module_origin[0]||stream_begin||stream_data||capacity>FH_FETCH_RAW||
+       !fh_split(document,origin,origin_path)||!fh_split(url,host,path)||k_strcmp(origin,host))return false;
+    fetch_io=true;fetch_status=0;fetch_type[0]=0;
+    bool ok=https_request(host,path,body,capacity,NULL,443,false,true,NULL);
+    fetch_io=false;*status=fetch_status;k_strcpy(type,fetch_type);
+    return ok&&*status>=200u&&*status<=599u;
 }
 bool native_https_browser_get(const char*host,const char*path,char*response,u32 capacity){
     effective_url[0]=0;return https_request(host,path,response,capacity,NULL,443,false,true,NULL);

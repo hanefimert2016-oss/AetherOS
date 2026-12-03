@@ -136,6 +136,32 @@ static bool add_module(fmw_page_t*p,const char*url,const char*integrity,fmw_modu
     bounded(m->url,sizeof m->url,url);job.pool_used+=(u32)n+1u;
     p->resources_loaded++;p->resource_bytes+=(u32)n;return true;
 }
+/* Only replay GET, never a state-changing method. Failed interim
+ * snapshots are not applied. Transport errors are recorded, not forged. */
+static bool add_fetch(fmw_page_t*p,const char*base,const char*requested){
+    if(job.fetch_count>=FJ_FETCH_MAX)return false;
+    char url[FH_URL],origin[201],host[201],path[FH_PATH],origin_path[FH_PATH];
+    if(!fh_resolve(base,requested,url,sizeof url)||k_strcmp(url,requested)||
+       !fh_split(base,origin,origin_path)||!fh_split(url,host,path)||k_strcmp(origin,host))return false;
+    for(u32 i=0;i<job.fetch_count;i++)if(!k_strcmp(job.fetches[i].url,url))return false;
+    fj_fetch*f=&job.fetches[job.fetch_count++];bounded(f->url,sizeof f->url,url);
+    f->offset=job.fetch_used;f->size=0;f->status=0;f->content_type[0]=0;
+#ifdef FALCON_BEARSSL
+    if(p->resources_loaded+p->resources_failed<FMW_RESOURCES&&p->resource_bytes<FMW_RESOURCE_TOTAL){
+        static char body[FH_FETCH_RAW];u32 status=0;char type[FJ_CONTENT_TYPE];
+        if(native_https_fetch_get(base,url,body,sizeof body,&status,type)){
+            u32 n=native_https_response_size();
+            if(n<=FJ_FETCH_POOL-job.fetch_used&&n<=FMW_RESOURCE_TOTAL-p->resource_bytes){
+                f->status=status;f->size=n;bounded(f->content_type,sizeof f->content_type,type);
+                k_memcpy(job.fetch_pool+job.fetch_used,body,n);job.fetch_used+=n;
+                p->resources_loaded++;p->resource_bytes+=n;
+            }
+        }
+        if(!f->status)p->resources_failed++;
+    }
+#endif
+    return true;
+}
 bool fmw_quickjs_graph(fmw_page_t*p,const char*base,const char*ref,const char*source,u32 size,const char*integrity,fmw_module_resource_fn load,void*ctx,bool module){
     bool external=ref&&ref[0];
     if(!base||!prepare(p,external?0:source,external?0:size,module))return module_fail("DOM or source capacity");
@@ -147,7 +173,7 @@ bool fmw_quickjs_graph(fmw_page_t*p,const char*base,const char*ref,const char*so
     /* Root name without query/fragment: test-only diagnostics, not credentials. */
     char safe_url[FJ_MODULE_URL];bounded(safe_url,sizeof safe_url,url);for(char*s=safe_url;*s;s++)if(*s=='?'||*s=='#'){*s=0;break;}module_detail("root",safe_url);
     if(external){job.external_root=1;if(!add_module(p,url,integrity,load,ctx))return false;}
-    for(u32 attempt=0;attempt<=FJ_MODULES;attempt++){
+    for(u32 attempt=0;attempt<=FJ_MODULES+FJ_FETCH_MAX;attempt++){
         k_memset(&result,0,sizeof result);
         if(!falco_quickjs_isolated(&job,&result))return module_fail("sandbox or budget");
         if(result.status==FJ_FAILED){
@@ -160,6 +186,7 @@ bool fmw_quickjs_graph(fmw_page_t*p,const char*base,const char*ref,const char*so
             p->module_dependencies+=job.module_count-(external?1u:0u);
             return true;
         }
+        if(result.status==FJ_NEED_FETCH){if(!add_fetch(p,base,result.missing))return module_fail("fetch origin or budget");continue;}
         if(result.status!=FJ_NEED_MODULE||!result.missing[0]||k_strncmp(result.missing,"https://",8)!=0)return false;
         if(!fh_resolve(base,result.missing,url,sizeof url)||k_strcmp(url,result.missing))return false;
         if(!add_module(p,url,0,load,ctx))return false;

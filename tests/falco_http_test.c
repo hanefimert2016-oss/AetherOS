@@ -113,5 +113,18 @@ int main(void){
     assert(!fh_youtube_watch_url("https://youtu.be/invalid",url,sizeof url));
     assert(!fh_youtube_watch_url("https://www.youtube-nocookie.com/embed/M7lc1UVf-VE",url,sizeof url));
     puts("PASS official YouTube watch/short/share links; rejects unrelated and privacy-mode hosts");
+    strcpy(data,"HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}");n=(u32)strlen(data);memset(&progress,0,sizeof progress);
+    assert(fh_fetch_progress(data,n-1,&i,&progress)==FH_MORE);
+    assert(fh_fetch_progress(data,n,&i,&progress)==FH_DONE&&i.code==404&&!strcmp(i.content_type,"application/json"));
+    assert(fh_fetch_finish(data,&n,sizeof data,&i,false)&&n==2&&!memcmp(data,"{}",2));
+    strcpy(data,"HTTP/1.1 500 Error\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n");n=(u32)strlen(data);memset(&progress,0,sizeof progress);
+    assert(fh_fetch_progress(data,n,&i,&progress)==FH_DONE&&i.code==500&&fh_fetch_finish(data,&n,sizeof data,&i,false)&&n==3&&!memcmp(data,"abc",3));
+    strcpy(data,"HTTP/1.1 204 No Content\r\n\r\n");n=(u32)strlen(data);memset(&progress,0,sizeof progress);
+    assert(fh_fetch_progress(data,n,&i,&progress)==FH_DONE&&fh_fetch_finish(data,&n,sizeof data,&i,false)&&n==0);
+    strcpy(data,"HTTP/1.1 302 Found\r\nLocation: https://other.example/\r\n\r\n");n=(u32)strlen(data);memset(&progress,0,sizeof progress);
+    assert(fh_fetch_progress(data,n,&i,&progress)==FH_REDIRECT);
+    strcpy(data,"HTTP/1.1 404 Not Found\r\n\r\nabc");n=(u32)strlen(data);memset(&progress,0,sizeof progress);
+    assert(fh_fetch_progress(data,n,&i,&progress)==FH_MORE&&!fh_fetch_finish(data,&n,sizeof data,&i,false)&&fh_fetch_finish(data,&n,sizeof data,&i,true)&&n==3);
+    puts("PASS fetch HTTP 404/500, chunk framing, empty body, redirect rejection and authenticated EOF");
     return 0;
 }

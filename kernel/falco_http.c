@@ -73,8 +73,9 @@ static i32 headers_expected(const char*d,u32 n,fh_info*i,u32 expected,u32 max_ra
         }else if(field(d+at,colon-at,"content-encoding")){
             if(ce)return FH_BAD;ce=true;i->identity=field(d+b,e-b,"identity");
         }else if(browser&&field(d+at,colon-at,"content-type")){
-            if(i->mime_seen){i->js_mime=false;}
+            if(i->mime_seen){i->js_mime=false;i->content_type[0]=0;}
             else{
+                if(e-b<sizeof i->content_type){bool valid=true;for(u32 k=b;k<e;k++)if((u8)d[k]<32u||(u8)d[k]>=127u)valid=false;if(valid){for(u32 k=b;k<e;k++)i->content_type[k-b]=d[k];i->content_type[e-b]=0;}}
                 u32 m=b;while(m<e&&d[m]!=';')m++;while(m>b&&(d[m-1]==' '||d[m-1]=='\t'))m--;
                 i->js_mime=field(d+b,m-b,"text/javascript")||field(d+b,m-b,"application/javascript")||
                     field(d+b,m-b,"application/ecmascript")||field(d+b,m-b,"text/ecmascript")||
@@ -96,7 +97,8 @@ static i32 headers_expected(const char*d,u32 n,fh_info*i,u32 expected,u32 max_ra
         if(i->code==101||i->length||i->chunked)return FH_BAD;
         i->error=FH_ERR_NONE;return FH_INTERIM;
     }
-    if(i->code!=expected){if(browser){i->error=FH_ERR_NONE;return FH_STATUS;}return FH_BAD;}
+    if(!expected&&browser){if(i->code<200||i->code>599)return FH_BAD;}
+    else if(i->code!=expected){if(browser){i->error=FH_ERR_NONE;return FH_STATUS;}return FH_BAD;}
     if(!i->identity){i->error=FH_ERR_ENCODING;return FH_BAD;}
     i->error=FH_ERR_NONE;return FH_DONE;
 }
@@ -130,6 +132,32 @@ i32 fh_browser_progress(const char*d,u32 n,fh_info*i,fh_progress*s){
     u32 bytes=n-i->head;
     if(bytes>FH_BROWSER_BODY||(i->length&&(i->len>FH_BROWSER_BODY||bytes>i->len))){i->error=FH_ERR_BODY;return FH_BAD;}
     return i->length&&bytes==i->len?FH_DONE:FH_MORE;
+}
+/* Only the anonymous fetch broker accepts complete non-200 responses. */
+i32 fh_fetch_progress(const char*d,u32 n,fh_info*i,fh_progress*s){
+    if(!d||!i||!s||n>FH_FETCH_RAW)return FH_BAD;
+    if(!s->header_done){i32 r=headers_expected(d,n,i,0,FH_BROWSER_RAW);if(r!=FH_DONE)return r;s->header_done=true;s->at=i->head;}
+    if(n<i->head)return FH_BAD;
+    u32 bytes=n-i->head;
+    if(i->code==204||i->code==205||i->code==304){
+        if(bytes||i->chunked||(i->code!=304&&i->length&&i->len))return FH_BAD;return FH_DONE;
+    }
+    if(i->chunked){i32 r=chunk_step(d,n,s,0,FH_FETCH_BODY,true);if(r==FH_DONE)i->len=s->total;return r;}
+    if(bytes>FH_FETCH_BODY||(i->length&&(i->len>FH_FETCH_BODY||bytes>i->len)))return FH_BAD;
+    return i->length&&bytes==i->len?FH_DONE:FH_MORE;
+}
+bool fh_fetch_finish(char*d,u32*n,u32 cap,const fh_info*i,bool clean_close){
+    if(!d||!n||!i||!i->head||*n>=cap||*n>FH_FETCH_RAW||i->head>*n||i->code<200||i->code>599||!i->identity)return false;
+    u32 total=*n-i->head;
+    if(i->code==204||i->code==205||i->code==304){
+        if(total||i->chunked||(i->code!=304&&i->length&&i->len))return false;
+    }else if(i->chunked){
+        if(chunk(d,*n,i->head,&total,d+i->head,FH_FETCH_BODY,true)!=FH_DONE||total!=i->len)return false;
+    }else if(i->length){if(total!=i->len)return false;}
+    else if(!clean_close)return false;
+    if(total>FH_FETCH_BODY)return false;
+    for(u32 k=0;k<total;k++)d[k]=d[i->head+k];
+    *n=total;d[total]=0;return true;
 }
 static bool normalize_body(char*d,u32*n,u32 cap,u32 head,u32 total,u32 code,u32 max_body){
     if(!d||!n||*n>=cap||head>*n||total>*n-head||total>max_body)return false;

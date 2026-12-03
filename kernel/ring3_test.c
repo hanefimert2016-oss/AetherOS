@@ -332,7 +332,7 @@ extern const u8 _binary_falco_js_worker_bin_start[],_binary_falco_js_worker_bin_
 static bool read_js(const void*data,void*ctx){
     const fj_output*out=data;fj_output*result=ctx;
     if(out->status==FJ_FAILED&&out->failure>=1u&&out->failure<=7u){result->status=FJ_FAILED;result->failure=out->failure;for(u32 j=0;j+1u<sizeof result->detail;j++){u8 ch=(u8)out->detail[j];if(!ch)break;result->detail[j]=(ch>=32u&&ch<127u)?(char)ch:' ';}result->detail[sizeof result->detail-1u]=0;return true;}
-    if(out->status==FJ_NEED_MODULE){
+    if(out->status==FJ_NEED_MODULE||out->status==FJ_NEED_FETCH){
         u32 n=0;while(n<sizeof out->missing&&out->missing[n])n++;
         if(!n||n>=sizeof out->missing)return false;
         result->status=out->status;k_memcpy(result->missing,out->missing,n+1u);return true;
@@ -350,7 +350,7 @@ bool falco_quickjs_isolated(const fj_input*in,fj_output*out){
     if(!in||!out||in->module>1||in->size>FJ_SOURCE_MAX||in->page.count>FJ_NODES)return false;
     _Static_assert(sizeof(fj_input)<=FJ_OUTPUT-FJ_INPUT-4096u,"JS IPC input exceeds private arena");
     _Static_assert(sizeof(fj_output)<=FJ_STACK-FJ_OUTPUT-4096u,"JS IPC output exceeds private arena");
-    if(in->module_count>FJ_MODULES||in->pool_used>FJ_MODULE_POOL||in->external_root>1u||in->data_count>FJ_DATA_SCRIPTS||in->data_used>FJ_DATA_POOL)return false;
+    if(in->module_count>FJ_MODULES||in->pool_used>FJ_MODULE_POOL||in->external_root>1u||in->data_count>FJ_DATA_SCRIPTS||in->data_used>FJ_DATA_POOL||in->fetch_count>FJ_FETCH_MAX||in->fetch_used>FJ_FETCH_POOL)return false;
     return worker_run(_binary_falco_js_worker_bin_start,_binary_falco_js_worker_bin_end,FJ_TEXT,0,0,in,(u32)__builtin_offsetof(fj_input,pool)+in->pool_used,sizeof *out,FI_BASE+FJ_TLS,read_js,out);
 }
 #endif
