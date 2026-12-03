@@ -121,6 +121,8 @@ static const u8 kernel_probe[]={
 static bool ring3_exited,ring3_yielded;
 static volatile bool sandbox_active;
 static volatile u32 sandbox_start,sandbox_budget,sandbox_result;
+static volatile bool sandbox_escape_cancel;
+void ring3_set_escape_cancel(bool enabled){sandbox_escape_cancel=enabled;}
 u32 ring3_syscall_action;
 u64 ring3_user_fs_base;
 static void sandbox_begin(u32 ticks){sandbox_result=0;sandbox_start=g_ticks;sandbox_budget=ticks;sandbox_active=true;}
@@ -133,7 +135,9 @@ bool ring3_user_fault(u64 cs,u64 vector){
     sandbox_result=(u32)vector+1u;sandbox_active=false;return true;
 }
 bool ring3_user_tick(u64 cs){
-    if(!sandbox_active||(cs&3u)!=3u||(u32)(g_ticks-sandbox_start)<sandbox_budget)return false;
+    if(!sandbox_active||(cs&3u)!=3u)return false;
+    if(sandbox_escape_cancel&&kbd_escape_pending()){sandbox_result=0x101u;sandbox_active=false;return true;}
+    if((u32)(g_ticks-sandbox_start)<sandbox_budget)return false;
     sandbox_result=0x100u;sandbox_active=false;return true;
 }
 static i32 current_native_pid=-1;
@@ -255,7 +259,7 @@ static bool worker_run(const u8*start,const u8*end,u32 text_bytes,const void*pre
     __asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");
     image_job=true;ring3_exited=ring3_yielded=false;
     u32 fs_lo,fs_hi;__asm__ volatile("rdmsr":"=a"(fs_lo),"=d"(fs_hi):"c"(0xc0000100u));
-    ring3_user_fs_base=fs_base;sandbox_begin(300);
+    ring3_user_fs_base=fs_base;sandbox_begin(fs_base?800u:300u);
     ring3_enter(FI_BASE,FI_BASE+FI_ARENA-8u);
     sandbox_end();image_job=false;ring3_user_fs_base=0;
     __asm__ volatile("wrmsr"::"a"(fs_lo),"d"(fs_hi),"c"(0xc0000100u):"memory");

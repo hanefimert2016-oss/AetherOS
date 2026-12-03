@@ -270,6 +270,12 @@ void kbd_receive_byte(u8 sc)
 
 void kbd_irq(void){ps2_poll();}
 
+/* Read-only query for timer IRQ during an isolated browser worker. */
+bool kbd_escape_pending(void){
+    u32 end=KBD_HEAD;
+    for(u32 i=KBD_TAIL;i!=end;i=(i+1u)%KBUF)if(KBD_BUF[i]==KEY_ESC)return true;
+    return false;
+}
 i32 kbd_poll(void)
 {
     if (KBD_HEAD == KBD_TAIL){event_mods_valid=false;return -1;}

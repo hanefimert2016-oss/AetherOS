@@ -214,6 +214,8 @@ i32  gfx_text_width_lg(const char *s);
 
 /* ---- keyboard ------------------------------------------------------------- */
 i32  kbd_poll(void);
+bool kbd_escape_pending(void);
+void ring3_set_escape_cancel(bool);
 void kbd_drain(void);
 void kbd_set_focus_text(bool b);
 #define KEY_F1         0x101

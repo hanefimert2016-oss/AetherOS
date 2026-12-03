@@ -38,7 +38,7 @@ static unsigned char IO_BUFFER[BR_SSL_BUFSIZE_BIDI];
 static const char *last_status="Native TLS not attempted";
 static u32 last_tls_error, last_complete_bytes;
 static char redirect_url[FH_URL],effective_url[FH_URL];
-static char module_origin[224];static bool module_same_origin;
+static char module_origin[224];static bool module_same_origin,browser_io;
 static https_stream_begin_fn stream_begin;
 static https_stream_data_fn stream_data;
 static void *stream_context;
@@ -87,7 +87,7 @@ static int tcp_read_cb(void *ctx,unsigned char *dest,size_t len){
     (void)ctx;
     if(!len)return -1;
     u32 n=(u32)(len>4096?4096:len);
-    int got=native_tcp_read(dest,n,1000u);
+    int got=native_tcp_read(dest,n,browser_io?3000u:1000u);
 #if defined(FALCON_QEMU_TLS_TEST) || defined(FALCON_QEMU_TLS_PUBLIC_TEST)
     outb(0xE9,got>0?'r':got==0?'0':'!');
 #endif
@@ -196,7 +196,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
 #if defined(FALCON_QEMU_TLS_TEST) || defined(FALCON_QEMU_TLS_PUBLIC_TEST)
     outb(0xE9,'C'); /* native TCP connected */
 #endif
-    bool result_ok=false;
+    bool result_ok=false;browser_io=browser_mode;
     char request[FH_URL+512u];
     u32 received=0;
     last_status="HTTPS: TLS handshake or certificate check failed";
@@ -251,7 +251,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
     last_status="HTTPS: incomplete or unsupported HTTP response";
     static fh_info info;k_memset(&info,0,sizeof info);fh_progress progress={0};u32 informational=0;i32 framing=FH_MORE;u32 started=pit_ms();bool clean_close=false;
     for(u32 i=0;i<(browser_mode?16384u:4096u)&&received+1<cap;i++){
-        if(pit_ms()-started>60000u){last_status="HTTPS: response time limit";break;}
+        if(!browser_mode&&pit_ms()-started>60000u){last_status="HTTPS: response time limit";break;}
         int n=br_sslio_read(&SSLIO,result+received,cap-received-1u);
         if(n<1){clean_close=br_ssl_engine_current_state(&CLIENT.eng)==BR_SSL_CLOSED&&br_ssl_engine_last_error(&CLIENT.eng)==0;break;}
         received+=(u32)n;result[received]=0;
@@ -299,7 +299,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
     }
     if(!result_ok&&framing==FH_MORE){
         if(received+1>=cap)last_status="HTTPS: response exceeds buffer limit";
-        else if(pit_ms()-started<=60000u){
+        else if(browser_mode||pit_ms()-started<=60000u){
             if(!info.head)last_status="HTTPS: incomplete HTTP headers";
             else if(info.length)last_status="HTTPS: incomplete Content-Length body";
             else if(info.chunked)last_status="HTTPS: incomplete chunked body";
@@ -351,7 +351,7 @@ end:
     outb(0xE9,result_ok?'Y':'F');
 #endif
     if(!result_ok)result[0]=0;
-    native_tcp_close();
+    native_tcp_close();browser_io=false;
     if(review){k_explicit_bzero(&CLIENT,sizeof CLIENT);k_explicit_bzero(&X509,sizeof X509);k_explicit_bzero(&SSLIO,sizeof SSLIO);k_explicit_bzero(IO_BUFFER,sizeof IO_BUFFER);}
     return result_ok;
 }

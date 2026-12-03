@@ -4146,10 +4146,9 @@ static i32 web_media_owner=-1;
 static char browser_media_pending[FH_URL];
 static u32 browser_media_pending_kind;
 static char browser_request[FH_URL];
-static bool browser_busy,browser_cancelled,browser_timed_out,browser_resource_limited;
-static u32 browser_work_start,browser_resource_start,browser_last_paint,browser_last_net_poll,browser_optional_start;
+static bool browser_busy,browser_cancelled,browser_long_load_reported;
+static u32 browser_work_start,browser_last_paint,browser_last_net_poll,browser_asset_count;
 static const char*browser_phase;
-static bool browser_resource_active;
 static void browser_load(void);
 static bool browser_work_poll(void);
 static bool browser_parse_work_poll(void);
@@ -4157,20 +4156,26 @@ static bool browser_parse_work_poll(void);
  * cross-origin requests or arbitrary JS networking. Complete HTTPS only.
  * Bounded browser-only response buffers; package/update limits unchanged. */
 static char browser_asset_response[FH_BROWSER_RAW];
+/* Verified anonymous module source cache, scoped to one navigation.
+ * SRI still runs on every use. Never share CORS decisions across origins. */
+#define BROWSER_MODULE_CACHE (4u*1024u*1024u)
+static char browser_module_cache[BROWSER_MODULE_CACHE];
+static struct {char url[FH_URL];u32 offset,size;} browser_module_entries[64];
+static u32 browser_module_used,browser_module_count;
+static void browser_cache_reset(void){browser_module_used=browser_module_count=0;}
 static i32 browser_resource(void*ctx,const char*ref,bool script,char*out,u32 cap){
     if(!browser_work_poll())return -1;
-    if(browser_optional_start&&(u32)(pit_ms()-browser_optional_start)>42000u){browser_resource_limited=true;return -1;}
     const char*base=(const char*)ctx;
     static char url[FH_URL],path[FH_PATH],origin_path[FH_PATH],host[201],origin[201];char*response=browser_asset_response;
     if(browser_host_gateway||!fh_resolve(base,ref,url,sizeof url)||!fh_split(url,host,path)||!fh_split(base,origin,origin_path)||(script&&k_strcmp(host,origin)!=0))return -1;
     browser_phase=script?"Loading JavaScript":"Loading CSS";
-    browser_resource_active=true;browser_resource_start=pit_ms();
+    browser_asset_count++;
     u32 receive_cap=cap>FH_BROWSER_BODY?sizeof browser_asset_response:cap+FH_BROWSER_OVERHEAD;
     if(receive_cap>sizeof browser_asset_response)receive_cap=sizeof browser_asset_response;
     /* Anonymous CSS may follow verified HTTPS redirects. Scripts stay
      * same-origin with no redirect to another origin. */
     bool ok=script?native_https_browser_get(host,path,response,receive_cap):native_https_browser_follow(url,response,receive_cap);
-    browser_resource_active=false;browser_phase="Parsing HTML and CSS";
+    browser_phase="Parsing HTML and CSS";
     if(!ok)return -1;
     u32 len=native_https_response_size(),at=0;
     while(at+3<len&&!(response[at]=='\r'&&response[at+1]=='\n'&&response[at+2]=='\r'&&response[at+3]=='\n'))at++;
@@ -4180,23 +4185,30 @@ static i32 browser_resource(void*ctx,const char*ref,bool script,char*out,u32 cap
 #if defined(FALCON_QUICKJS_WORKER) && defined(FALCON_BEARSSL)
 static i32 browser_module_resource(void*ctx,const char*url,char*out,u32 cap){
     if(!browser_work_poll()||browser_host_gateway||cap<2)return -1;
-    if((u32)(pit_ms()-browser_work_start)>=48000u||
-        (browser_optional_start&&(u32)(pit_ms()-browser_optional_start)>=42000u)){
-        browser_resource_limited=true;return -1;
+    for(u32 i=0;i<browser_module_count;i++){
+        if(k_strcmp(url,browser_module_entries[i].url))continue;
+        u32 n=browser_module_entries[i].size;if(n>=cap)return -1;
+        k_memcpy(out,browser_module_cache+browser_module_entries[i].offset,n);out[n]=0;return (i32)n;
     }
     browser_phase="Loading verified JavaScript module";
-    browser_resource_active=true;browser_resource_start=pit_ms();
+    browser_asset_count++;
     u32 receive_cap=cap+FH_BROWSER_OVERHEAD;
     if(receive_cap>sizeof browser_asset_response)receive_cap=sizeof browser_asset_response;
     char*response=browser_asset_response;
     bool ok=native_https_module_get((const char*)ctx,url,response,receive_cap);
-    browser_resource_active=false;browser_phase="Running isolated JavaScript";
+    browser_phase="Running isolated JavaScript";
     if(!ok)return -1;
     u32 len=native_https_response_size(),at=0;
     while(at+3<len&&!(response[at]=='\r'&&response[at+1]=='\n'&&response[at+2]=='\r'&&response[at+3]=='\n'))at++;
     if(at+3>=len)return -1;at+=4;
     if(len-at>=cap)return -1;
-    k_memcpy(out,response+at,len-at);out[len-at]=0;return (i32)(len-at);
+    u32 n=len-at;k_memcpy(out,response+at,n);out[n]=0;
+    if(browser_module_count<64u&&n<=BROWSER_MODULE_CACHE-browser_module_used&&k_strlen(url)<(i32)FH_URL){
+        u32 i=browser_module_count++;k_strcpy(browser_module_entries[i].url,url);
+        browser_module_entries[i].offset=browser_module_used;browser_module_entries[i].size=n;
+        k_memcpy(browser_module_cache+browser_module_used,out,n);browser_module_used+=n;
+    }
+    return (i32)n;
 }
 #endif
 static void browser_load_images(void){
@@ -4205,13 +4217,12 @@ static void browser_load_images(void){
     if(!fh_split(browser_base,origin,base_path))return;
     u32 attempts=0;
     for(u32 i=0;i<browser_dom.count&&attempts<4&&browser_parse_work_poll();i++){
-        if(browser_optional_start&&(u32)(pit_ms()-browser_optional_start)>42000u){browser_resource_limited=true;break;}
         fmw_node_t*n=&browser_dom.nodes[i];
         if(!n->image_src[0]||n->hidden||!fh_resolve(browser_base,n->image_src,url,sizeof url)||!fh_split(url,host,path)||k_strcmp(host,origin))continue;
         attempts++;
-        browser_phase="Loading image";browser_resource_active=true;browser_resource_start=pit_ms();
+        browser_phase="Loading image";browser_asset_count++;
         bool ok=native_https_browser_get(host,path,response,sizeof response);
-        browser_resource_active=false;browser_phase="Decoding image";
+        browser_phase="Decoding image";
         if(!ok||!browser_parse_work_poll())continue;
         u32 len=native_https_response_size();fh_info info;
         if(fh_browser_headers(response,len,&info)!=FH_DONE||info.head>len||!falco_image_signature((const u8*)response+info.head,len-info.head))continue;
@@ -4231,7 +4242,7 @@ static void browser_page_from_http(void){
      * Unsupported content falls back to the already safe SemanticText/2. */
     i32 x,y,w,h;u32 viewport=FB.width;
     if(wm_window_rect(&x,&y,&w,&h)&&w>40)viewport=(u32)(w-38);
-    browser_phase="Parsing HTML and CSS";browser_layout_width=-1;browser_optional_start=pit_ms();
+    browser_phase="Parsing HTML and CSS";browser_layout_width=-1;browser_cache_reset();
 #ifdef FALCON_QEMU_BROWSER_TEST
     browser_pixel_scroll=-1;browser_pixel_mask=0;
 #endif
@@ -4243,9 +4254,9 @@ static void browser_page_from_http(void){
 #ifdef FALCON_QUICKJS_WORKER
     fmw_set_module_loader(0,0,0);
 #endif
-    if(browser_cancelled||browser_timed_out)return;
+    if(browser_cancelled)return;
     if(browser_miniweb)browser_load_images();
-    if(browser_cancelled||browser_timed_out)return;
+    if(browser_cancelled)return;
 #ifdef FALCON_QEMU_BROWSER_TEST
     if(!browser_host_gateway&&browser_miniweb){
         const char*prefix="FALCO:CSS rules=";while(*prefix)outb(0xe9,(u8)*prefix++);
@@ -4624,12 +4635,16 @@ normalized_address:;
  * Long explicit downloads keep their existing separate streaming path. */
 static bool browser_work_poll(void){
     if(!browser_busy)return true;
-    if(browser_cancelled||browser_timed_out)return false;
+    if(browser_cancelled)return false;
     u32 now=pit_ms();
     i32 key;while((key=kbd_poll())!=-1)if(key==KEY_ESC)browser_cancelled=true;
-    if(now-browser_work_start>=60000u)browser_timed_out=true;
-    if(browser_cancelled||browser_timed_out)return false;
-    if(browser_resource_active&&(now-browser_resource_start>=8000u||(browser_optional_start&&now-browser_optional_start>=42000u))){browser_resource_limited=true;return false;}
+    if(browser_cancelled)return false;
+    if(!browser_long_load_reported&&now-browser_work_start>=60000u){
+        browser_long_load_reported=true;
+#ifdef FALCON_QEMU_BROWSER_TEST
+        const char*tag="\nFALCO:STILL-LOADING-AFTER-60S\n";while(*tag)outb(0xe9,(u8)*tag++);
+#endif
+    }
     if(now-browser_last_paint>=250u){
         browser_last_paint=now;
         i32 w=(i32)FB.width,h=(i32)FB.height;
@@ -4637,12 +4652,14 @@ static bool browser_work_poll(void){
             i32 bw=w<560?w-24:520,bh=104,x=(w-bw)/2,y=(h-bh)/2;
             gfx_round_rect(x,y,bw,bh,12,0x142740u);
             gfx_text_centered(w/2,y+12,browser_phase?browser_phase:"Loading page",0xffffffu);
-            char msg[76]="Elapsed: ",num[16];
-            k_itoa((now-browser_work_start)/1000u,num,10);k_strcat(msg,num);k_strcat(msg," s / 60 s  |  Esc: cancel");
+            char msg[110]="Elapsed: ",num[16];
+            k_itoa((now-browser_work_start)/1000u,num,10);k_strcat(msg,num);k_strcat(msg," s  |  Assets: ");k_itoa(browser_asset_count,num,10);k_strcat(msg,num);k_strcat(msg,"  |  Esc: cancel");
             gfx_text_centered(w/2,y+38,msg,0xbad6f2u);
             gfx_round_rect(x+18,y+70,bw-36,10,5,0x314967u);
-            i32 bar=(i32)((u64)(bw-36)*(now-browser_work_start)/60000u);
-            if(bar>0)gfx_round_rect(x+18,y+70,bar,10,5,0x76b8ffu);
+            i32 track=bw-36,bar=track/4,range=track-bar;
+            i32 pos=(i32)((now-browser_work_start)/8u)%(range*2);
+            if(pos>range)pos=range*2-pos;
+            gfx_round_rect(x+18+pos,y+70,bar,10,5,0x76b8ffu);
             gfx_present();
         }
     }
@@ -4666,17 +4683,24 @@ static void browser_load(void){
     bool pkg=false;u32 n=(u32)k_strlen(u);
     for(u32 i=0;i+8<=n;i++)if(k_strncmp(u+i,".app.pkg",8)==0&&(i+8==n||u[i+8]=='?'||u[i+8]=='#')){pkg=true;break;}
     if(browser_download_requested||pkg){browser_load_inner();return;}
-    browser_busy=true;browser_optional_start=0;browser_cancelled=browser_timed_out=browser_resource_limited=browser_resource_active=false;
+    browser_busy=true;browser_cancelled=browser_long_load_reported=false;browser_asset_count=0;
     browser_work_start=pit_ms();browser_last_paint=browser_work_start-250u;browser_last_net_poll=browser_work_start-20u;browser_phase="Preparing page / network";
     native_tcp_set_wait_hook(browser_work_poll);native_net_set_wait_hook(browser_work_poll);native_dhcp_set_wait_hook(browser_work_poll);fmw_set_work_hook(browser_parse_work_poll);
+#ifdef FALCON_RING3_TEST
+    ring3_set_escape_cancel(true);
+#endif
     if(browser_work_poll())browser_load_inner();
+#ifdef FALCON_RING3_TEST
+    ring3_set_escape_cancel(false);
+#endif
+    (void)browser_work_poll();
     native_tcp_set_wait_hook(0);native_net_set_wait_hook(0);native_dhcp_set_wait_hook(0);fmw_set_work_hook(0);
-    browser_busy=false;browser_resource_active=false;
-    if(browser_cancelled||browser_timed_out){
+    browser_busy=false;
+    if(browser_cancelled){
         browser_loaded=false;browser_miniweb=false;browser_tls_verified=false;
         browser_request[0]=0;browser_layout_width=-1;
-        k_strcpy(browser_status,browser_cancelled?"Navigation cancelled. Enter or F5 to retry.":"Page time limit reached (60 s). Enter or F5 to retry.");
-        const char*tag=browser_cancelled?"\nFALCO:CANCELLED\n":"\nFALCO:TIMEOUT\n";while(*tag)outb(0xe9,(u8)*tag++);
+        k_strcpy(browser_status,"Navigation cancelled. Enter or F5 to retry.");
+        const char*tag="\nFALCO:CANCELLED\n";while(*tag)outb(0xe9,(u8)*tag++);
     }else if(browser_loaded&&browser_miniweb&&browser_dom.limits_hit){
         char num[16];k_strcpy(browser_status,"Partial: ");
         if(browser_dom.node_limits)k_strcat(browser_status,"DOM ");
@@ -4687,13 +4711,13 @@ static void browser_load(void){
         k_strcat(browser_status,"limit | nodes ");k_itoa(browser_dom.count,num,10);k_strcat(browser_status,num);
         k_strcat(browser_status," CSS ");k_itoa(browser_dom.css_rules,num,10);k_strcat(browser_status,num);
     }
-    else if(browser_loaded&&browser_miniweb&&(browser_resource_limited||browser_dom.resources_failed||browser_dom.js_errors||browser_dom.module_scripts)){
+    else if(browser_loaded&&browser_miniweb&&(browser_dom.resources_failed||browser_dom.js_errors||browser_dom.module_scripts)){
         char num[16];k_strcpy(browser_status,"HTTPS | CSS missing ");
         k_itoa(browser_dom.css_failed,num,10);k_strcat(browser_status,num);
-        k_strcat(browser_status," | JS unsupported ");k_itoa(browser_dom.js_errors+browser_dom.script_failed+browser_dom.module_scripts,num,10);k_strcat(browser_status,num);
-        if(browser_resource_limited)k_strcat(browser_status," | asset time limit");
+        k_strcat(browser_status," | JS errors ");k_itoa(browser_dom.js_errors+browser_dom.script_failed,num,10);k_strcat(browser_status,num);
+        k_strcat(browser_status," | modules failed ");k_itoa(browser_dom.module_scripts,num,10);k_strcat(browser_status,num);
     }
-    if(browser_loaded&&!browser_cancelled&&!browser_timed_out){
+    if(browser_loaded&&!browser_cancelled){
 #ifdef FALCON_QEMU_BROWSER_TEST
         if(browser_miniweb){char n[16];const char*tag="\nFALCO:HEAVY nodes=";while(*tag)outb(0xe9,(u8)*tag++);
             k_itoa(browser_dom.count,n,10);for(u32 i=0;n[i];i++)outb(0xe9,(u8)n[i]);
