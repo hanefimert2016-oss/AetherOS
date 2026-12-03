@@ -3,9 +3,9 @@
 #ifndef FALCO_MINIWEB_H
 #define FALCO_MINIWEB_H
 #include "falcon.h"
-#define FMW_NODES 4096
-#define FMW_STYLES 8192
-#define FMW_DEPTH 48u
+#define FMW_NODES 6144
+#define FMW_STYLES 12288
+#define FMW_DEPTH 80u
 #define FMW_HTML_LIMIT (8u*1024u*1024u+1u)
 #define FMW_RESOURCE_LIMIT (4u*1024u*1024u)
 #define FMW_RESOURCE_TOTAL (32u*1024u*1024u)
@@ -14,8 +14,8 @@
 #define FMW_SCRIPT_LIMIT (256u*1024u)
 #define FMW_JS_FUEL 16384u
 #define FMW_ANIMS 16
-#define FMW_JS_VARS 32
-#define FMW_JS_FUNCS 16
+#define FMW_JS_VARS 64
+#define FMW_JS_FUNCS 32
 #define FMW_JS_CODE 1024
 enum {FJS_INT,FJS_STRING,FJS_NODE,FJS_BOOL,FJS_NULL};
 typedef struct {i32 n;u8 type;char s[224];} fmw_js_value_t;
@@ -45,6 +45,7 @@ typedef struct {
     u16 font_px,line_height_pct,width,height,min_height,basis,gap,padding;
     i16 parent;
     u8 align,hidden,button,bold,display,column,wrap,grid_cols,justify,items;
+    u8 details_closed,details_suppressed;
     u8 width_pct,grow,repeat,opacity;
     u8 grid_explicit,grid_auto;
     fmw_grid_track_t grid_tracks[FMW_GRID_TRACKS];
@@ -80,6 +81,7 @@ void fmw_set_work_hook(bool (*hook)(void));
 bool falco_miniweb_action(fmw_page_t*,u32);
 #ifdef FALCON_QUICKJS_WORKER
 bool fmw_quickjs_run(fmw_page_t*,const char*,u32);
+bool fmw_quickjs_module(fmw_page_t*,const char*,u32);
 #endif
 u32 fmw_js_run(fmw_page_t*,const char*,u32);
 bool fmw_js_click(fmw_page_t*,u32);

@@ -527,6 +527,12 @@ static u64 node_filter(const fmw_node_t*n){
 typedef struct{char selector[160];char decl[1024];u64 filter;} rule_t;
 static rule_t rules[FMW_STYLES];
 static u32 rule_count;
+static i32 rule_head[65],rule_next[FMW_STYLES];
+static void index_rules(void){
+    for(u32 b=0;b<65;b++)rule_head[b]=-1;
+    for(i32 i=(i32)rule_count-1;i>=0;i--){u64 bits=rules[i].filter;u32 b=64;if(bits){b=0;while(!(bits&1u)){bits>>=1;b++;}}
+        rule_next[i]=rule_head[b];rule_head[b]=i;}
+}
 static const char *block_end(const char*p,const char*end){
     u32 depth=1;char q=0;
     while(p<end){char ch=*p;if(q){if(ch==q)q=0;}
@@ -687,15 +693,22 @@ static void apply_rules(fmw_page_t*p,fmw_node_t*n,i32 id){
      * document order for equal specificity, without repeated full scans. */
     static struct {u16 index; i16 score;} matches[FMW_STYLES];
     u32 count=0;u64 bits=node_filter(n);
-    for(u32 i=0;i<rule_count;i++){
-        if((i&63u)==0&&!work_ok())return;
-        if(id>=0&&(rules[i].filter&bits)!=rules[i].filter)continue;
-        i32 score=fmw_selector_score(p,id,rules[i].selector);
-        if(id<0&&(eq(rules[i].selector,":root")||eq(rules[i].selector,"html")))score=eq(rules[i].selector,":root")?16:1;
-        if(score<0)continue;
-        u32 j=count++;
-        while(j&&matches[j-1].score>score){matches[j]=matches[j-1];j--;}
-        matches[j].index=(u16)i;matches[j].score=(i16)score;
+    u32 checks=0;
+    /* Each filterable rule belongs to one bucket. A node visits only
+     * buckets matching a tag/class/id bit, plus unfilterable selectors. */
+    for(u32 bucket=0;bucket<(id<0?1u:65u);bucket++){
+        if(id>=0&&bucket<64&&!(bits&(1ull<<bucket)))continue;
+        i32 first=id<0?0:rule_head[bucket];
+        for(i32 i=first;i>=0&&i<(i32)rule_count;i=id<0?i+1:rule_next[i]){
+            if((checks++&63u)==0&&!work_ok())return;
+            if(id>=0&&(rules[i].filter&bits)!=rules[i].filter)continue;
+            i32 score=fmw_selector_score(p,id,rules[i].selector);
+            if(id<0&&(eq(rules[i].selector,":root")||eq(rules[i].selector,"html")))score=eq(rules[i].selector,":root")?16:1;
+            if(score<0)continue;
+            u32 j=count++;
+            while(j&&(matches[j-1].score>score||(matches[j-1].score==score&&matches[j-1].index>(u16)i))){matches[j]=matches[j-1];j--;}
+            matches[j].index=(u16)i;matches[j].score=(i16)score;
+        }
     }
     for(u32 i=0;i<count;i++){
         if((i&15u)==0&&!work_ok())return;
@@ -873,10 +886,10 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         }
     }
     if(!work_ok())return false;
-    root_custom_properties();
+    index_rules();root_custom_properties();
     strcopy(page->root.tag,sizeof page->root.tag,"body");apply_rules(page,&page->root,-1);
     page->page_bg=page->root.bg==0xffffffffu?page->page_bg:page->root.bg;page->page_fg=page->root.color;
-    const char*scripts[FMW_SCRIPTS];char sources[FMW_SCRIPTS][224];u32 sizes[FMW_SCRIPTS],script_count=0;i32 cur=-1;u32 depth=0;
+    const char*scripts[FMW_SCRIPTS];char sources[FMW_SCRIPTS][224];u8 modules[FMW_SCRIPTS];u32 sizes[FMW_SCRIPTS],script_count=0;i32 cur=-1;u32 depth=0;
     for(u32 i=0;p[i]&&i<FMW_HTML_LIMIT-1u;){
         if(!work_ok())return false;
         if(p[i]!='<'){
@@ -918,11 +931,20 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
                 if(eq(node_tag,"script")){
                     char src[224],type[40];attr(tag,gt,"src",src,sizeof src);attr(tag,gt,"type",type,sizeof type);
                     u32 count=(u32)(end-(p+i));
-                    if(eq(type,"module"))page->module_scripts++;
-                    if(!type[0]||eq(type,"text/javascript")||eq(type,"application/javascript")){
+                    bool module=eq(type,"module");
+                    bool executable=!type[0]||eq(type,"text/javascript")||eq(type,"application/javascript");
+#ifdef FALCON_QUICKJS_WORKER
+                    /* Import-free inline modules are real ECMAScript in CPL3.
+                     * External module graphs are explicitly not supported yet. */
+                    if(module&&!src[0])executable=true;
+                    else if(module)page->module_scripts++;
+#else
+                    if(module)page->module_scripts++;
+#endif
+                    if(executable){
                         if(script_count>=FMW_SCRIPTS){page->limits_hit++;page->script_limits++;i=(u32)(end-p)+(u32)k_strlen(close);continue;}
                         if(src[0]||count<=FMW_SCRIPT_LIMIT){
-                            scripts[script_count]=p+i;sizes[script_count]=count;strcopy(sources[script_count],sizeof sources[0],src);script_count++;
+                            scripts[script_count]=p+i;sizes[script_count]=count;modules[script_count]=(u8)module;strcopy(sources[script_count],sizeof sources[0],src);script_count++;
                         }else{page->limits_hit++;page->script_limits++;}
                     }
                 }
@@ -993,6 +1015,8 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         char inline_style[512];attr(tag,gt,"style",inline_style,sizeof inline_style);
         declarations(n,inline_style,(u32)k_strlen(inline_style));
         if(attr_present(tag,gt,"hidden"))n->hidden=1;
+        if(eq(node_tag,"details"))n->details_closed=!attr_present(tag,gt,"open");
+        if(eq(node_tag,"summary")&&parent>=0&&eq(page->nodes[parent].tag,"details"))n->button=1;
         if(n->button)page->buttons++;
         if(svg_end){svg_read(n,tag,gt,p+i,svg_end);i=(u32)(svg_end-p)+6u;if(!n->svg_count)n->hidden=1;cur=parent;depth--;}
         else if(eq(node_tag,"iframe")){
@@ -1001,35 +1025,36 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
             cur=parent;depth--;
         }else if(eq(node_tag,"img")||(gt>tag&&gt[-1]=='/')){cur=parent;depth--;}
     }
-#ifdef FALCON_QUICKJS_WORKER
-    /* Experimental native full-language execution, bounded text DOM.
-     * One document snapshot per navigation; event realm persistence is
-     * intentionally not emulated. No fallback to privileged execution. */
-    static char js_source[64u*1024u];u32 used=0;bool fits=true;
     for(u32 j=0;j<script_count;j++){
         if(!work_ok())return false;
         const char*src=scripts[j];u32 n=sizes[j];
         if(sources[j][0]){i32 got=load_resource(page,load,ctx,sources[j],true);if(got<0)continue;src=external_text;n=(u32)got;}
-        if(n>sizeof js_source-used-3u){fits=false;break;}
-        k_memcpy(js_source+used,src,n);used+=n;js_source[used++]='\n';js_source[used++]=';';js_source[used++]='\n';
-    }
-    if(!fits||(used&&!fmw_quickjs_run(page,js_source,used)))page->js_errors++;
-#else
-    for(u32 j=0;j<script_count;j++){
-        if(!work_ok())return false;
-        if(sources[j][0]){i32 n=load_resource(page,load,ctx,sources[j],true);if(n>=0)page->js_mutations+=fmw_js_run(page,external_text,(u32)n);}
-        else page->js_mutations+=fmw_js_run(page,scripts[j],sizes[j]);
-    }
+#ifdef FALCON_QUICKJS_WORKER
+        if(modules[j]){
+            if(!fmw_quickjs_module(page,src,n)){page->js_errors++;page->module_scripts++;}
+            continue;
+        }
+        /* Preserve legacy click state and functions for ordinary scripts.
+         * Explicit modules use isolated ECMAScript instead. */
 #endif
+        page->js_mutations+=fmw_js_run(page,src,n);
+    }
+    for(u32 j=0;j<page->count;j++){fmw_node_t*n=&page->nodes[j];
+        if(n->parent>=0&&page->nodes[n->parent].details_closed&&!eq(n->tag,"summary")&&!n->hidden){n->hidden=1;n->details_suppressed=1;}
+    }
     return work_ok()&&page->count>0;
 }
 bool falco_miniweb_parse_with_resources(fmw_page_t*page,const char*html,fmw_resource_fn load,void*ctx){return falco_miniweb_parse_viewport(page,html,load,ctx,1024);}
 bool falco_miniweb_parse(fmw_page_t*page,const char*html){return falco_miniweb_parse_with_resources(page,html,0,0);}
 bool falco_miniweb_action(fmw_page_t*page,u32 index){
- #ifdef FALCON_QUICKJS_WORKER
-    if(!page||index>=page->count||!page->nodes[index].onclick[0])return false;
-    return fmw_quickjs_run(page,page->nodes[index].onclick,(u32)k_strlen(page->nodes[index].onclick));
- #else
+    if(!page||index>=page->count)return false;
+    fmw_node_t*n=&page->nodes[index];
+    if(eq(n->tag,"summary")&&n->parent>=0&&eq(page->nodes[n->parent].tag,"details")){
+        fmw_node_t*d=&page->nodes[n->parent];d->details_closed=!d->details_closed;
+        for(u32 j=0;j<page->count;j++){fmw_node_t*x=&page->nodes[j];if(x->parent!=n->parent||eq(x->tag,"summary"))continue;
+            if(d->details_closed){if(!x->hidden){x->hidden=1;x->details_suppressed=1;}}
+            else if(x->details_suppressed){x->hidden=0;x->details_suppressed=0;}
+        }return true;
+    }
     return fmw_js_click(page,index);
- #endif
 }

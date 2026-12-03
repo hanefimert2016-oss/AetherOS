@@ -20,6 +20,8 @@
 
 #define KBUF 256
 static volatile i32 KBD_BUF[KBUF];
+static volatile u8 KBD_MODS[KBUF];
+static u8 event_mods;static bool event_mods_valid;
 static volatile u32 KBD_HEAD = 0, KBD_TAIL = 0;
 
 /* Modifier state — tracked across IRQs.  CapsLock toggles on press
@@ -31,7 +33,7 @@ static volatile bool g_ctrl  = false;
 static volatile bool g_alt   = false;
 static volatile bool g_caps  = false;
 
-u32 kbd_mod_state(void)
+static u32 live_mods(void)
 {
     u32 m = 0;
     if (g_shift) m |= 1u << 0;
@@ -40,6 +42,7 @@ u32 kbd_mod_state(void)
     if (g_caps)  m |= 1u << 3;
     return m;
 }
+u32 kbd_mod_state(void){return event_mods_valid?event_mods:live_mods();}
 
 /* Driver telemetry — surfaced in Settings and Developer kernel.
  * g_kbd_seen counts every scancode byte that hit the IRQ; g_kbd_keys
@@ -213,6 +216,7 @@ static void kbd_push(i32 k)
     u32 next = (KBD_HEAD + 1) % KBUF;
     if (next == KBD_TAIL) { g_kbd_drop++; return; } /* ring full */
     KBD_BUF[KBD_HEAD] = k;
+    KBD_MODS[KBD_HEAD]=(u8)live_mods();
     KBD_HEAD = next;
     g_kbd_keys++;
 }
@@ -268,8 +272,8 @@ void kbd_irq(void){ps2_poll();}
 
 i32 kbd_poll(void)
 {
-    if (KBD_HEAD == KBD_TAIL) return -1;
-    i32 k = KBD_BUF[KBD_TAIL];
+    if (KBD_HEAD == KBD_TAIL){event_mods_valid=false;return -1;}
+    i32 k = KBD_BUF[KBD_TAIL];event_mods=KBD_MODS[KBD_TAIL];event_mods_valid=true;
     KBD_TAIL = (KBD_TAIL + 1) % KBUF;
     return k;
 }
@@ -281,7 +285,7 @@ i32 kbd_poll(void)
  * presses race ahead of the new render pass.                         */
 void kbd_drain(void)
 {
-    KBD_TAIL = KBD_HEAD;
+    KBD_TAIL = KBD_HEAD;event_mods_valid=false;
     g_shift = false;
     g_ctrl  = false;
     g_alt   = false;

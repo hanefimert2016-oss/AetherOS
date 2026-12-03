@@ -91,7 +91,9 @@ static bool reference(parser_t*p,ref_t*r,u32 level){
         r->name[0]=0;
     }else r->var=find_var(p->v,r->name);
     if(token(p,".")){
-        if(r->var>=0){value_t v=p->v->page->vars[r->var].value;if(v.type!=FJS_NODE)return bad(p),false;r->node=v.n;}
+        if(r->var>=0){value_t v=p->v->page->vars[r->var].value;if(v.type!=FJS_NODE){
+            if(v.type!=FJS_STRING||!identifier(p,r->prop,sizeof r->prop)||!eq(r->prop,"length"))return bad(p),false;return true;
+        }r->node=v.n;}
         if(r->node<0||!identifier(p,r->prop,sizeof r->prop))return bad(p),false;
         if(eq(r->prop,"style")){
             char field[24];if(!expect(p,".")||!identifier(p,field,sizeof field))return bad(p),false;
@@ -101,10 +103,14 @@ static bool reference(parser_t*p,ref_t*r,u32 level){
     return !p->v->failed;
 }
 static value_t read_ref(parser_t*p,const ref_t*r){
+    if(r->var>=0&&eq(r->prop,"length")&&p->v->page->vars[r->var].value.type==FJS_STRING)return val(FJS_INT,k_strlen(p->v->page->vars[r->var].value.s));
     if(r->prop[0]&&r->node>=0){
         fmw_node_t*n=&p->v->page->nodes[r->node];
         if(eq(r->prop,"textContent")||eq(r->prop,"innerText"))return string(n->text);
         if(eq(r->prop,"hidden"))return val(FJS_BOOL,n->hidden);
+        if(eq(r->prop,"id"))return string(n->id);
+        if(eq(r->prop,"className"))return string(n->klass);
+        if(eq(r->prop,"tagName"))return string(n->tag);
         if(eq(r->prop,"style.display"))return string(n->hidden?"none":n->display==FMW_FLEX?"flex":n->display==FMW_GRID?"grid":"block");
         bad(p);return val(FJS_NULL,0);
     }
@@ -119,7 +125,7 @@ static bool write_ref(parser_t*p,const ref_t*r,value_t v){
         if(!fmw_dom_set(p->v->page,(u32)r->node,r->prop,text))return bad(p),false;
         p->v->changes++;return true;
     }
-    if(r->var<0||p->v->page->vars[r->var].constant)return bad(p),false;
+    if(r->prop[0]||r->var<0||p->v->page->vars[r->var].constant)return bad(p),false;
     p->v->page->vars[r->var].value=v;return true;
 }
 static value_t primary(parser_t*p,u32 level){
@@ -214,6 +220,27 @@ static void statement(parser_t*p){
         if(token(p,"else")&&!span(p,'{','}',&ob,&oe))return;
         if(p->depth>=8)return bad(p);
         if(truth(cond))execute(p->v,b,e,p->depth+1);else if(ob)execute(p->v,ob,oe,p->depth+1);return;
+    }
+    if(token(p,"for")){
+        const char*hb,*he,*b,*e;if(!span(p,'(',')',&hb,&he)||!span(p,'{','}',&b,&e)||p->depth>=8)return bad(p);
+        /* Split only top-level semicolons, respecting string literals and
+         * nested parentheses. Each iteration uses the existing fuel limit. */
+        const char*s1=0,*s2=0;u32 nest=0;char quote=0;
+        for(const char*q=hb;q<he;q++){char ch=*q;
+            if(quote){if(ch=='\\'&&q+1<he)q++;else if(ch==quote)quote=0;continue;}
+            if(ch=='"'||ch==39){quote=ch;continue;}
+            if(ch=='(')nest++;else if(ch==')'){if(!nest)return bad(p);nest--;}
+            else if(ch==';'&&!nest){if(!s1)s1=q;else if(!s2)s2=q;else return bad(p);}
+        }
+        if(!s1||!s2||quote||nest)return bad(p);
+        execute(p->v,hb,s1,p->depth+1);
+        while(charge(p)){
+            parser_t cond={p->v,s1+1,s2,p->depth+1};ws(&cond);
+            value_t v=cond.p==cond.end?val(FJS_BOOL,1):expr(&cond,0);ws(&cond);
+            if(cond.p!=cond.end||p->v->failed)return bad(p);
+            if(!truth(v))return;
+            execute(p->v,b,e,p->depth+1);execute(p->v,s2+1,he,p->depth+1);
+        }return;
     }
     if(token(p,"while")){
         const char*cb,*ce,*b,*e;

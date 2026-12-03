@@ -218,5 +218,14 @@ int main(void){
     puts("PASS heavy DOM: 3000 content nodes, 6000 CSS rules, 32 deep wrappers, inert templates, hidden nodes, layout and paint order");
     assert(falco_miniweb_parse(&page,"<main><p>Visible content</p><script type='module' src='x.js'></script></main>"));
     assert(page.module_scripts==1&&!page.limits_hit);
+    assert(falco_miniweb_parse(&page,"<details><summary id='summary'>Menu</summary><div id='inside'>Hidden</div><p hidden id='always'>Still hidden</p></details><p id='after'>After</p>"));
+    assert(node(&page,"inside")->hidden&&node(&page,"always")->hidden);
+    assert(falco_miniweb_action(&page,(u32)(node(&page,"summary")-page.nodes)));
+    assert(!node(&page,"inside")->hidden&&node(&page,"always")->hidden);
+    assert(falco_miniweb_action(&page,(u32)(node(&page,"summary")-page.nodes))&&node(&page,"inside")->hidden);
+    assert(falco_miniweb_parse(&page,"<p id='target'>Old</p><script>let text='abc';let n=0;for(let i=0;i<text.length;i++){n+=2;}document.getElementById('target').textContent='Loop '+n;</script>"));
+    assert(!strcmp(node(&page,"target")->text,"Loop 6")&&!page.js_errors);
+    assert(falco_miniweb_parse(&page,"<style>.a{color:#111111}.b{color:#222222}</style><p class='a b' id='last'>cascade</p>")&&node(&page,"last")->color==0x222222);
+    puts("PASS indexed CSS source-order tie, native collapsed details, bounded for loops and string length");
     return 0;
 }

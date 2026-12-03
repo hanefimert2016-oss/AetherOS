@@ -211,7 +211,11 @@ static void fpu_end(u64 cr0,u64 cr4){
 }
 typedef bool (*worker_result_fn)(const void*,void*);
 static bool worker_run(const u8*start,const u8*end,u32 text_bytes,const void*prefix,u32 prefix_size,const void*data,u32 bytes,u32 output_size,u64 fs_base,worker_result_fn read_result,void*ctx){
-    if(!data||!bytes||!read_result||prefix_size>FI_INPUT_MAX||bytes>FI_INPUT_MAX||prefix_size+bytes>sizeof(fi_input)||!output_size||output_size>FI_STACK-FI_OUTPUT-4096u||text_bytes>FI_WORK||!user_nx||sandbox_active||!free_ram(FI_BASE,FI_ARENA))return false;
+    u32 input_cap=sizeof(fi_input);
+#ifdef FALCON_QUICKJS_WORKER
+    if(fs_base==FI_BASE+FJ_TLS&&text_bytes==FJ_TEXT)input_cap=FI_OUTPUT-FI_INPUT-4096u;
+#endif
+    if(!data||!bytes||!read_result||prefix_size>input_cap||bytes>input_cap-prefix_size||!output_size||output_size>FI_STACK-FI_OUTPUT-4096u||text_bytes>FI_WORK||!user_nx||sandbox_active||!free_ram(FI_BASE,FI_ARENA))return false;
     u64 code_bytes=(u64)(end-start);
     if(!code_bytes||code_bytes>FI_DATA_END)return false;
     u64 cr3;__asm__ volatile("mov %%cr3,%0":"=r"(cr3));
@@ -313,12 +317,13 @@ static bool read_js(const void*data,void*ctx){
     for(u32 i=0;i<out->page.count;i++){
         bool terminated=false;
         for(u32 j=0;j<sizeof out->page.nodes[i].text;j++)if(!out->page.nodes[i].text[j]){terminated=true;break;}
-        if(!terminated)return false;
+        if(!terminated||out->page.nodes[i].hidden>1)return false;
     }
     k_memcpy(result,out,sizeof *result);return true;
 }
 bool falco_quickjs_isolated(const fj_input*in,fj_output*out){
-    if(!in||!out||in->size>FJ_SOURCE_MAX||in->page.count>FJ_NODES)return false;
+    if(!in||!out||in->module>1||in->size>FJ_SOURCE_MAX||in->page.count>FJ_NODES)return false;
+    _Static_assert(sizeof(fj_input)<=FI_OUTPUT-FI_INPUT-4096u,"JS IPC input exceeds private arena");
     return worker_run(_binary_falco_js_worker_bin_start,_binary_falco_js_worker_bin_end,FJ_TEXT,0,0,in,sizeof *in,sizeof *out,FI_BASE+FJ_TLS,read_js,out);
 }
 #endif
