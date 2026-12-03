@@ -5,9 +5,13 @@
 static fj_input job;
 static fj_output result;
 static const char *doc_map,*doc_attrs,*doc_roots,*doc_meta;
-static u32 doc_map_size,doc_meta_count,doc_viewport;
+static u32 doc_map_size,doc_meta_count,doc_viewport,doc_data_count;
+static const char*const*doc_data;static const u32*doc_data_sizes;static const char*doc_data_attrs;
+static char doc_cookie[FJ_COOKIE];
+void fmw_quickjs_set_data_scripts(const char*const*data,const u32*sizes,const char*attrs,u32 count){doc_data=data;doc_data_sizes=sizes;doc_data_attrs=attrs;doc_data_count=count;}
 void fmw_quickjs_set_document(const char*map,u32 size,const char*attrs,const char*roots,const char*meta,u32 count,u32 viewport){
     doc_map=map;doc_map_size=size;doc_attrs=attrs;doc_roots=roots;doc_meta=meta;doc_meta_count=count;doc_viewport=viewport;
+    fmw_quickjs_set_data_scripts(0,0,0,0);doc_cookie[0]=0;
 }
 extern bool falco_quickjs_isolated(const fj_input*,fj_output*);
 static u64 epoch(void){
@@ -30,6 +34,16 @@ static bool prepare(fmw_page_t*p,const char*source,u32 size,bool module){
     if(doc_attrs)k_memcpy(job.attrs,doc_attrs,p->count*FJ_ATTR);
     if(doc_roots)k_memcpy(job.root_attrs,doc_roots,sizeof job.root_attrs);
     if(doc_meta&&doc_meta_count<=FJ_HEAD_META){job.meta_count=doc_meta_count;k_memcpy(job.meta_attrs,doc_meta,doc_meta_count*FJ_META_ATTR);}
+    if(doc_data&&doc_data_sizes&&doc_data_attrs&&doc_data_count<=FJ_DATA_SCRIPTS){
+        for(u32 i=0;i<doc_data_count;i++){
+            u32 n=doc_data_sizes[i];if(n>FJ_DATA_POOL-job.data_used)return false;
+            fj_data_script*d=&job.data_scripts[job.data_count++];
+            d->offset=job.data_used;d->size=n;
+            bounded(d->attrs,sizeof d->attrs,doc_data_attrs+i*FJ_DATA_ATTR);
+            k_memcpy(job.data_pool+job.data_used,doc_data[i],n);job.data_used+=n;
+        }
+    }
+    bounded(job.cookie,sizeof job.cookie,doc_cookie);
     for(u32 i=0;i<p->count;i++){
         fj_node*n=&job.page.nodes[i];fmw_node_t*m=&p->nodes[i];
         bounded(n->id,sizeof n->id,m->id);bounded(n->klass,sizeof n->klass,m->klass);
@@ -39,6 +53,7 @@ static bool prepare(fmw_page_t*p,const char*source,u32 size,bool module){
 }
 static bool apply(fmw_page_t*p){
     if(result.status!=FJ_OK||result.page.count!=p->count)return false;
+    bounded(doc_cookie,sizeof doc_cookie,result.cookie);
     for(u32 i=0;i<p->count;i++){
         if(k_strcmp(p->nodes[i].text,result.page.nodes[i].text)){bounded(p->nodes[i].text,sizeof p->nodes[i].text,result.page.nodes[i].text);p->js_mutations++;}
         if(p->nodes[i].hidden!=result.page.nodes[i].hidden){p->nodes[i].hidden=result.page.nodes[i].hidden;p->js_mutations++;}

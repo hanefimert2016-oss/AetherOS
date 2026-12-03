@@ -909,6 +909,8 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
     static char integrities[FMW_SCRIPTS][256];
     static char js_attrs[FJ_NODES][FJ_ATTR],root_attrs[3][FJ_ROOT_ATTR],meta_attrs[FJ_HEAD_META][FJ_META_ATTR];
     const char*import_map=0;u32 import_map_size=0,meta_count=0;
+    static const char*data_scripts[FJ_DATA_SCRIPTS];static u32 data_sizes[FJ_DATA_SCRIPTS];static char data_attrs[FJ_DATA_SCRIPTS][FJ_DATA_ATTR];
+    u32 data_count=0,data_used=0;
     k_memset(js_attrs,0,sizeof js_attrs);k_memset(root_attrs,0,sizeof root_attrs);
 #endif
     u32 sizes[FMW_SCRIPTS],script_count=0;i32 cur=-1;u32 depth=0;
@@ -955,6 +957,14 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
                     u32 count=(u32)(end-(p+i));
                     bool module=eq(type,"module");
 #ifdef FALCON_QUICKJS_WORKER
+                    /* Non-executable JSON script nodes remain available to DOM
+                     * consumers. Preserve the actual source, never invent client data. */
+                    if(!src[0]&&(eq(type,"application/json")||eq(type,"application/ld+json"))){
+                        if(data_count<FJ_DATA_SCRIPTS&&count<=FJ_DATA_POOL-data_used){
+                            data_scripts[data_count]=p+i;data_sizes[data_count]=count;
+                            slice(data_attrs[data_count],FJ_DATA_ATTR,tag,gt);data_used+=count;data_count++;
+                        }else {page->script_limits++;page->limits_hit++;}
+                    }
                     /* Only the first document import map, before any module, is registered. */
                     if(eq(type,"importmap")&&!src[0]&&!import_map&&count&&count<FJ_IMPORT_MAP){
                         bool prior_module=false;for(u32 j=0;j<script_count;j++)if(modules[j])prior_module=true;
@@ -1073,6 +1083,7 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
     }
     #ifdef FALCON_QUICKJS_WORKER
     fmw_quickjs_set_document(import_map,import_map_size,&js_attrs[0][0],&root_attrs[0][0],&meta_attrs[0][0],meta_count,viewport);
+    fmw_quickjs_set_data_scripts(data_scripts,data_sizes,&data_attrs[0][0],data_count);
     #endif
     for(u32 j=0;j<script_count;j++){
         if(!work_ok()){
