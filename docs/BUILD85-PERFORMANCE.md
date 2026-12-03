@@ -1,0 +1,3 @@
+# Build 85: Performance API and worker allocator
+
+Build 84 completed ISO/UEFI and reported zero CSS resource errors. The four TypeErrors all occurred at performance.mark in actual GitHub JavaScript source; the fifth was a worker abort with previously ambiguous reason. Implement bounded real marks/measures, timeline entries and clear APIs, expose a read-only guest tick clock to the isolated JS worker, and add a regression test. Segregated free lists avoid scanning every allocated block and retain coalescing and aligned allocation. Increase the bounded JS time budget to 16 seconds, record abort reason, phase and elapsed ticks. No fake success, no change to CSS/JS live gate, and no YouTube work until that gate passes.

@@ -149,7 +149,7 @@ u64 ring3_syscall_dispatch(u64 number){
     __asm__ volatile("mov %%cs,%0":"=r"(cs));
     ring3_syscall_action=0;
     if((cs&3u)!=0||!sandbox_active)return (u64)-1;
-    if(image_job&&number!=2)return (u64)-38;
+    if(image_job&&number!=2&&!(ring3_user_fs_base&&number==4))return (u64)-38;
     if(number==1){outb(0xE9,'U');return 0;}
     if(number==2){ring3_exited=true;ring3_syscall_action=1;return 0;} /* exit -> saved Ring0 stack */
     if(number==3)return current_native_pid<0?42u:(u64)(current_native_pid+1);
@@ -261,7 +261,7 @@ static bool worker_run(const u8*start,const u8*end,u32 text_bytes,const void*pre
     __asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");
     image_job=true;ring3_exited=ring3_yielded=false;
     u32 fs_lo,fs_hi;__asm__ volatile("rdmsr":"=a"(fs_lo),"=d"(fs_hi):"c"(0xc0000100u));
-    ring3_user_fs_base=fs_base;sandbox_begin(fs_base?800u:300u);
+    ring3_user_fs_base=fs_base;sandbox_begin(fs_base?1600u:300u);
     ring3_enter(FI_BASE,FI_BASE+arena-8u);
     sandbox_end();image_job=false;ring3_user_fs_base=0;
     __asm__ volatile("wrmsr"::"a"(fs_lo),"d"(fs_hi),"c"(0xc0000100u):"memory");
@@ -269,6 +269,16 @@ static bool worker_run(const u8*start,const u8*end,u32 text_bytes,const void*pre
     pdpt[0]=p0;root[0]=r0;
     __asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");
     bool ok=ring3_exited&&!sandbox_result&&read_result(out,ctx);
+#if defined(FALCON_QEMU_BROWSER_TEST) && defined(FALCON_QUICKJS_WORKER)
+    if(fs_base==FI_BASE+FJ_TLS&&!ok){
+        char n[16];const char*tag="\nFALCO:MODULE-DETAIL sandbox result=";while(*tag)outb(0xe9,(u8)*tag++);
+        k_itoa((i32)sandbox_result,n,10);for(u32 i=0;n[i];i++)outb(0xe9,(u8)n[i]);
+        tag=" stage=";while(*tag)outb(0xe9,(u8)*tag++);
+        k_itoa((i32)((const fj_output*)out)->failure,n,10);for(u32 i=0;n[i];i++)outb(0xe9,(u8)n[i]);
+        tag=" elapsed_ticks=";while(*tag)outb(0xe9,(u8)*tag++);
+        k_itoa((i32)(g_ticks-sandbox_start),n,10);for(u32 i=0;n[i];i++)outb(0xe9,(u8)n[i]);outb(0xe9,'\n');
+    }
+#endif
     k_memset((void*)(uintptr_t)FI_BASE,0,arena);
     fpu_end(old0,old4);return ok;
 }
