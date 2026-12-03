@@ -14,22 +14,22 @@
 typedef struct block {size_t size;struct block*next,*prev;unsigned free,magic;} block;
 #define MAGIC 0x464a4842u
 static block*head;
-static const fj_input*input=(const fj_input*)(uintptr_t)(FI_BASE+FI_INPUT);
+static const fj_input*input=(const fj_input*)(uintptr_t)(FI_BASE+FJ_INPUT);
 static void init(void){
  if(head)return;
  head=(block*)(uintptr_t)(FI_BASE+FI_WORK);
- head->size=FI_WORK_BYTES-sizeof(block);head->free=1;head->magic=MAGIC;
+ head->size=FJ_WORK_BYTES-sizeof(block);head->free=1;head->magic=MAGIC;
  head->next=head->prev=NULL;
 }
 static block*checked(void*p){
  uintptr_t v=(uintptr_t)p;
- if(v<FI_BASE+FI_WORK+sizeof(block)||v>=FI_BASE+FI_WORK+FI_WORK_BYTES||(v&15))abort();
+ if(v<FI_BASE+FI_WORK+sizeof(block)||v>=FI_BASE+FI_WORK+FJ_WORK_BYTES||(v&15))abort();
  block*b=(block*)p-1;
  if(b->magic!=MAGIC||b->free)abort();
  return b;
 }
 void*malloc(size_t n){
- if(!n)n=1;if(n>FI_WORK_BYTES-64)return NULL;
+ if(!n)n=1;if(n>FJ_WORK_BYTES-64)return NULL;
  n=(n+15u)&~(size_t)15u;init();
  for(block*b=head;b;b=b->next)if(b->free&&b->size>=n){
     if(b->size-n>=sizeof(block)+16){

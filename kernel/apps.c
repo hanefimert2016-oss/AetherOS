@@ -4158,7 +4158,7 @@ static bool browser_parse_work_poll(void);
 static char browser_asset_response[FH_BROWSER_RAW];
 /* Verified anonymous module source cache, scoped to one navigation.
  * SRI still runs on every use. Never share CORS decisions across origins. */
-#define BROWSER_MODULE_CACHE (4u*1024u*1024u)
+#define BROWSER_MODULE_CACHE (8u*1024u*1024u)
 static char browser_module_cache[BROWSER_MODULE_CACHE];
 static struct {char url[FH_URL];u32 offset,size;} browser_module_entries[64];
 static u32 browser_module_used,browser_module_count;
@@ -4197,7 +4197,12 @@ static i32 browser_module_resource(void*ctx,const char*url,char*out,u32 cap){
     char*response=browser_asset_response;
     bool ok=native_https_module_get((const char*)ctx,url,response,receive_cap);
     browser_phase="Running isolated JavaScript";
-    if(!ok)return -1;
+    if(!ok){
+#ifdef FALCON_QEMU_BROWSER_TEST
+        const char*tag="\nFALCO:MODULE-DETAIL transfer ";while(*tag)outb(0xe9,(u8)*tag++);const char*why=native_https_status();for(u32 j=0;why&&why[j]&&j<160u;j++){u8 ch=(u8)why[j];outb(0xe9,ch>=32u&&ch<127u?ch:' ');}outb(0xe9,'\n');
+#endif
+        return -1;
+    }
     u32 len=native_https_response_size(),at=0;
     while(at+3<len&&!(response[at]=='\r'&&response[at+1]=='\n'&&response[at+2]=='\r'&&response[at+3]=='\n'))at++;
     if(at+3>=len)return -1;at+=4;

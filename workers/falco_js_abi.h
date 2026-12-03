@@ -8,10 +8,15 @@
 #define FJ_OK 0x464a534fu
 #define FJ_NEED_MODULE 0x464a4d4fu
 #define FJ_FAILED 0x464a4641u
-#define FJ_OUTPUT (13u*1024u*1024u+768u*1024u)
-#define FJ_MODULES 24u
+#define FJ_ARENA (32u*1024u*1024u)
+#define FJ_WORK_BYTES (13u*1024u*1024u)
+#define FJ_INPUT (FI_WORK+FJ_WORK_BYTES)
+#define FJ_OUTPUT (28u*1024u*1024u)
+#define FJ_STACK (31u*1024u*1024u)
+#define FJ_DETAIL 256u
+#define FJ_MODULES 64u
 #define FJ_MODULE_URL 2048u
-#define FJ_MODULE_POOL (1536u*1024u)
+#define FJ_MODULE_POOL (8u*1024u*1024u)
 typedef struct {unsigned offset,size;char url[FJ_MODULE_URL];} fj_module;
 typedef struct {char id[32],klass[128],tag[12],text[224];int parent;unsigned char hidden;} fj_node;
 typedef struct {unsigned count;fj_node nodes[FJ_NODES];} fj_page;
@@ -23,5 +28,5 @@ typedef struct {
     fj_module modules[FJ_MODULES];
     char pool[FJ_MODULE_POOL];
 } fj_input;
-typedef struct {unsigned status,failure;char missing[FJ_MODULE_URL];fj_page page;} fj_output;
+typedef struct {unsigned status,failure;char missing[FJ_MODULE_URL],detail[FJ_DETAIL];fj_page page;} fj_output;
 #endif

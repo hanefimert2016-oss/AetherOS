@@ -18,7 +18,13 @@ static const char bootstrap[]=
  " const parent=new WeakMap(),children=new WeakMap();"
  " for(let i=0;i<nodes.length;i++){const e=nodes[i],j=e.__parent;delete e.__parent;"
  " if(j>=0&&j<i){const p=nodes[j];parent.set(e,p);let a=children.get(p);if(!a)children.set(p,a=[]);a.push(e)}}"
- " const proto=Object.create(Object.prototype);"
+ " const events=new WeakMap();"
+ " class EventTarget{addEventListener(type,fn,options){if(typeof fn!=='function'&&!(fn&&typeof fn.handleEvent==='function'))return;type=String(type);let map=events.get(this);if(!map)events.set(this,map=new Map());let list=map.get(type);if(!list)map.set(type,list=[]);if(!list.some(x=>x.fn===fn))list.push({fn,once:!!(options&&options.once)});}"
+ " removeEventListener(type,fn){const list=events.get(this)?.get(String(type));if(list){const i=list.findIndex(x=>x.fn===fn);if(i>=0)list.splice(i,1)}}"
+ " dispatchEvent(event){if(!(event instanceof Event))throw TypeError('Expected Event');event.target=this;event.currentTarget=this;const list=events.get(this)?.get(event.type);for(const item of (list||[]).slice()){if(item.once)this.removeEventListener(event.type,item.fn);if(typeof item.fn==='function')item.fn.call(this,event);else item.fn.handleEvent(event);if(event.__stop)break;}event.currentTarget=null;return !event.defaultPrevented;}}"
+ " class Event{constructor(type,opts={}){this.type=String(type);this.bubbles=!!opts.bubbles;this.cancelable=!!opts.cancelable;this.defaultPrevented=false;this.target=null;this.currentTarget=null;this.__stop=false}preventDefault(){if(this.cancelable)this.defaultPrevented=true}stopImmediatePropagation(){this.__stop=true}stopPropagation(){this.__stop=true}}"
+ " class CustomEvent extends Event{constructor(type,opts={}){super(type,opts);this.detail=opts.detail??null}}"
+ " const proto=Object.create(EventTarget.prototype);"
  " const parts=e=>String(e.className).trim().split(/\\s+/).filter(Boolean);"
  " const own=(e,s)=>{let m=s.match(/^(\\*|[a-zA-Z][\\w-]*)?/),t=m[0];if(t&&t!=='*'&&e.tagName.toLowerCase()!==t.toLowerCase())return false;s=s.slice(t.length);"
  " while(s){m=s.match(/^([.#])([\\w-]+)/);if(m){if(m[1]==='#'?e.id!==m[2]:!parts(e).includes(m[2]))return false;s=s.slice(m[0].length);continue;}"
@@ -43,10 +49,14 @@ static const char bootstrap[]=
  " proto.contains=function(e){return this===e||within(e,this)};"
  " proto.querySelectorAll=function(q){return nodes.filter(e=>within(e,this)&&matches(e,q))};proto.querySelector=function(q){return this.querySelectorAll(q)[0]??null};"
  " const setProto=Object.setPrototypeOf;for(const e of nodes)setProto(e,proto);"
- " const doc={readyState:'complete',addEventListener(type,fn){if(type==='DOMContentLoaded'&&typeof fn==='function')Promise.resolve().then(()=>fn({type}))},"
+ " const doc={readyState:'complete',get documentElement(){return nodes.find(e=>e.tagName.toLowerCase()==='html')??null},get body(){return nodes.find(e=>e.tagName.toLowerCase()==='body')??null},get head(){return nodes.find(e=>e.tagName.toLowerCase()==='head')??null},"
  " getElementById(id){return nodes.find(e=>e.id===String(id))??null},querySelector(q){return nodes.find(e=>matches(e,q))??null},"
  " querySelectorAll(q){return nodes.filter(e=>matches(e,q))},getElementsByTagName(q){q=String(q).toLowerCase();return nodes.filter(e=>q==='*'||e.tagName.toLowerCase()===q)},"
  " getElementsByClassName(q){q=String(q).trim();return q?nodes.filter(e=>q.split(/\\s+/).every(x=>e.classList.contains(x))):[]}};"
+ " setProto(doc,EventTarget.prototype);"
+ " const listen=doc.addEventListener;doc.addEventListener=function(type,fn,opts){listen.call(this,type,fn,opts);if(type==='DOMContentLoaded'&&typeof fn==='function')Promise.resolve().then(()=>{fn.call(doc,new Event(type));if(opts&&opts.once)doc.removeEventListener(type,fn)})};"
+ " for(const [name,value] of Object.entries({EventTarget,Event,CustomEvent}))Object.defineProperty(globalThis,name,{value,writable:true,configurable:true});"
+ " const windowEvents=new EventTarget();for(const name of ['addEventListener','removeEventListener','dispatchEvent'])Object.defineProperty(globalThis,name,{value:windowEvents[name].bind(windowEvents),writable:true,configurable:true});"
  " Object.defineProperty(globalThis,'document',{value:Object.freeze(doc),writable:false,configurable:false});"
  " Object.defineProperty(globalThis,'window',{value:globalThis,writable:false,configurable:false});"
  " Object.defineProperty(globalThis,'self',{value:globalThis,writable:false,configurable:false});"
@@ -120,11 +130,18 @@ static JSModuleDef* load_module(JSContext*c,const char*name,void*opaque){
  if(g->out&&!g->out->missing[0]){size_t n=strlen(name);if(n<sizeof g->out->missing)memcpy(g->out->missing,name,n+1);}
  JS_ThrowReferenceError(c,"Module not in verified input");return NULL;
 }
+/* Diagnostics remain bounded and are never used as native pointers. */
+static void failure_detail(JSContext*c,fj_output*out,JSValueConst value){
+ if(!out)return;size_t len=0;const char*s=JS_ToCStringLen(c,&len,value);
+ if(!s)return;if(len>=sizeof out->detail)len=sizeof out->detail-1;
+ for(size_t i=0;i<len;i++){unsigned char x=(unsigned char)s[i];out->detail[i]=(x>=32&&x<127)?(char)x:' ';}
+ out->detail[len]=0;JS_FreeCString(c,s);
+}
 static int eval_graph(page*p,const char*source,size_t size,int module,const char*name,const fj_input*in,fj_output*out){
  if(!p||p->count>MAX_DOM||!source||size>(in?FJ_MODULE_POOL:MAX_SOURCE))return 0;
- if(out)out->failure=1;
+ if(out){out->failure=1;out->detail[0]=0;}
  JSRuntime*rt=JS_NewRuntime();if(!rt)return 0;
- JS_SetMemoryLimit(rt,5500u*1024u);JS_SetMaxStackSize(rt,128u*1024u);
+ JS_SetMemoryLimit(rt,12u*1024u*1024u);JS_SetMaxStackSize(rt,384u*1024u);
  quota q={1000};JS_SetInterruptHandler(rt,interrupted,&q);
  JSContext*c=JS_NewContext(rt);if(!c){JS_FreeRuntime(rt);return 0;}
  graph_ctx graph={in,out};if(module||in)JS_SetModuleLoaderFunc(rt,normalize_module,load_module,&graph);
@@ -154,9 +171,16 @@ static int eval_graph(page*p,const char*source,size_t size,int module,const char
  if(JS_IsException(result))goto done;
  if(out)out->failure=6;
  JSContext*job_ctx=NULL;int job=0;
- for(unsigned i=0;i<128;i++){job=JS_ExecutePendingJob(rt,&job_ctx);if(job<=0)break;}
- if(job!=0)goto done;
- if(module&&JS_IsPromise(result)&&JS_PromiseState(c,result)!=JS_PROMISE_FULFILLED)goto done;
+ /* Drain real microtasks until the queue is empty; preserve a separate
+  * finite safety ceiling and the engine interrupt/isolated CPU guards. */
+ for(unsigned i=0;i<8192u;i++){job=JS_ExecutePendingJob(rt,&job_ctx);if(job<=0)break;}
+ if(job<0){JSValue exc=JS_GetException(job_ctx?job_ctx:c);failure_detail(job_ctx?job_ctx:c,out,exc);JS_FreeValue(job_ctx?job_ctx:c,exc);goto done;}
+ if(job>0){if(out)strcpy(out->detail,"Microtask safety ceiling reached");goto done;}
+ if(module&&JS_IsPromise(result)){
+  JSPromiseStateEnum state=JS_PromiseState(c,result);
+  if(state==JS_PROMISE_REJECTED){JSValue reason=JS_PromiseResult(c,result);failure_detail(c,out,reason);JS_FreeValue(c,reason);goto done;}
+  if(state!=JS_PROMISE_FULFILLED){if(out)strcpy(out->detail,"Module pending: asynchronous host event unavailable");goto done;}
+ }
  if(out)out->failure=7;
  for(unsigned i=0;i<p->count;i++){
     JSValue e=JS_GetPropertyUint32(c,nodes,i),v=JS_GetPropertyStr(c,e,"textContent");
@@ -170,7 +194,7 @@ static int eval_graph(page*p,const char*source,size_t size,int module,const char
  if(out&&out->missing[0])goto done;
  *p=staged;ok=1;if(out)out->failure=0;
 done:
- if(!ok){JSValue exc=JS_GetException(c);JS_FreeValue(c,exc);}
+ if(!ok){JSValue exc=JS_GetException(c);if(out&&!out->detail[0]&&!JS_IsNull(exc)&&!JS_IsUndefined(exc))failure_detail(c,out,exc);JS_FreeValue(c,exc);}
  JS_FreeValue(c,result);JS_FreeValue(c,nodes);JS_FreeValue(c,global);JS_FreeContext(c);JS_FreeRuntime(rt);
  return ok;
 }
@@ -179,9 +203,9 @@ static int eval_page(page*p,const char*s,size_t n,int module){return eval_graph(
 #endif
 #ifdef FALCO_JS_NATIVE
 __attribute__((section(".text.entry"),used,noreturn)) void falco_js_entry(void){
-    const fj_input*in=(const fj_input*)(uintptr_t)(FI_BASE+FI_INPUT);
+    const fj_input*in=(const fj_input*)(uintptr_t)(FI_BASE+FJ_INPUT);
     fj_output*out=(fj_output*)(uintptr_t)(FI_BASE+FJ_OUTPUT);
-    out->status=0;out->failure=0;out->missing[0]=0;
+    out->status=0;out->failure=0;out->missing[0]=0;out->detail[0]=0;
     if(in->size<=FJ_SOURCE_MAX&&in->page.count<=FJ_NODES&&in->module_count<=FJ_MODULES&&in->pool_used<=FJ_MODULE_POOL&&in->external_root<=1u&&in->module<=1u){
         out->page=in->page;const char*s=in->source;size_t n=in->size;
         if(in->external_root&&in->module_count&&in->modules[0].offset==0&&in->modules[0].size<=in->pool_used){s=in->pool;n=in->modules[0].size;}
@@ -218,9 +242,16 @@ int main(void){
  const char rejected[]="await Promise.reject(Error('fail'));";if(eval_page(&p,rejected,sizeof rejected-1,1))return 1;
  const char imported[]="import x from 'https://example.com/x.js';";if(eval_page(&p,imported,sizeof imported-1,1))return 1;
  puts("PASS inline ECMAScript module, top-level await, hidden DOM and rejected imports");
+ const char chain[]="let n=0;let p=Promise.resolve();for(let i=0;i<512;i++)p=p.then(()=>++n);await p;document.getElementById('status').textContent=String(n);";
+ if(!eval_page(&p,chain,sizeof chain-1,1)||strcmp(p.nodes[0].text,"512"))return 1;
+ const char event[]="const e=document.getElementById('status');let n=0;function fn(ev){n+=ev.detail;ev.preventDefault()}e.addEventListener('probe',fn,{once:true});if(e.dispatchEvent(new CustomEvent('probe',{detail:7,cancelable:true}))||!e.dispatchEvent(new CustomEvent('probe',{detail:7,cancelable:true})))throw Error('dispatch');e.textContent=String(n);";
+ if(!eval_page(&p,event,sizeof event-1,0)||strcmp(p.nodes[0].text,"7"))return 1;
+ puts("PASS 512-microtask chain and real DOM event delivery/once/cancellation");
  static fj_input in;static fj_output out;strcpy(in.root,"https://cdn.example/app/main.js");
  const char root[]="import {answer} from './sub/../dep.js'; document.getElementById('status').textContent=String(answer);";
  const char dep[]="export const answer=42;";
+ const char reject_detail[]="await Promise.reject(new Error('Falco diagnostic regression'));";
+ if(eval_graph(&p,reject_detail,sizeof reject_detail-1,1,in.root,&in,&out)||!strstr(out.detail,"Falco diagnostic regression"))return 1;
  if(eval_graph(&p,root,sizeof root-1,1,in.root,&in,&out)||strcmp(out.missing,"https://cdn.example/app/dep.js"))return 1;
  out.missing[0]=0;strcpy(in.modules[0].url,"https://cdn.example/app/dep.js");in.modules[0].size=sizeof dep-1;in.pool_used=sizeof dep-1;in.module_count=1;memcpy(in.pool,dep,sizeof dep);
  if(!eval_graph(&p,root,sizeof root-1,1,in.root,&in,&out)||strcmp(p.nodes[0].text,"42")||out.missing[0])return 1;

@@ -194,7 +194,7 @@ bool ring3_sandbox_demo(void){
  * No user pointer syscall, no mapping of kernel or other physical RAM.
  * Restore the original supervisor PDEs and wipe the entire arena afterward.
  * No physical allocator exists yet: require the exact free firmware region. */
-static u64 image_pt[8][512] __attribute__((aligned(4096)));
+static u64 image_pt[16][512] __attribute__((aligned(4096)));
 static u8 image_fpu[512] __attribute__((aligned(16)));
 static u8 worker_clean_fpu[512] __attribute__((aligned(16)));
 extern const u8 _binary_falco_image_worker_bin_start[],_binary_falco_image_worker_bin_end[];
@@ -218,11 +218,11 @@ typedef bool (*worker_result_fn)(const void*,void*);
 #include "../workers/falco_js_abi.h"
 #endif
 static bool worker_run(const u8*start,const u8*end,u32 text_bytes,const void*prefix,u32 prefix_size,const void*data,u32 bytes,u32 output_size,u64 fs_base,worker_result_fn read_result,void*ctx){
-    u32 input_cap=sizeof(fi_input),output_offset=FI_OUTPUT;
+    u32 input_cap=sizeof(fi_input),output_offset=FI_OUTPUT,input_offset=FI_INPUT,stack_offset=FI_STACK,arena=FI_ARENA;
 #ifdef FALCON_QUICKJS_WORKER
-    if(fs_base==FI_BASE+FJ_TLS&&text_bytes==FJ_TEXT){output_offset=FJ_OUTPUT;input_cap=output_offset-FI_INPUT-4096u;}
+    if(fs_base==FI_BASE+FJ_TLS&&text_bytes==FJ_TEXT){arena=FJ_ARENA;input_offset=FJ_INPUT;output_offset=FJ_OUTPUT;stack_offset=FJ_STACK;input_cap=output_offset-input_offset-4096u;}
 #endif
-    if(!data||!bytes||!read_result||prefix_size>input_cap||bytes>input_cap-prefix_size||!output_size||output_size>FI_STACK-output_offset-4096u||text_bytes>FI_WORK||!user_nx||sandbox_active||!free_ram(FI_BASE,FI_ARENA))return false;
+    if(!data||!bytes||!read_result||prefix_size>input_cap||bytes>input_cap-prefix_size||!output_size||output_size>stack_offset-output_offset-4096u||text_bytes>FI_WORK||!user_nx||sandbox_active||!free_ram(FI_BASE,arena))return false;
     u64 code_bytes=(u64)(end-start);
     if(!code_bytes||code_bytes>FI_DATA_END)return false;
     u64 cr3;__asm__ volatile("mov %%cr3,%0":"=r"(cr3));
@@ -232,42 +232,44 @@ static bool worker_run(const u8*start,const u8*end,u32 text_bytes,const void*pre
     if(!(pdpt[0]&1u)||(pdpt[0]&0x80u))return false;
     u64*pd=(u64*)(uintptr_t)(pdpt[0]&0x000ffffffffff000ull);
     const u32 index=(u32)(FI_BASE>>21)&511u;
-    u64 original[8],r0=root[0],p0=pdpt[0];
-    for(u32 j=0;j<8;j++){
+    const u32 regions=arena/0x200000u;
+    if(!regions||regions>16u||index+regions>512u)return false;
+    u64 original[16],r0=root[0],p0=pdpt[0];
+    for(u32 j=0;j<regions;j++){
         original[j]=pd[index+j];
         if((original[j]&0x87u)!=0x83u||(original[j]&0x000fffffffe00000ull)!=FI_BASE+(u64)j*0x200000ull)return false;
     }
     u64 old0,old4;if(!fpu_begin(&old0,&old4))return false;
-    k_memset((void*)(uintptr_t)FI_BASE,0,FI_ARENA);
+    k_memset((void*)(uintptr_t)FI_BASE,0,arena);
     k_memcpy((void*)(uintptr_t)FI_BASE,start,(u32)code_bytes);
-    u8*in=(u8*)(uintptr_t)(FI_BASE+FI_INPUT);void*out=(void*)(uintptr_t)(FI_BASE+output_offset);
+    u8*in=(u8*)(uintptr_t)(FI_BASE+input_offset);void*out=(void*)(uintptr_t)(FI_BASE+output_offset);
     if(prefix_size)k_memcpy(in,prefix,prefix_size);k_memcpy(in+prefix_size,data,bytes);
     if(fs_base){u64*tls=(u64*)(uintptr_t)fs_base;tls[0]=fs_base;tls[5]=0x9d4b231a7180c500ull;}
     k_memset(image_pt,0,sizeof image_pt);
-    const u32 input_end=FI_INPUT+((prefix_size+bytes+4095u)&~4095u);
+    const u32 input_end=input_offset+((prefix_size+bytes+4095u)&~4095u);
     const u32 output_end=output_offset+((output_size+4095u)&~4095u);
-    for(u32 j=0;j<FI_ARENA/4096u;j++){
+    for(u32 j=0;j<arena/4096u;j++){
         u32 offset=j*4096u;u64 flags=0;
         if(offset<text_bytes)flags=5u; /* RX */
-        else if(offset<FI_INPUT)flags=7u|(1ull<<63);
+        else if(offset<input_offset)flags=7u|(1ull<<63);
         else if(offset<input_end)flags=5u|(1ull<<63); /* input RO+NX */
-        else if((offset>=output_offset&&offset<output_end)||offset>=FI_STACK)flags=7u|(1ull<<63);
+        else if((offset>=output_offset&&offset<output_end)||offset>=stack_offset)flags=7u|(1ull<<63);
         if(flags)image_pt[j/512u][j%512u]=(FI_BASE+offset)|flags;
     }
     root[0]|=4u;pdpt[0]|=4u;
-    for(u32 j=0;j<8;j++)pd[index+j]=(u64)(uintptr_t)image_pt[j]|7u;
+    for(u32 j=0;j<regions;j++)pd[index+j]=(u64)(uintptr_t)image_pt[j]|7u;
     __asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");
     image_job=true;ring3_exited=ring3_yielded=false;
     u32 fs_lo,fs_hi;__asm__ volatile("rdmsr":"=a"(fs_lo),"=d"(fs_hi):"c"(0xc0000100u));
     ring3_user_fs_base=fs_base;sandbox_begin(fs_base?800u:300u);
-    ring3_enter(FI_BASE,FI_BASE+FI_ARENA-8u);
+    ring3_enter(FI_BASE,FI_BASE+arena-8u);
     sandbox_end();image_job=false;ring3_user_fs_base=0;
     __asm__ volatile("wrmsr"::"a"(fs_lo),"d"(fs_hi),"c"(0xc0000100u):"memory");
-    for(u32 j=0;j<8;j++)pd[index+j]=original[j];
+    for(u32 j=0;j<regions;j++)pd[index+j]=original[j];
     pdpt[0]=p0;root[0]=r0;
     __asm__ volatile("mov %0,%%cr3"::"r"(cr3):"memory");
     bool ok=ring3_exited&&!sandbox_result&&read_result(out,ctx);
-    k_memset((void*)(uintptr_t)FI_BASE,0,FI_ARENA);
+    k_memset((void*)(uintptr_t)FI_BASE,0,arena);
     fpu_end(old0,old4);return ok;
 }
 typedef struct {u32*pixels,*w,*h;} image_result;
@@ -319,7 +321,7 @@ bool falco_aac_isolated(const faac_request*r,const u8*p,faac_result*out){
 extern const u8 _binary_falco_js_worker_bin_start[],_binary_falco_js_worker_bin_end[];
 static bool read_js(const void*data,void*ctx){
     const fj_output*out=data;fj_output*result=ctx;
-    if(out->status==FJ_FAILED&&out->failure>=1u&&out->failure<=7u){result->status=FJ_FAILED;result->failure=out->failure;return true;}
+    if(out->status==FJ_FAILED&&out->failure>=1u&&out->failure<=7u){result->status=FJ_FAILED;result->failure=out->failure;for(u32 j=0;j+1u<sizeof result->detail;j++){u8 ch=(u8)out->detail[j];if(!ch)break;result->detail[j]=(ch>=32u&&ch<127u)?(char)ch:' ';}result->detail[sizeof result->detail-1u]=0;return true;}
     if(out->status==FJ_NEED_MODULE){
         u32 n=0;while(n<sizeof out->missing&&out->missing[n])n++;
         if(!n||n>=sizeof out->missing)return false;
@@ -335,8 +337,8 @@ static bool read_js(const void*data,void*ctx){
 }
 bool falco_quickjs_isolated(const fj_input*in,fj_output*out){
     if(!in||!out||in->module>1||in->size>FJ_SOURCE_MAX||in->page.count>FJ_NODES)return false;
-    _Static_assert(sizeof(fj_input)<=FJ_OUTPUT-FI_INPUT-4096u,"JS IPC input exceeds private arena");
-    _Static_assert(sizeof(fj_output)<=FI_STACK-FJ_OUTPUT-4096u,"JS IPC output exceeds private arena");
+    _Static_assert(sizeof(fj_input)<=FJ_OUTPUT-FJ_INPUT-4096u,"JS IPC input exceeds private arena");
+    _Static_assert(sizeof(fj_output)<=FJ_STACK-FJ_OUTPUT-4096u,"JS IPC output exceeds private arena");
     if(in->module_count>FJ_MODULES||in->pool_used>FJ_MODULE_POOL||in->external_root>1u)return false;
     return worker_run(_binary_falco_js_worker_bin_start,_binary_falco_js_worker_bin_end,FJ_TEXT,0,0,in,sizeof *in,sizeof *out,FI_BASE+FJ_TLS,read_js,out);
 }

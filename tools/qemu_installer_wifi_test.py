@@ -335,6 +335,7 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
                     heavy["status"]="PASS" if heavy["document_status"]=="PASS" and not any(heavy[k] for k in ("css_failed","js_failed","unsupported_modules")) else "PARTIAL"
                     heavy["long_load_continued"]="FALCO:STILL-LOADING-AFTER-60S" in raw
                     heavy["module_failures"]=re.findall(r"FALCO:MODULE-FAIL ([^\r\n]+)",raw)[:32]
+                    heavy["module_details"]=re.findall(r"FALCO:MODULE-DETAIL ([^\r\n]+)",raw)[-96:]
                     break
                 if any(tag in raw for tag in ("FALCON_NATIVE_HTTPS_FAIL","FALCO:TIMEOUT","FALCO:CANCELLED")):
                     raise RuntimeError("Live GitHub navigation failed: "+raw[-1200:])

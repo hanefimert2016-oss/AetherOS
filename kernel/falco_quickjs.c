@@ -78,6 +78,14 @@ static bool sri_matches(const char*integrity,const char*src,u32 n){
     }
     return false;
 }
+static void module_detail(const char*label,const char*detail){
+#ifdef FALCON_QEMU_BROWSER_TEST
+    const char*tag="\nFALCO:MODULE-DETAIL ";while(*tag)outb(0xe9,(u8)*tag++);while(*label)outb(0xe9,(u8)*label++);outb(0xe9,' ');
+    for(u32 i=0;detail&&detail[i]&&i<256u;i++){u8 ch=(u8)detail[i];outb(0xe9,ch>=32u&&ch<127u?ch:' ');}outb(0xe9,'\n');
+#else
+    (void)label;(void)detail;
+#endif
+}
 static bool module_fail(const char*reason){
 #ifdef FALCON_QEMU_BROWSER_TEST
     const char*tag="\nFALCO:MODULE-FAIL ";while(*tag)outb(0xe9,(u8)*tag++);
@@ -109,13 +117,15 @@ bool fmw_quickjs_graph(fmw_page_t*p,const char*base,const char*ref,const char*so
     if(!fh_resolve(base,external?ref:base,url,sizeof url))return false;
     for(char*s=url;*s;s++)if(*s=='#'){*s=0;break;}
     bounded(job.root,sizeof job.root,url);
+    /* Root name without query/fragment: test-only diagnostics, not credentials. */
+    char safe_url[FJ_MODULE_URL];bounded(safe_url,sizeof safe_url,url);for(char*s=safe_url;*s;s++)if(*s=='?'||*s=='#'){*s=0;break;}module_detail("root",safe_url);
     if(external){job.external_root=1;if(!add_module(p,url,integrity,load,ctx))return false;}
     for(u32 attempt=0;attempt<=FJ_MODULES;attempt++){
         k_memset(&result,0,sizeof result);
         if(!falco_quickjs_isolated(&job,&result))return module_fail("sandbox or budget");
         if(result.status==FJ_FAILED){
             const char*stages[]={"unknown","runtime memory","DOM objects","DOM bootstrap","module compile/import","module evaluation","promise jobs","DOM extraction"};
-            return module_fail(stages[result.failure<=7u?result.failure:0u]);
+            module_detail("exception",result.detail);return module_fail(stages[result.failure<=7u?result.failure:0u]);
         }
         if(result.status==FJ_OK){
             if(!apply(p))return false;
