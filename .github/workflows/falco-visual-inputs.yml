@@ -1,0 +1,19 @@
+name: Build 98 anonymous visual fixture capture (no ISO)
+on:
+  push:
+    branches: [ci/build98-visual-fixtures]
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/falco_visual_inputs.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Falco98-public-visual-inputs
+          path: build/visual-inputs/
+          retention-days: 3
