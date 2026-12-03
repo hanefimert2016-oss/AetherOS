@@ -24,6 +24,7 @@ jobs:
           git -C build/quickjs-ng fetch --depth=1 https://github.com/quickjs-ng/quickjs.git d7215b0ad3fc2c562e8317fd9bca058fd4863804
           git -C build/quickjs-ng checkout --detach FETCH_HEAD
           git -C build/quickjs-ng rev-parse HEAD | grep -Fx d7215b0ad3fc2c562e8317fd9bca058fd4863804
+          python3 tools/patch_quickjs_sources.py build/quickjs-ng
       - name: Build real engine without quickjs-libc bindings
         run: |
           cc -std=gnu11 -O2 -DNDEBUG -D_GNU_SOURCE -Ibuild/quickjs-ng workers/falco_quickjs_port.c build/quickjs-ng/quickjs.c build/quickjs-ng/dtoa.c build/quickjs-ng/libregexp.c build/quickjs-ng/libunicode.c -lm -pthread -o build/falco-quickjs-reference
