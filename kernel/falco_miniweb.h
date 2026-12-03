@@ -68,7 +68,7 @@ typedef struct {
     fmw_js_func_t funcs[FMW_JS_FUNCS];
     u32 var_count,func_count,js_errors,resource_bytes,limits_hit;
     u32 node_limits,depth_limits,css_limits,script_limits,resource_limits;
-    u32 css_failed,script_failed,module_scripts;
+    u32 css_failed,script_failed,module_scripts,module_loaded,module_dependencies;
     char title[96];
 } fmw_page_t;
 typedef struct {i32 x,y,w,h,text_y,text_rows,text_cols;u8 valid;} fmw_box_t;
@@ -82,6 +82,9 @@ bool falco_miniweb_action(fmw_page_t*,u32);
 #ifdef FALCON_QUICKJS_WORKER
 bool fmw_quickjs_run(fmw_page_t*,const char*,u32);
 bool fmw_quickjs_module(fmw_page_t*,const char*,u32);
+typedef i32 (*fmw_module_resource_fn)(void*,const char*,char*,u32);
+void fmw_set_module_loader(fmw_module_resource_fn,void*,const char*);
+bool fmw_quickjs_graph(fmw_page_t*,const char*,const char*,const char*,u32,const char*,fmw_module_resource_fn,void*);
 #endif
 u32 fmw_js_run(fmw_page_t*,const char*,u32);
 bool fmw_js_click(fmw_page_t*,u32);

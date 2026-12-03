@@ -840,6 +840,10 @@ bool fmw_dom_set(fmw_page_t*p,u32 i,const char*property,const char*value){
     else return false;
     return true;
 }
+#ifdef FALCON_QUICKJS_WORKER
+static fmw_module_resource_fn module_load;static void*module_ctx;static const char*module_base;
+void fmw_set_module_loader(fmw_module_resource_fn fn,void*ctx,const char*base){module_load=fn;module_ctx=ctx;module_base=base;}
+#endif
 static char external_text[FMW_RESOURCE_LIMIT+1u];
 static i32 load_resource(fmw_page_t*page,fmw_resource_fn load,void*ctx,const char*ref,bool script){
     if(!load||!ref[0])return -1;
@@ -889,7 +893,11 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
     index_rules();root_custom_properties();
     strcopy(page->root.tag,sizeof page->root.tag,"body");apply_rules(page,&page->root,-1);
     page->page_bg=page->root.bg==0xffffffffu?page->page_bg:page->root.bg;page->page_fg=page->root.color;
-    const char*scripts[FMW_SCRIPTS];char sources[FMW_SCRIPTS][224];u8 modules[FMW_SCRIPTS];u32 sizes[FMW_SCRIPTS],script_count=0;i32 cur=-1;u32 depth=0;
+    const char*scripts[FMW_SCRIPTS];char sources[FMW_SCRIPTS][224];u8 modules[FMW_SCRIPTS];
+#ifdef FALCON_QUICKJS_WORKER
+    char integrities[FMW_SCRIPTS][256];
+#endif
+    u32 sizes[FMW_SCRIPTS],script_count=0;i32 cur=-1;u32 depth=0;
     for(u32 i=0;p[i]&&i<FMW_HTML_LIMIT-1u;){
         if(!work_ok())return false;
         if(p[i]!='<'){
@@ -934,17 +942,24 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
                     bool module=eq(type,"module");
                     bool executable=!type[0]||eq(type,"text/javascript")||eq(type,"application/javascript");
 #ifdef FALCON_QUICKJS_WORKER
-                    /* Import-free inline modules are real ECMAScript in CPL3.
-                     * External module graphs are explicitly not supported yet. */
-                    if(module&&!src[0])executable=true;
-                    else if(module)page->module_scripts++;
+                    if(module){
+                        char credentials[40],integrity[256];
+                        attr(tag,gt,"crossorigin",credentials,sizeof credentials);attr(tag,gt,"integrity",integrity,sizeof integrity);
+                        if(eq(credentials,"use-credentials")||k_strlen(src)>=(i32)sizeof src-1||k_strlen(integrity)>=(i32)sizeof integrity-1){page->module_scripts++;module=false;executable=false;}
+                        else if(!src[0]||module_load)executable=true;
+                        else page->module_scripts++;
+                    }
 #else
                     if(module)page->module_scripts++;
 #endif
                     if(executable){
                         if(script_count>=FMW_SCRIPTS){page->limits_hit++;page->script_limits++;i=(u32)(end-p)+(u32)k_strlen(close);continue;}
                         if(src[0]||count<=FMW_SCRIPT_LIMIT){
-                            scripts[script_count]=p+i;sizes[script_count]=count;modules[script_count]=(u8)module;strcopy(sources[script_count],sizeof sources[0],src);script_count++;
+                            scripts[script_count]=p+i;sizes[script_count]=count;modules[script_count]=(u8)module;strcopy(sources[script_count],sizeof sources[0],src);
+#ifdef FALCON_QUICKJS_WORKER
+                            attr(tag,gt,"integrity",integrities[script_count],sizeof integrities[0]);
+#endif
+                            script_count++;
                         }else{page->limits_hit++;page->script_limits++;}
                     }
                 }
@@ -1028,12 +1043,16 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
     for(u32 j=0;j<script_count;j++){
         if(!work_ok())return false;
         const char*src=scripts[j];u32 n=sizes[j];
-        if(sources[j][0]){i32 got=load_resource(page,load,ctx,sources[j],true);if(got<0)continue;src=external_text;n=(u32)got;}
 #ifdef FALCON_QUICKJS_WORKER
         if(modules[j]){
-            if(!fmw_quickjs_module(page,src,n)){page->js_errors++;page->module_scripts++;}
+            bool ok=module_base&&module_load?fmw_quickjs_graph(page,module_base,sources[j],src,n,integrities[j],module_load,module_ctx):
+                !sources[j][0]&&fmw_quickjs_module(page,src,n);
+            if(!ok)page->module_scripts++;
             continue;
         }
+#endif
+        if(sources[j][0]){i32 got=load_resource(page,load,ctx,sources[j],true);if(got<0)continue;src=external_text;n=(u32)got;}
+#ifdef FALCON_QUICKJS_WORKER
         /* Preserve legacy click state and functions for ordinary scripts.
          * Explicit modules use isolated ECMAScript instead. */
 #endif

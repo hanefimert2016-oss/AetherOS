@@ -1,6 +1,10 @@
 #include "falco_miniweb.h"
 #ifdef FALCON_QUICKJS_WORKER
 #include "../workers/falco_js_abi.h"
+#include "falco_http.h"
+#ifdef FALCON_BEARSSL
+#include "bearssl.h"
+#endif
 static fj_input job;
 static fj_output result;
 extern bool falco_quickjs_isolated(const fj_input*,fj_output*);
@@ -12,25 +16,110 @@ static u64 epoch(void){
     return (days+t.day-1)*86400u+(u64)t.hour*3600u+(u64)t.min*60u+t.sec;
 }
 static void bounded(char*d,u32 n,const char*s){u32 i=0;while(i+1<n&&s[i]){d[i]=s[i];i++;}d[i]=0;}
-static bool run(fmw_page_t*p,const char*source,u32 size,bool module){
-    if(!p||!source||size>FJ_SOURCE_MAX||p->count>FJ_NODES)return false;
+static bool prepare(fmw_page_t*p,const char*source,u32 size,bool module){
+    if(!p||size>FJ_SOURCE_MAX||p->count>FJ_NODES||(!source&&size))return false;
     k_memset(&job,0,sizeof job);k_memset(&result,0,sizeof result);
     job.size=size;job.module=module;job.epoch_seconds=epoch();job.uptime_ms=(u64)g_ticks*10u;job.page.count=p->count;
-    k_memcpy(job.source,source,size);
+    if(size)k_memcpy(job.source,source,size);
+    bounded(job.root,sizeof job.root,"https://falco.invalid/page.js");
     for(u32 i=0;i<p->count;i++){
         fj_node*n=&job.page.nodes[i];fmw_node_t*m=&p->nodes[i];
         bounded(n->id,sizeof n->id,m->id);bounded(n->klass,sizeof n->klass,m->klass);
         bounded(n->tag,sizeof n->tag,m->tag);bounded(n->text,sizeof n->text,m->text);n->hidden=m->hidden!=0;
     }
-    if(!falco_quickjs_isolated(&job,&result)||result.page.count!=p->count)return false;
+    return true;
+}
+static bool apply(fmw_page_t*p){
+    if(result.status!=FJ_OK||result.page.count!=p->count)return false;
     for(u32 i=0;i<p->count;i++){
         if(k_strcmp(p->nodes[i].text,result.page.nodes[i].text)){bounded(p->nodes[i].text,sizeof p->nodes[i].text,result.page.nodes[i].text);p->js_mutations++;}
         if(p->nodes[i].hidden!=result.page.nodes[i].hidden){p->nodes[i].hidden=result.page.nodes[i].hidden;p->js_mutations++;}
     }
     return true;
 }
+static bool run(fmw_page_t*p,const char*s,u32 n,bool module){
+    return prepare(p,s,n,module)&&falco_quickjs_isolated(&job,&result)&&apply(p);
+}
 bool fmw_quickjs_run(fmw_page_t*p,const char*s,u32 n){return run(p,s,n,false);}
 bool fmw_quickjs_module(fmw_page_t*p,const char*s,u32 n){return run(p,s,n,true);}
+static u32 sri_algorithm(const char*s,u32 n,u32*prefix){
+    if(n>7&&!k_strncmp(s,"sha256-",7)){*prefix=7;return 256;}
+#ifdef FALCON_BEARSSL
+    if(n>7&&!k_strncmp(s,"sha384-",7)){*prefix=7;return 384;}
+    if(n>7&&!k_strncmp(s,"sha512-",7)){*prefix=7;return 512;}
+#endif
+    return 0;
+}
+static bool sri_matches(const char*integrity,const char*src,u32 n){
+    if(!integrity||!integrity[0])return true;
+    u32 strongest=0,prefix=0;
+    for(const char*s=integrity;*s;){
+        while(*s==' '||*s=='\t'||*s=='\n'||*s=='\r')s++;
+        const char*b=s;while(*s&&*s!=' '&&*s!='\t'&&*s!='\n'&&*s!='\r')s++;
+        u32 a=sri_algorithm(b,(u32)(s-b),&prefix);if(a>strongest)strongest=a;
+    }
+    if(!strongest)return false;
+    u8 digest[64];u32 bytes=strongest/8u;
+    if(strongest==256)sha256_hash((const u8*)src,n,digest);
+#ifdef FALCON_BEARSSL
+    else if(strongest==384){br_sha384_context ctx;br_sha384_init(&ctx);br_sha384_update(&ctx,src,n);br_sha384_out(&ctx,digest);}
+    else if(strongest==512){br_sha512_context ctx;br_sha512_init(&ctx);br_sha512_update(&ctx,src,n);br_sha512_out(&ctx,digest);}
+#endif
+    else return false;
+    static const char alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    char encoded[89];u32 at=0;
+    for(u32 i=0;i<bytes;i+=3){
+        u32 v=(u32)digest[i]<<16;if(i+1<bytes)v|=(u32)digest[i+1]<<8;if(i+2<bytes)v|=digest[i+2];
+        encoded[at++]=alphabet[(v>>18)&63];encoded[at++]=alphabet[(v>>12)&63];
+        encoded[at++]=i+1<bytes?alphabet[(v>>6)&63]:'=';encoded[at++]=i+2<bytes?alphabet[v&63]:'=';
+    }
+    encoded[at]=0;
+    for(const char*s=integrity;*s;){
+        while(*s==' '||*s=='\t'||*s=='\n'||*s=='\r')s++;
+        const char*b=s;while(*s&&*s!=' '&&*s!='\t'&&*s!='\n'&&*s!='\r')s++;
+        u32 len=(u32)(s-b),pfx=0;
+        if(sri_algorithm(b,len,&pfx)==strongest&&len==pfx+at&&!k_strncmp(b+pfx,encoded,(i32)at))return true;
+    }
+    return false;
+}
+static bool add_module(fmw_page_t*p,const char*url,const char*integrity,fmw_module_resource_fn load,void*ctx){
+    if(!load||!url||job.module_count>=FJ_MODULES||job.pool_used>=FJ_MODULE_POOL-1u)return false;
+    for(u32 j=0;j<job.module_count;j++)if(!k_strcmp(job.modules[j].url,url))return false;
+    if(p->resources_loaded+p->resources_failed>=FMW_RESOURCES||p->resource_bytes>=FMW_RESOURCE_TOTAL)return false;
+    u32 cap=FJ_MODULE_POOL-job.pool_used,remaining=FMW_RESOURCE_TOTAL-p->resource_bytes+1u;
+    if(cap>remaining)cap=remaining;
+    char*dst=job.pool+job.pool_used;i32 n=load(ctx,url,dst,cap);
+    if(n<=0||(u32)n>=cap){p->resources_failed++;p->script_failed++;return false;}
+    for(i32 k=0;k<n;k++)if(!dst[k]){p->resources_failed++;p->script_failed++;return false;}
+    if(!sri_matches(integrity,dst,(u32)n)){p->resources_failed++;p->script_failed++;return false;}
+    dst[n]=0;
+    fj_module*m=&job.modules[job.module_count++];m->offset=job.pool_used;m->size=(u32)n;
+    bounded(m->url,sizeof m->url,url);job.pool_used+=(u32)n+1u;
+    p->resources_loaded++;p->resource_bytes+=(u32)n;return true;
+}
+bool fmw_quickjs_graph(fmw_page_t*p,const char*base,const char*ref,const char*source,u32 size,const char*integrity,fmw_module_resource_fn load,void*ctx){
+    bool external=ref&&ref[0];
+    if(!base||!prepare(p,external?0:source,external?0:size,true))return false;
+    char url[FH_URL];
+    if(!fh_resolve(base,external?ref:base,url,sizeof url))return false;
+    for(char*s=url;*s;s++)if(*s=='#'){*s=0;break;}
+    bounded(job.root,sizeof job.root,url);
+    if(external){job.external_root=1;if(!add_module(p,url,integrity,load,ctx))return false;}
+    for(u32 attempt=0;attempt<=FJ_MODULES;attempt++){
+        k_memset(&result,0,sizeof result);
+        if(!falco_quickjs_isolated(&job,&result))return false;
+        if(result.status==FJ_OK){
+            if(!apply(p))return false;
+            if(external)p->module_loaded++;
+            p->module_dependencies+=job.module_count-(external?1u:0u);
+            return true;
+        }
+        if(result.status!=FJ_NEED_MODULE||!result.missing[0]||k_strncmp(result.missing,"https://",8)!=0)return false;
+        if(!fh_resolve(base,result.missing,url,sizeof url)||k_strcmp(url,result.missing))return false;
+        if(!add_module(p,url,0,load,ctx))return false;
+    }
+    return false;
+}
 #ifdef FALCON_QEMU_SANDBOX_SELFTEST
 bool falco_quickjs_selftest(void){
     static fmw_page_t p;k_memset(&p,0,sizeof p);p.count=1;

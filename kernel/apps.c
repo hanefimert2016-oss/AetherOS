@@ -4156,16 +4156,17 @@ static bool browser_parse_work_poll(void);
 /* Native same-origin external resources. No redirects, cookies, auth,
  * cross-origin requests or arbitrary JS networking. Complete HTTPS only.
  * Bounded browser-only response buffers; package/update limits unchanged. */
+static char browser_asset_response[FH_BROWSER_RAW];
 static i32 browser_resource(void*ctx,const char*ref,bool script,char*out,u32 cap){
     if(!browser_work_poll())return -1;
-    if(browser_optional_start&&(u32)(pit_ms()-browser_optional_start)>30000u){browser_resource_limited=true;return -1;}
+    if(browser_optional_start&&(u32)(pit_ms()-browser_optional_start)>42000u){browser_resource_limited=true;return -1;}
     const char*base=(const char*)ctx;
-    static char url[FH_URL],path[FH_PATH],origin_path[FH_PATH],host[201],origin[201],response[FH_BROWSER_RAW];
+    static char url[FH_URL],path[FH_PATH],origin_path[FH_PATH],host[201],origin[201];char*response=browser_asset_response;
     if(browser_host_gateway||!fh_resolve(base,ref,url,sizeof url)||!fh_split(url,host,path)||!fh_split(base,origin,origin_path)||(script&&k_strcmp(host,origin)!=0))return -1;
     browser_phase=script?"Loading JavaScript":"Loading CSS";
     browser_resource_active=true;browser_resource_start=pit_ms();
-    u32 receive_cap=cap>FH_BROWSER_BODY?sizeof response:cap+FH_BROWSER_OVERHEAD;
-    if(receive_cap>sizeof response)receive_cap=sizeof response;
+    u32 receive_cap=cap>FH_BROWSER_BODY?sizeof browser_asset_response:cap+FH_BROWSER_OVERHEAD;
+    if(receive_cap>sizeof browser_asset_response)receive_cap=sizeof browser_asset_response;
     /* Anonymous CSS may follow verified HTTPS redirects. Scripts stay
      * same-origin with no redirect to another origin. */
     bool ok=script?native_https_browser_get(host,path,response,receive_cap):native_https_browser_follow(url,response,receive_cap);
@@ -4176,13 +4177,35 @@ static i32 browser_resource(void*ctx,const char*ref,bool script,char*out,u32 cap
     if(at+3>=len)return -1;at+=4;
     if(len-at>=cap)return -1;k_memcpy(out,response+at,len-at);out[len-at]=0;return (i32)(len-at);
 }
+#if defined(FALCON_QUICKJS_WORKER) && defined(FALCON_BEARSSL)
+static i32 browser_module_resource(void*ctx,const char*url,char*out,u32 cap){
+    if(!browser_work_poll()||browser_host_gateway||cap<2)return -1;
+    if((u32)(pit_ms()-browser_work_start)>=48000u||
+        (browser_optional_start&&(u32)(pit_ms()-browser_optional_start)>=42000u)){
+        browser_resource_limited=true;return -1;
+    }
+    browser_phase="Loading verified JavaScript module";
+    browser_resource_active=true;browser_resource_start=pit_ms();
+    u32 receive_cap=cap+FH_BROWSER_OVERHEAD;
+    if(receive_cap>sizeof browser_asset_response)receive_cap=sizeof browser_asset_response;
+    char*response=browser_asset_response;
+    bool ok=native_https_module_get((const char*)ctx,url,response,receive_cap);
+    browser_resource_active=false;browser_phase="Running isolated JavaScript";
+    if(!ok)return -1;
+    u32 len=native_https_response_size(),at=0;
+    while(at+3<len&&!(response[at]=='\r'&&response[at+1]=='\n'&&response[at+2]=='\r'&&response[at+3]=='\n'))at++;
+    if(at+3>=len)return -1;at+=4;
+    if(len-at>=cap)return -1;
+    k_memcpy(out,response+at,len-at);out[len-at]=0;return (i32)(len-at);
+}
+#endif
 static void browser_load_images(void){
     if(browser_host_gateway)return;
     static char response[FH_RAW],url[FH_URL],path[FH_PATH],base_path[FH_PATH],host[201],origin[201];
     if(!fh_split(browser_base,origin,base_path))return;
     u32 attempts=0;
     for(u32 i=0;i<browser_dom.count&&attempts<4&&browser_parse_work_poll();i++){
-        if(browser_optional_start&&(u32)(pit_ms()-browser_optional_start)>30000u){browser_resource_limited=true;break;}
+        if(browser_optional_start&&(u32)(pit_ms()-browser_optional_start)>42000u){browser_resource_limited=true;break;}
         fmw_node_t*n=&browser_dom.nodes[i];
         if(!n->image_src[0]||n->hidden||!fh_resolve(browser_base,n->image_src,url,sizeof url)||!fh_split(url,host,path)||k_strcmp(host,origin))continue;
         attempts++;
@@ -4213,7 +4236,13 @@ static void browser_page_from_http(void){
     browser_pixel_scroll=-1;browser_pixel_mask=0;
 #endif
     fmw_set_text_measure(gfx_web_text_width);
+#if defined(FALCON_QUICKJS_WORKER) && defined(FALCON_BEARSSL)
+    fmw_set_module_loader(browser_host_gateway?0:browser_module_resource,browser_base,browser_base);
+#endif
     browser_miniweb=falco_miniweb_parse_viewport(&browser_dom,p,browser_host_gateway?0:browser_resource,browser_base,viewport);
+#ifdef FALCON_QUICKJS_WORKER
+    fmw_set_module_loader(0,0,0);
+#endif
     if(browser_cancelled||browser_timed_out)return;
     if(browser_miniweb)browser_load_images();
     if(browser_cancelled||browser_timed_out)return;
@@ -4600,7 +4629,7 @@ static bool browser_work_poll(void){
     i32 key;while((key=kbd_poll())!=-1)if(key==KEY_ESC)browser_cancelled=true;
     if(now-browser_work_start>=60000u)browser_timed_out=true;
     if(browser_cancelled||browser_timed_out)return false;
-    if(browser_resource_active&&(now-browser_resource_start>=8000u||(browser_optional_start&&now-browser_optional_start>=30000u))){browser_resource_limited=true;return false;}
+    if(browser_resource_active&&(now-browser_resource_start>=8000u||(browser_optional_start&&now-browser_optional_start>=42000u))){browser_resource_limited=true;return false;}
     if(now-browser_last_paint>=250u){
         browser_last_paint=now;
         i32 w=(i32)FB.width,h=(i32)FB.height;
@@ -4673,9 +4702,9 @@ static void browser_load(void){
             tag=" main=";while(*tag)outb(0xe9,(u8)*tag++);
             bool main=false;for(u32 i=0;i<browser_dom.count;i++)if(!k_strcmp(browser_dom.nodes[i].tag,"main")&&!browser_dom.nodes[i].hidden)main=true;
             outb(0xe9,main?'1':'0');
-            const char*labels[]={" node="," depth="," css="," script="," resource="," css_failed="," js_failed="," modules="};
-            const u32 values[]={browser_dom.node_limits,browser_dom.depth_limits,browser_dom.css_limits,browser_dom.script_limits,browser_dom.resource_limits,browser_dom.css_failed,browser_dom.js_errors+browser_dom.script_failed,browser_dom.module_scripts};
-            for(u32 k=0;k<8;k++){tag=labels[k];while(*tag)outb(0xe9,(u8)*tag++);k_itoa(values[k],n,10);for(u32 i=0;n[i];i++)outb(0xe9,(u8)n[i]);}
+            const char*labels[]={" node="," depth="," css="," script="," resource="," css_failed="," js_failed="," modules="," module_loaded="," module_dependencies="};
+            const u32 values[]={browser_dom.node_limits,browser_dom.depth_limits,browser_dom.css_limits,browser_dom.script_limits,browser_dom.resource_limits,browser_dom.css_failed,browser_dom.js_errors+browser_dom.script_failed,browser_dom.module_scripts,browser_dom.module_loaded,browser_dom.module_dependencies};
+            for(u32 k=0;k<10;k++){tag=labels[k];while(*tag)outb(0xe9,(u8)*tag++);k_itoa(values[k],n,10);for(u32 i=0;n[i];i++)outb(0xe9,(u8)n[i]);}
             outb(0xe9,'\n');}
 #endif
         char host[201],path[FH_PATH];
@@ -6108,6 +6137,16 @@ static bool code_review_input;
 static char code_review_token[256];
 static u32 code_review_len;
 static void code_review_wipe(void){k_explicit_bzero(code_review_token,sizeof code_review_token);code_review_len=0;code_review_input=false;}
+/* Accept the 32-hex suffix as well as the canonical fp_ token. This
+ * avoids the need to type an underscore on unusual keyboard layouts. */
+static bool code_review_normalize(void){
+    if(code_review_len==32){
+        for(i32 i=31;i>=0;i--)code_review_token[i+3]=code_review_token[i];
+        code_review_token[0]='f';code_review_token[1]='p';code_review_token[2]='_';code_review_len=35;code_review_token[35]=0;
+    }
+    for(u32 i=0;i<code_review_len;i++)if(code_review_token[i]>='A'&&code_review_token[i]<='Z')code_review_token[i]=(char)(code_review_token[i]+32);
+    return falcon_review_token_valid(code_review_token);
+}
 static char code_undo[CODE_CAP], code_redo[CODE_CAP];
 static i32 code_undo_len,code_redo_len,code_undo_cursor,code_redo_cursor;
 static bool code_undo_valid,code_redo_valid;
@@ -6194,6 +6233,9 @@ static bool code_export(void)
     if (!codedium_build_pkg(code_text,(u32)code_len,pkg,
                             sizeof pkg,&bytes)) {
         code_status = "Export failed: check # app-* metadata, commands or 4 KiB limit";
+#ifdef FALCON_QEMU_BROWSER_TEST
+        {const char*tag="\nCODEDIUM:EXPORT-INVALID\n";while(*tag)outb(0xe9,(u8)*tag++);}
+#endif
         return false;
     }
     shfs_ent_t *file = shfs_open_w_abs("/home/falcon/Desktop/code.app.pkg", false);
@@ -6218,7 +6260,13 @@ static void code_input_key(i32 key)
         if(key==KEY_ESC){code_review_wipe();code_status="Review cancelled";return;}
         if(key==KEY_BACKSPACE){if(code_review_len)code_review_token[--code_review_len]=0;return;}
         if(key==KEY_ENTER){
-            if(!falcon_review_token_valid(code_review_token)){code_status="Use the one-time fp_ code from the review website";return;}
+            if(!code_review_normalize()){
+                code_status="Enter a valid fp_ code or its 32 hexadecimal digits";
+#ifdef FALCON_QEMU_BROWSER_TEST
+                {const char*tag="\nCODEDIUM:CODE-INVALID\n";while(*tag)outb(0xe9,(u8)*tag++);}
+#endif
+                return;
+            }
             if(code_export()){
                 shfs_ent_t*file=shfs_lookup("/home/falcon/Desktop/code.app.pkg");
                 if(file&&!file->is_dir){
@@ -6229,6 +6277,7 @@ static void code_input_key(i32 key)
 #ifdef FALCON_QEMU_BROWSER_TEST
                     /* Only a result marker. Never log code, request or response. */
                     const char*tag=sent?"\nCODEDIUM:REVIEW-CREATED\n":"\nCODEDIUM:REVIEW-FAILED\n";while(*tag)outb(0xe9,(u8)*tag++);
+                    if(!sent){tag="CODEDIUM:REVIEW-STATUS ";while(*tag)outb(0xe9,(u8)*tag++);tag=code_status;for(u32 i=0;i<100&&tag&&tag[i];i++)outb(0xe9,(u8)tag[i]);outb(0xe9,'\n');}
 #else
                     (void)sent;
 #endif
@@ -6236,7 +6285,7 @@ static void code_input_key(i32 key)
             }
             code_review_wipe();return;
         }
-        if(code_review_len<sizeof code_review_token-1&&((key>='a'&&key<='z')||(key>='A'&&key<='Z')||(key>='0'&&key<='9')||key=='_')){
+        if(code_review_len<35u&&((key>='a'&&key<='z')||(key>='A'&&key<='Z')||(key>='0'&&key<='9')||key=='_')){
             code_review_token[code_review_len++]=(char)key;code_review_token[code_review_len]=0;
         }
         return;
@@ -6246,7 +6295,7 @@ static void code_input_key(i32 key)
     if (key == KEY_F7) { (void)code_export(); return; }
     if (key == KEY_F10) {
 #ifdef FALCON_NATIVE_MARKET
-        code_review_wipe();code_review_input=true;code_status="Enter one-time code, then Enter to submit public source";
+        code_review_wipe();code_review_input=true;code_status="Enter one-time fp_ code or 32 hex digits; Enter submits";
 #ifdef FALCON_QEMU_BROWSER_TEST
         {const char*tag="\nCODEDIUM:REVIEW-FORM\n";while(*tag)outb(0xe9,(u8)*tag++);}
 #endif

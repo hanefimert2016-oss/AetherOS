@@ -104,7 +104,11 @@ i32 fh_headers(const char*d,u32 n,fh_info*i){return headers_expected(d,n,i,200,F
 i32 fh_browser_headers(const char*d,u32 n,fh_info*i){return headers_expected(d,n,i,200,FH_BROWSER_RAW);}
 bool fh_module_allowed(const fh_info*i,const char*origin,bool same){
     if(!i||!origin||i->code!=200||!i->head||!i->mime_seen||!i->js_mime)return false;
-    return same||(i->cors_seen&&!i->cors_invalid&&(!k_strcmp(i->module_origin,"*")||!k_strcmp(i->module_origin,origin)));
+    if(same)return true;
+    if(!i->cors_seen||i->cors_invalid)return false;
+    if(i->module_origin[0]=='*'&&!i->module_origin[1])return true;
+    const char*a=i->module_origin,*b=origin;while(*a&&*a==*b){a++;b++;}
+    return *a==0&&*b==0;
 }
 static i32 parse_limited(const char*d,u32 n,fh_info*i,u32 expected,u32 max_raw,u32 max_body){
     if(expected!=200&&expected!=201)return FH_BAD;

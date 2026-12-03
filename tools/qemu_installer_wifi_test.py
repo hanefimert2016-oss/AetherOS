@@ -327,10 +327,10 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
             deadline=time.monotonic()+85
             while time.monotonic()<deadline:
                 raw=debug.read_bytes()[offset:].decode("ascii",errors="replace")
-                match=re.search(r"FALCO:HEAVY nodes=(\d+) limits=(\d+) main=(\d+) node=(\d+) depth=(\d+) css=(\d+) script=(\d+) resource=(\d+) css_failed=(\d+) js_failed=(\d+) modules=(\d+)",raw)
+                match=re.search(r"FALCO:HEAVY nodes=(\d+) limits=(\d+) main=(\d+) node=(\d+) depth=(\d+) css=(\d+) script=(\d+) resource=(\d+) css_failed=(\d+) js_failed=(\d+) modules=(\d+) module_loaded=(\d+) module_dependencies=(\d+)",raw)
                 if match:
                     heavy.update(nodes=int(match[1]),limits=int(match[2]),main=bool(int(match[3])))
-                    heavy.update(dict(zip(("node_limit","depth_limit","css_limit","script_limit","resource_limit","css_failed","js_failed","unsupported_modules"),map(int,match.groups()[3:]))))
+                    heavy.update(dict(zip(("node_limit","depth_limit","css_limit","script_limit","resource_limit","css_failed","js_failed","unsupported_modules","modules_loaded","module_dependencies"),map(int,match.groups()[3:]))))
                     heavy["status"]="PASS" if heavy["main"] and not heavy["limits"] else "PARTIAL"
                     break
                 if any(tag in raw for tag in ("FALCON_NATIVE_HTTPS_FAIL","FALCO:TIMEOUT","FALCO:CANCELLED")):
@@ -405,28 +405,35 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
                                 keys.append({"type":"qcode","data":q})
                                 command(monitor,"send-key",{"keys":keys,"hold-time":65})
                             time.sleep(.10)
-                    send_key(monitor,"f2");time.sleep(.65)
-                    type_ascii("codedium")
-                    mark=len(debug.read_bytes());send_enter(monitor)
+                    review_result["stage"]="open_editor"
+                    mark=len(debug.read_bytes());send_key(monitor,"f2");time.sleep(.65)
+                    type_ascii("codedium");send_enter(monitor)
                     wait_marker(b"CODEDIUM:EDITOR-READY",mark,timeout=25)
-                    ctrl("home");send_key(monitor,"end");time.sleep(.3)
-                    for _ in range(len("codedium-demo")):
-                        send_key(monitor,"backspace");time.sleep(.12)
-                    type_ascii("ci-build77-review-smoke")
-                    ctrl("end")
-                    type_ascii("echo automated integration test do not publish\n")
+                    review_result["stage"]="baseline_export"
+                    mark=len(debug.read_bytes());send_key(monitor,"f7")
+                    wait_marker(("CODEDIUM:EXPORTED sha256="+fixture["baseline"]).encode(),mark,timeout=20)
+                    review_result["stage"]="append_test_source"
+                    # The default editor opens with its cursor at EOF.
+                    # Append an explicit test statement; no punctuation or
+                    # destructive metadata editing is required.
+                    type_ascii("echo automated build78 integration test do not publish\n")
+                    review_result["stage"]="export_test_package"
                     mark=len(debug.read_bytes());send_key(monitor,"f7")
                     wait_marker(("CODEDIUM:EXPORTED sha256="+fixture["digest"]).encode(),mark,timeout=20)
+                    capture(monitor,shot)
+                    with Image.open(shot) as image:image.save("dist/FalconOS-Codedium-Before-Review.png")
+                    review_result["stage"]="open_review"
                     mark=len(debug.read_bytes());send_key(monitor,"f10")
                     wait_marker(b"CODEDIUM:REVIEW-FORM",mark,timeout=20)
-                    type_ascii(code)
+                    review_result["stage"]="submit_review"
+                    type_ascii(code[3:])
                     mark=len(debug.read_bytes());send_enter(monitor)
                     until=time.monotonic()+90
                     while time.monotonic()<until:
                         trace=debug.read_bytes()[mark:]
                         if b"CODEDIUM:REVIEW-CREATED\n" in trace:
-                            review_result["status"]="PASS";break
-                        if b"CODEDIUM:REVIEW-FAILED\n" in trace:
+                            review_result["status"]="PASS";review_result["stage"]="review_created";break
+                        if b"CODEDIUM:REVIEW-FAILED\n" in trace or b"CODEDIUM:CODE-INVALID\n" in trace or b"CODEDIUM:EXPORT-INVALID\n" in trace:
                             raise RuntimeError("Codedium rejected live review")
                         if proc.poll() is not None:raise RuntimeError("Guest exited")
                         time.sleep(.3)
