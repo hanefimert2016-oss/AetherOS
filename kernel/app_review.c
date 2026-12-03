@@ -1,21 +1,18 @@
-/* Direct native device-to-GitHub review submission. The fine-grained token
- * belongs to the user, stays in RAM and is never embedded in a package.
- * A review issue is public source, NOT a published catalog release. */
+/* Review relay: native device sends a short-lived, single-use submission
+ * code. GitHub credentials never enter FalconOS. Public review only. */
 #include "falcon.h"
 static const char*status="No review submitted";
 const char*market_review_status(void){return status;}
 bool falcon_review_token_valid(const char*t){
-    if(!t)return false;
-    u32 n=0;while(n<256&&t[n]){
-        char c=t[n];if(!((c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'))return false;n++;
-    }
-    return n>=20&&n<256&&k_strncmp(t,"github_pat_",11)==0;
+    if(!t||k_strncmp(t,"fp_",3)!=0)return false;
+    u32 i=3;for(;i<35&&t[i];i++){char x=t[i];if(!((x>='0'&&x<='9')||(x>='a'&&x<='f')))return false;}
+    return i==35&&!t[i];
 }
 static void wipe(void*p,u32 n){volatile u8*q=p;while(n--)*q++=0;}
 bool market_review_submit(const char*pkg,u32 bytes,const char*token){
     static char json[8192],response[32768];
     if(!pkg||bytes<70||bytes>4095||!market_validate_app_pkg(pkg,bytes)){status="Publish: invalid FAPP/1 package";return false;}
-    if(!falcon_review_token_valid(token)){status="Publish: fine-grained github_pat_ token required";return false;}
+    if(!falcon_review_token_valid(token)){status="Publish: one-time fp_ submission code required";return false;}
     if(!net_connected()){status="Publish: connect to the internet first";return false;}
     char id[33],digest_hex[65];u8 digest[32];u32 n=0;
     for(const char*p=pkg+10;*p&&*p!='\n'&&n<32;p++)id[n++]=*p;id[n]=0;

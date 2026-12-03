@@ -32,7 +32,7 @@ u32 native_https_response_size(void){return response_bytes;}
 static u32 review_calls;
 const char*native_https_status(void){return "Mock rejection";}
 bool native_https_submit_review(const char*token,const char*json,u32 bytes,char*r,u32 cap){
-    assert(!strcmp(token,"github_pat_fixture_only_not_a_real_token"));
+    assert(!strcmp(token,"fp_0123456789abcdef0123456789abcdef"));
     assert(bytes==strlen(json)&&!strstr(json,token)&&strstr(json,"FALCON-FAPP-REVIEW/1\\nsha256="));
     assert(strstr(json,"package_base64=RkFQUC8xCmlkP"));
     review_calls++;if(cap)r[0]=0;return true;
@@ -67,8 +67,9 @@ int main(void){
     assert(fapp_ui_validate(validui,sizeof validui-1));
     assert(!fapp_ui_validate(badui,sizeof badui-1)&&!fapp_ui_validate(unknownui,sizeof unknownui-1)&&!fapp_ui_validate(duplicateui,sizeof duplicateui-1));
     assert(!market_review_submit(package,strlen(package),"bad\r\nInjected: value")&&review_calls==0);
-    assert(!market_review_submit("not a package",13,"github_pat_fixture_only_not_a_real_token")&&review_calls==0);
-    assert(market_review_submit(package,strlen(package),"github_pat_fixture_only_not_a_real_token")&&review_calls==1);
+    assert(!market_review_submit(package,strlen(package),"github_pat_fixture_only_not_a_real_token")&&review_calls==0);
+    assert(!market_review_submit("not a package",13,"fp_0123456789abcdef0123456789abcdef")&&review_calls==0);
+    assert(market_review_submit(package,strlen(package),"fp_0123456789abcdef0123456789abcdef")&&review_calls==1);
     assert(strstr(market_review_status(),"awaiting approval"));
     puts("PASS native review request construction and secret exclusion (mock transport; no public issue created)");
     puts("PASS native catalog local install, real SHA-256 tamper rejection, owner policy, repair and long filenames");

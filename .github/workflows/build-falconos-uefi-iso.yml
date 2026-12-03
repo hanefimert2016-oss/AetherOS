@@ -119,6 +119,7 @@ jobs:
           bash tools/test_falcon_wifi.sh
           cc -O2 -std=gnu11 -Ikernel tests/falco_miniweb_test.c kernel/falco_miniweb.c kernel/falco_layout.c kernel/falco_js.c -o /tmp/falco-miniweb-test
           /tmp/falco-miniweb-test
+          node --test services/publish-relay/worker.test.mjs
           cc -std=gnu11 -Wall -Wextra -Werror -Ikernel tests/falco_tcp_reconnect_test.c kernel/tcp_native.c -o /tmp/falco-tcp-reconnect-test
           /tmp/falco-tcp-reconnect-test
           cc -std=gnu11 -Ikernel tests/update_manifest_test.c kernel/update_manifest.c kernel/market_version.c -o /tmp/falcon-update-manifest-test

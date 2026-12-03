@@ -6197,7 +6197,7 @@ static void code_input_key(i32 key)
         if(key==KEY_ESC){code_review_wipe();code_status="Review cancelled";return;}
         if(key==KEY_BACKSPACE){if(code_review_len)code_review_token[--code_review_len]=0;return;}
         if(key==KEY_ENTER){
-            if(!falcon_review_token_valid(code_review_token)){code_status="Use a fine-grained github_pat_ token";return;}
+            if(!falcon_review_token_valid(code_review_token)){code_status="Use the one-time fp_ code from the review website";return;}
             if(code_export()){
                 shfs_ent_t*file=shfs_lookup("/home/falcon/Desktop/code.app.pkg");
                 if(file&&!file->is_dir){
@@ -6219,7 +6219,7 @@ static void code_input_key(i32 key)
     if (key == KEY_F7) { (void)code_export(); return; }
     if (key == KEY_F10) {
 #ifdef FALCON_NATIVE_MARKET
-        code_review_wipe();code_review_input=true;code_status="Enter token, then Enter to submit public source for review";return;
+        code_review_wipe();code_review_input=true;code_status="Enter one-time code, then Enter to submit public source";return;
 #else
         if(!code_publish_armed){
             code_publish_armed=true;
@@ -6308,7 +6308,7 @@ static void render_codedium(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame)
         gfx_round_rect(x,y,w,204,12,0x14243Bu);
         gfx_text_lg(x+16,y+12,"Submit application for review",0xFFFFFFu);
         gfx_text(x+16,y+47,"PUBLIC source on FalconOS-Marketplace.",0xD5E7FFu);
-        gfx_text(x+16,y+68,"Fine-grained GitHub token: Issues write only.",0xB9D1EAu);
+        gfx_text(x+16,y+68,"Get code: publish.falconos.tech (modern browser).",0xB9D1EAu);
         gfx_round_rect(x+16,y+94,w-32,34,7,0x253C59u);
         char masked[49];u32 n=code_review_len>48?48:code_review_len;
         for(u32 i=0;i<n;i++)masked[i]='*';masked[n]=0;

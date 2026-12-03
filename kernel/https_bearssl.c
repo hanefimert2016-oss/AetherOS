@@ -216,7 +216,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
     u32 at=0;
     const char*p=review?"POST ":"GET ";
     const char*middle=browser_mode||review?" HTTP/1.1\r\nHost: ":" HTTP/1.0\r\nHost: ";
-    const char*suffix=review?"\r\nUser-Agent: FalconOS-Codedium/1\r\nAccept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\nContent-Type: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\nAuthorization: Bearer ":browser_mode?"\r\nUser-Agent: FalconOS-Falco/15\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n":"\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
+    const char*suffix=review?"\r\nUser-Agent: FalconOS-Codedium/2\r\nAccept: application/json\r\nContent-Type: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\nAuthorization: Bearer ":browser_mode?"\r\nUser-Agent: FalconOS-Falco/15\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n":"\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
     char len_header[64]="";
     if(review){char number[16];k_itoa(review->bytes,number,10);k_strcpy(len_header,"\r\nContent-Length: ");k_strcat(len_header,number);k_strcat(len_header,"\r\n\r\n");}
     const char*pieces[]={p,path,middle,host,suffix,review?review->token:"",len_header};
@@ -258,8 +258,8 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
         if(framing==FH_REDIRECT){k_strcpy(redirect_url,info.location);last_status="HTTPS: redirect";break;}
         if(framing==FH_BAD){
             if(review){
-                if(info.code==401)last_status="Publish: token rejected (401)";
-                else if(info.code==403||info.code==404)last_status="Publish: repository permission denied (403/404)";
+                if(info.code==401)last_status="Publish: expired or invalid submission code (401)";
+                else if(info.code==403||info.code==404)last_status="Publish: review service unavailable or denied (403/404)";
                 else if(info.code==422)last_status="Publish: invalid submission (422)";
                 else if(info.code==429)last_status="Publish: API rate limited (429)";
                 else last_status="Publish: API rejected request or invalid response";
@@ -366,7 +366,12 @@ bool native_https_submit_review(const char*token,const char*body,u32 bytes,char*
     if(!falcon_review_token_valid(token)||!body||!bytes||bytes>8192u||stream_begin||stream_data){last_status="Publish: invalid request";return false;}
     const review_post_t review={token,body,bytes};
     /* Fixed host/path, strict TLS + HTTP 201; no redirect or preview. */
-    return https_request("api.github.com","/repos/hanefimert2016-oss/FalconOS-Marketplace/issues",response,capacity,NULL,443,false,false,&review);
+    /* Proposed custom domain. Deployment must be configured separately.
+     * Never follow a redirect carrying a one-time code. */
+#ifndef FALCON_PUBLISH_HOST
+#define FALCON_PUBLISH_HOST "publish.falconos.tech"
+#endif
+    return https_request(FALCON_PUBLISH_HOST,"/v1/reviews",response,capacity,NULL,443,false,false,&review);
 }
 bool native_https_browser_get(const char*host,const char*path,char*response,u32 capacity){
     effective_url[0]=0;return https_request(host,path,response,capacity,NULL,443,false,true,NULL);

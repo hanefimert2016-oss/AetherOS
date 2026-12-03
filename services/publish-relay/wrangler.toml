@@ -1,0 +1,16 @@
+name = "falconos-publish"
+main = "worker.mjs"
+compatibility_date = "2026-12-03"
+workers_dev = false
+[vars]
+PUBLISH_HOST = "publish.falconos.tech"
+TURNSTILE_SITE_KEY = "REPLACE_WITH_PUBLIC_SITE_KEY"
+[[d1_databases]]
+binding = "DB"
+database_name = "falconos-publish"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+[[routes]]
+pattern = "publish.falconos.tech"
+custom_domain = true
+[triggers]
+crons = ["15 3 * * *"]
