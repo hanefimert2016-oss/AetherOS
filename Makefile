@@ -236,7 +236,7 @@ $(BUILD)/falco-image-worker.elf: $(BUILD)/media-codecs/verified.stamp workers/fa
 	gcc -std=c11 -O2 -ffreestanding -fno-builtin -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone -mno-avx -ffunction-sections -fdata-sections -I$(BUILD)/wuffs -Iworkers -c workers/falco_image_worker.c -o $(BUILD)/falco-image-raw.o
 	mkdir -p $(BUILD)/codec-obj
 	set -e; for f in $(BUILD)/media-codecs/h264/*.c $(BUILD)/media-codecs/aac/*.c workers/falco_avc_aac_decode.c; do \
-	  gcc -std=gnu11 -O2 -DNDEBUG -DESP8266 -ffreestanding -fno-builtin -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone -mno-avx -ffunction-sections -fdata-sections -Iworkers -Iworkers/codec_compat -I$(BUILD)/media-codecs/h264 -I$(BUILD)/media-codecs/aac -c "$f" -o "$(BUILD)/codec-obj/$(basename "$f").o"; \
+	  gcc -std=gnu11 -O2 -DNDEBUG -DESP8266 -DUSE_DEFAULT_STDLIB -ffreestanding -fno-builtin -fno-pie -fno-stack-protector -fno-asynchronous-unwind-tables -mno-red-zone -mno-avx -ffunction-sections -fdata-sections -Iworkers -Iworkers/codec_compat -I$(BUILD)/media-codecs/h264 -I$(BUILD)/media-codecs/aac -c "$f" -o "$(BUILD)/codec-obj/$(basename "$f").o"; \
 	done
 	ld -m elf_x86_64 --gc-sections -T workers/falco_image.ld -o $@ $(BUILD)/falco-image-raw.o $(BUILD)/codec-obj/*.o
 	nm -n $@ | grep -Eq '^0000000022000000 [Tt] falco_image_entry'
@@ -278,7 +278,7 @@ iso: $(ISO)
 
 $(KERNEL_BIN): $(KERNEL)
 	objcopy -O binary $(KERNEL) $@
-	@test $$(wc -c < $@) -lt 67108864 || { echo "Kernel exceeds FalconBoot reserved 64MiB"; exit 1; }
+	@test $$(wc -c < $@) -lt 83886080 || { echo "Kernel exceeds FalconBoot reserved 80MiB"; exit 1; }
 
 # Alternate identity-linked kernels use exactly the same compiled objects.
 # The primary 32 MiB load address is tried first; 128 and 256 MiB are

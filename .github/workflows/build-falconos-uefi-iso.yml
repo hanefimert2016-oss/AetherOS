@@ -2,7 +2,7 @@ name: FalconOS UEFI ISO Builder
 
 on:
   push:
-    branches: [ci/build69-avc-aac]
+    branches: [ci/build70-codec-repair]
   workflow_dispatch:
     inputs:
       with_intro:
@@ -144,8 +144,11 @@ jobs:
           python3 tools/bootstrap_media_codecs.py
           ffmpeg -v error -f lavfi -i testsrc2=size=160x90:rate=8:duration=1 -c:v libx264 -profile:v baseline -pix_fmt yuv420p -threads 1 -g 8 -bf 0 -f h264 -y /tmp/falcon-baseline.h264
           ffmpeg -v error -f lavfi -i sine=frequency=523:duration=1 -ar 48000 -ac 2 -c:a aac -profile:a aac_low -f adts -y /tmp/falcon-audio.aac
-          cc -O2 -std=gnu11 -DESP8266 -Iworkers -Iworkers/codec_compat -Ibuild/media-codecs/h264 -Ibuild/media-codecs/aac tests/falco_avc_aac_test.c workers/falco_avc_aac_decode.c build/media-codecs/h264/*.c build/media-codecs/aac/*.c -o /tmp/falcon-avc-aac-test
+          cc -O2 -std=gnu11 -DESP8266 -DUSE_DEFAULT_STDLIB -Iworkers -Iworkers/codec_compat -Ibuild/media-codecs/h264 -Ibuild/media-codecs/aac tests/falco_avc_aac_test.c workers/falco_avc_aac_decode.c build/media-codecs/h264/*.c build/media-codecs/aac/*.c -o /tmp/falcon-avc-aac-test
           /tmp/falcon-avc-aac-test /tmp/falcon-baseline.h264 /tmp/falcon-audio.aac
+          ffmpeg -v error -f lavfi -i testsrc2=size=160x90:rate=8:duration=1 -c:v libx264 -profile:v baseline -pix_fmt yuv420p -threads 1 -g 8 -bf 0 -an -y /tmp/falcon-baseline.mp4
+          cc -O2 -std=gnu11 -Ikernel -Iworkers -Iworkers/codec_compat -Ibuild/media-codecs/h264 -Ibuild/media-codecs/aac -DUSE_DEFAULT_STDLIB -DESP8266 tests/falco_avc_mp4_test.c kernel/mp4_mjpeg.c workers/falco_avc_aac_decode.c build/media-codecs/h264/*.c build/media-codecs/aac/*.c -o /tmp/falcon-avc-mp4-test
+          /tmp/falcon-avc-mp4-test /tmp/falcon-baseline.mp4
           cc -O2 -std=gnu11 -Ikernel tests/largefs_full_tcp_test.c kernel/largefs.c kernel/auth.c -o /tmp/falcon-full-tcp-test
           /tmp/falcon-full-tcp-test | tee /tmp/falcon-full-tcp.log
           cc -std=gnu11 -Ikernel tests/winpack_test.c kernel/winpack.c kernel/auth.c -o /tmp/falcon-winpack-test
@@ -183,7 +186,7 @@ jobs:
           mkdir -p build
           find /usr/share/ca-certificates/mozilla -type f -name '*.crt' -print0 | sort -z | xargs -0 cat > build/mozilla-roots.pem
           test -s build/mozilla-roots.pem
-          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=1 ENABLE_NATIVE_MARKET=1 ENABLE_FALCO_IMAGE=1 EXTRA_CFLAGS="-DFALCON_BUILD69 -DFALCON_QEMU_BROWSER_TEST" TLS_CA_BUNDLE="$PWD/build/mozilla-roots.pem" 2>&1 | tee actions-compile.log
+          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=1 ENABLE_NATIVE_MARKET=1 ENABLE_FALCO_IMAGE=1 EXTRA_CFLAGS="-DFALCON_BUILD70 -DFALCON_QEMU_BROWSER_TEST" TLS_CA_BUNDLE="$PWD/build/mozilla-roots.pem" 2>&1 | tee actions-compile.log
           test -s build/tls_roots.o
           nm build/falcon.elf | grep -E ' [Tt] native_https_get_preview$' > build/native-https-symbol.txt
           test -s build/native-https-symbol.txt
