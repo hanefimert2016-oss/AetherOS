@@ -12,6 +12,15 @@
 #include "falco_http.h"
 #ifdef FALCON_BEARSSL
 #include "bearssl.h"
+/* Keep third-party standard headers in the TLS translation unit, whose
+ * dedicated Makefile rule permits them. The freestanding DOM code uses
+ * only FalconOS types. */
+bool native_https_sri_hash(u32 bits,const void*data,u32 size,u8*out){
+    if(!data||!out)return false;
+    if(bits==384){br_sha384_context ctx;br_sha384_init(&ctx);br_sha384_update(&ctx,data,size);br_sha384_out(&ctx,out);return true;}
+    if(bits==512){br_sha512_context ctx;br_sha512_init(&ctx);br_sha512_update(&ctx,data,size);br_sha512_out(&ctx,out);return true;}
+    return false;
+}
 /* No Linux /dev/urandom exists inside FalconOS. Randomness is injected
  * explicitly after CPU RDRAND health/capability checks, before TLS reset. */
 br_prng_seeder br_prng_seeder_system(const char **name){

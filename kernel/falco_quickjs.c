@@ -2,9 +2,6 @@
 #ifdef FALCON_QUICKJS_WORKER
 #include "../workers/falco_js_abi.h"
 #include "falco_http.h"
-#ifdef FALCON_BEARSSL
-#include "bearssl.h"
-#endif
 static fj_input job;
 static fj_output result;
 extern bool falco_quickjs_isolated(const fj_input*,fj_output*);
@@ -62,8 +59,7 @@ static bool sri_matches(const char*integrity,const char*src,u32 n){
     u8 digest[64];u32 bytes=strongest/8u;
     if(strongest==256)sha256_hash((const u8*)src,n,digest);
 #ifdef FALCON_BEARSSL
-    else if(strongest==384){br_sha384_context ctx;br_sha384_init(&ctx);br_sha384_update(&ctx,src,n);br_sha384_out(&ctx,digest);}
-    else if(strongest==512){br_sha512_context ctx;br_sha512_init(&ctx);br_sha512_update(&ctx,src,n);br_sha512_out(&ctx,digest);}
+    else if(strongest==384||strongest==512){if(!native_https_sri_hash(strongest,src,n,digest))return false;}
 #endif
     else return false;
     static const char alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

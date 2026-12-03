@@ -234,6 +234,7 @@ jobs:
           python3 tools/qemu_hda_e2e.py | tee dist/hda-test.txt
 
       - name: Prepare one authorized live review fixture
+        id: review_fixture
         if: github.event_name == 'push' && github.ref == 'refs/heads/ci/build78-module-review'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -309,7 +310,7 @@ jobs:
           PY
 
       - name: Verify public Marketplace issue and remove unused test code
-        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/ci/build78-module-review'
+        if: always() && steps.review_fixture.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/ci/build78-module-review'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
