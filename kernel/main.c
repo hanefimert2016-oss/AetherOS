@@ -29,6 +29,8 @@ extern void falcon_wifi_boot_record_take(const void*,u32);
 volatile u32      g_tick = 0;
 u32 falcon_power_hints=0;
 struct falcon_boot_devices falcon_boot_devices;
+struct falcon_boot_telemetry falcon_telemetry;
+struct falcon_hda_dma falcon_hda;
 /* One desktop only: Developer shell mode has been retired. */
 
 volatile bool g_panic = false;
@@ -58,6 +60,13 @@ static bool parse_falcon_boot(u64 magic, u64 info_ptr)
                 while(*k)outb(0xe9,(u8)*k++);
             }
         }
+        if(t->type==FALCON_BOOT_TAG_TELEMETRY){
+            k_memcpy(&falcon_telemetry,t,sizeof falcon_telemetry);
+            for(u32 i=0;i<FALCON_DISKS;i++)if(falcon_telemetry.disk_read_flags[i]&FALCON_STORAGE_READ){
+              const char*m="FIRMWARE:SECTOR READ OK\n";while(*m)outb(0xe9,(u8)*m++);
+            }
+        }
+        if(t->type==FALCON_BOOT_TAG_HDA)k_memcpy(&falcon_hda,t,sizeof falcon_hda);
         if(t->type==FALCON_WIFI_BOOT_TAG)falcon_wifi_boot_record_take(base+off+8,t->size-8);
         if(t->type==FALCON_BOOT_TAG_FB){
             const struct falcon_boot_fb *f=(const void*)t;
@@ -121,6 +130,7 @@ static void draw_menu_bar(void){
     gfx_circle_outline(px,15,9,COL_ERR);
     gfx_rect(px-1,3,3,11,COL_ERR);
     i32 hpx=px-28;
+    if(falcon_telemetry.battery_flags&FALCON_BAT_VALID){char bat[12];k_itoa(falcon_telemetry.battery_percent,bat,10);k_strcat(bat,"%*");gfx_text(hpx-58,8,bat,PAL_TEXT_DIM);}
     gfx_circle_outline(hpx,15,9,PAL_TEXT_DIM);
     gfx_text_centered(hpx,8,"?",PAL_TEXT_DIM);
     /* Persistent recording reminder across all first-party windows. */
@@ -506,6 +516,11 @@ void long_start(u64 magic, u64 info_ptr)
     pic_unmask(12);  /* mouse    */
     __asm__ volatile ("sti");
     (void)net_init(); /* PCI inventory is complete; timed resets can now run. */
+#ifdef FALCON_QEMU_BROWSER_TEST
+    if(hda_qemu_present()){
+        const char*msg=audio_pcm_test()?"HDA:PCM-PASS\n":"HDA:PCM-FAIL\n";while(*msg)outb(0xe9,(u8)*msg++);
+    }
+#endif
 #if defined(FALCON_RING3_TEST) && (!defined(FALCON_IMAGE_WORKER) || defined(FALCON_QEMU_SANDBOX_SELFTEST))
     {
         extern bool ring3_probe(void);

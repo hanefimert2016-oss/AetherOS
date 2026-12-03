@@ -3,7 +3,7 @@
 #include <string.h>
 #include "../boot/falcon_boot_abi.h"
 int main(void){
- _Alignas(8) unsigned char b[512]={0};
+ _Alignas(8) unsigned char b[768]={0};
  struct falcon_boot_header*h=(void*)b;
  struct falcon_boot_fb*f=(void*)(b+8);
  struct falcon_boot_mmap*m=(void*)(b+48);
@@ -46,6 +46,21 @@ int main(void){
  d->disk[0].block=513;assert(!falcon_boot_validate(b,sizeof b));d->disk[0].block=512;
  d->count=9;assert(!falcon_boot_validate(b,sizeof b));d->count=1;
  d->hda_flags=2;assert(!falcon_boot_validate(b,sizeof b));
- puts("PASS: FalconBoot ABI, storage/HDA observations and malformed handoff rejection");
+ d->hda_flags=3;
+ struct falcon_boot_telemetry*t=(void*)(b+104+sizeof *d);
+ *t=(struct falcon_boot_telemetry){.tag={FALCON_BOOT_TAG_TELEMETRY,sizeof *t},.version=1,.battery_flags=1,.battery_percent=76,.vmd_count=1,.endpoint_count=1};
+ t->endpoint[0]=(struct falcon_vmd_endpoint){0x12348086u,0x010000u,2,0x010802u};
+ t->disk_read_flags[0]=FALCON_STORAGE_READ|FALCON_STORAGE_GPT;
+ *(struct falcon_boot_tag*)((unsigned char*)t+sizeof *t)=(struct falcon_boot_tag){0,8};
+ h->total=112+sizeof *d+sizeof *t;assert(falcon_boot_validate(b,sizeof b));
+ t->battery_percent=101;assert(!falcon_boot_validate(b,sizeof b));t->battery_percent=0;assert(falcon_boot_validate(b,sizeof b));
+ t->disk_read_flags[0]=FALCON_STORAGE_GPT;assert(!falcon_boot_validate(b,sizeof b));t->disk_read_flags[0]=1;
+ t->endpoint[0].bdf=0x2000;assert(!falcon_boot_validate(b,sizeof b));t->endpoint[0].bdf=0x010000u;
+ assert(falcon_vmd_id(0x467f8086u)&&!falcon_vmd_id(0x467f10ecu));
+ struct falcon_hda_dma*a=(void*)((unsigned char*)t+sizeof *t);
+ *a=(struct falcon_hda_dma){.tag={FALCON_BOOT_TAG_HDA,sizeof *a},.version=1,.flags=1,.id=0x26688086u,.bdf=0x1b00u,.bar=0xfebf0000u,.bar_bytes=0x4000,.dma=0x20000000u,.dma_bytes=FALCON_HDA_DMA_BYTES};
+ *(struct falcon_boot_tag*)((unsigned char*)a+sizeof *a)=(struct falcon_boot_tag){0,8};h->total+=sizeof *a;
+ assert(falcon_boot_validate(b,sizeof b));a->dma=a->bar;assert(!falcon_boot_validate(b,sizeof b));a->dma=0x20000000u;a->dma_bytes=4096;assert(!falcon_boot_validate(b,sizeof b));
+ puts("PASS: boot ABI, validated HDA common buffer, battery sample and VMD endpoint");
  return 0;
 }

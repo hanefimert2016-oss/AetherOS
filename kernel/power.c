@@ -24,6 +24,7 @@
 #include "falcon.h"
 #include "../boot/falcon_boot_abi.h"
 extern u32 falcon_power_hints;
+extern struct falcon_boot_telemetry falcon_telemetry;
 
 static bool g_open    = false;
 static i32  g_cursor  = 0;            /* 0..3, keyboard nav */
@@ -213,6 +214,10 @@ void power_menu_render(u32 frame)
         const char *sub=(falcon_power_hints&FALCON_POWER_BAT_HINT)
             ?T("ACPI battery hint; charge unknown","ACPI batarya izi; seviye bilinmiyor")
             :T("Battery level unavailable","Batarya seviyesi bilinmiyor");
+        char battery[100];
+        if(falcon_telemetry.battery_flags&FALCON_BAT_VALID){
+            char num[16];k_itoa(falcon_telemetry.battery_percent,num,10);k_strcpy(battery,T("Battery at boot: ","Acilista batarya: "));k_strcat(battery,num);k_strcat(battery,"% (UEFI)");sub=battery;
+        }
         i32 tw = gfx_text_width(title);
         i32 sw = gfx_text_width(sub);
         gfx_text(mx + (mw - tw) / 2, my + 26, title, PAL_TEXT);

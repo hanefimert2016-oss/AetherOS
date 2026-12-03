@@ -4,13 +4,13 @@
 typedef struct __attribute__((packed)){u32 addr;u16 count,flags;} pcm_bd;
 static pcm_bd bdl[32] __attribute__((aligned(128)));
 static short wave[48000] __attribute__((aligned(128)));
-static bool unsafe,success,tone;
+static bool unsafe,success,tone,hda_active;
 static u32 sample_frames,last_buffer;
 static const char*status="AC97 PCM test not run";
 static enum {AUDIO_IDLE,AUDIO_RESET,AUDIO_CODEC,AUDIO_PLAY} stage;
 static u32 a,started;
 static u16 nam,nabm,old,vol,pcm;
-const char*audio_pcm_status(void){return status;}
+const char*audio_pcm_status(void){return hda_active?hda_pcm_status():status;}
 static bool audio_start(void){
  if(unsafe){status="AC97 DMA shutdown failed; reboot required";return false;}
  if(stage!=AUDIO_IDLE)return false;
@@ -25,15 +25,17 @@ static bool audio_start(void){
  started=pit_ms();stage=AUDIO_RESET;status="AC97 resetting...";
  return true;
 }
-bool audio_pcm_busy(void){return stage!=AUDIO_IDLE;}
-bool audio_pcm_success(void){return success;}
+bool audio_pcm_busy(void){return stage!=AUDIO_IDLE||hda_pcm_busy();}
+bool audio_pcm_success(void){return hda_active?hda_pcm_success():success;}
 bool audio_pcm_start(void){
- if(!audio_start())return false;
+ if(audio_pcm_busy())return false;hda_active=false;
+ if(!audio_start()){hda_active=true;return hda_pcm_play(0,0,2,true);}
  tone=true;sample_frames=24000;return true;
 }
 bool audio_pcm_play(const u8*data,u32 bytes,u32 channels){
  if(!data||(channels!=1&&channels!=2)||!bytes||bytes%(channels*2u)||bytes/(channels*2u)>24000u||stage!=AUDIO_IDLE)return false;
- if(!audio_start())return false;
+ if(audio_pcm_busy())return false;hda_active=false;
+ if(!audio_start()){hda_active=true;return hda_pcm_play(data,bytes,channels,false);}
  tone=false;sample_frames=bytes/(channels*2u);
  for(u32 i=0;i<sample_frames;i++){
   u32 at=i*channels*2u;
@@ -63,6 +65,7 @@ static void playback_begin(void){
  started=pit_ms();stage=AUDIO_PLAY;status=tone?"AC97 playing test tone...":"AC97 playing PCM audio...";
 }
 void audio_pcm_poll(void){
+ hda_pcm_poll();
  if(stage==AUDIO_IDLE)return;
  u32 elapsed=pit_ms()-started;
  if(stage==AUDIO_RESET){
@@ -94,6 +97,6 @@ void audio_pcm_poll(void){
 }
 bool audio_pcm_test(void){
  if(!audio_pcm_start())return false;
- while(stage!=AUDIO_IDLE){audio_pcm_poll();if(stage!=AUDIO_IDLE)pit_sleep(10);}
- return success;
+ while(audio_pcm_busy()){audio_pcm_poll();if(audio_pcm_busy())pit_sleep(10);}
+ return audio_pcm_success();
 }

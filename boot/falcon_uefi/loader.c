@@ -45,6 +45,9 @@ extern void falcon_jump_to_kernel(uint64_t,uint64_t,uint64_t,uint64_t);
 extern const unsigned char falcon_handoff_end[];
 static ST*st;static BS*bs;static GOP*gop;
 static struct falcon_boot_devices device_observations;
+static struct falcon_boot_telemetry telemetry;
+static struct falcon_hda_dma hda;
+static uint64_t hda_reserved_start,hda_reserved_bytes;
 static uint64_t framebuffer,pgtable,stack,info_addr,map_addr;
 static uint32_t width,height,pitch,mbpos;static uint8_t*bootinfo;
 static void out(uint16_t p,uint8_t b){__asm__ volatile("outb %0,%1"::"a"(b),"Nd"(p));}
@@ -256,7 +259,7 @@ static int prepare_info(uint8_t*mem,uint64_t size,uint64_t stride){
     fb[28]=32;fb[29]=1;
     fb[32]=16;fb[33]=8;fb[34]=8;fb[35]=8;fb[36]=0;fb[37]=8;
     uint32_t n=(uint32_t)(size/stride);
-    if(n>(BOOTINFO_LEN-8-40-16-8-sizeof wifi_boot_record-32-sizeof device_observations)/24)return 0;
+    if(n>(BOOTINFO_LEN-8-40-16-8-sizeof wifi_boot_record-32-sizeof device_observations-sizeof telemetry-sizeof hda)/24)return 0;
     uint8_t*mm=make_tag(FALCON_BOOT_TAG_MEMORY,16+n*24u);
     if(!mm)return 0;
     w32(mm+8,24);w32(mm+12,0);
@@ -267,7 +270,9 @@ static int prepare_info(uint8_t*mem,uint64_t size,uint64_t stride){
         if(e->pages>UINT64_MAX/4096u||e->physical>UINT64_MAX-e->pages*4096u)return 0;
         uint8_t*d=mm+16+count*24u;
         w64(d,e->physical);w64(d+8,e->pages*4096u);
-        w32(d+16,memory_kind(e->type));w32(d+20,0);count++;
+        uint32_t kind=memory_kind(e->type);
+        if(hda_reserved_bytes&&e->physical<hda_reserved_start+hda_reserved_bytes&&hda_reserved_start<e->physical+e->pages*4096u)kind=2;
+        w32(d+16,kind);w32(d+20,0);count++;
     }
     w32(mm+4,16+count*24u);
     mbpos=pad8((uint32_t)(mm-bootinfo)+16+count*24u);
@@ -281,6 +286,10 @@ static int prepare_info(uint8_t*mem,uint64_t size,uint64_t stride){
     w32(power+12,falcon_uefi_power_probe(st,mem,size,stride));
     uint8_t*devices=make_tag(FALCON_BOOT_TAG_DEVICES,sizeof device_observations);
     if(!devices)return 0;cp(devices,&device_observations,sizeof device_observations);
+    uint8_t*tele=make_tag(FALCON_BOOT_TAG_TELEMETRY,sizeof telemetry);
+    if(!tele)return 0;cp(tele,&telemetry,sizeof telemetry);
+    falcon_uefi_hda_admit(st,mem,size,stride,pgtable,&hda);
+    uint8_t*ha=make_tag(FALCON_BOOT_TAG_HDA,sizeof hda);if(!ha)return 0;cp(ha,&hda,sizeof hda);
     if(!make_tag(FALCON_BOOT_TAG_END,8))return 0;
     w32(bootinfo,mbpos);w32(bootinfo+4,FALCON_BOOT_ABI_VERSION);
     return falcon_boot_validate(bootinfo,BOOTINFO_LEN);
@@ -329,6 +338,8 @@ STATUS EfiMain(HANDLE image,ST*system){
         trace("FALCONBOOT HIGH HANDOFF READY\n");
     }
     falcon_uefi_devices_probe(bs,&device_observations);
+    falcon_uefi_telemetry_probe(bs,&telemetry);
+    falcon_uefi_hda_alloc(bs,&hda);hda_reserved_start=hda.dma;hda_reserved_bytes=hda.dma_bytes;
     trace("FALCONBOOT/1 DEVICES OBSERVED\n");
     trace("FALCONBOOT/1 MENU DRAWN\n");
     stage(7,"07 MEMORY MAP",0);

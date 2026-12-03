@@ -10,6 +10,17 @@
 #define FALCON_BOOT_TAG_MEMORY 0x46420002
 #define FALCON_BOOT_TAG_POWER 0x46420003
 #define FALCON_BOOT_TAG_DEVICES 0x46420004
+#define FALCON_BOOT_TAG_TELEMETRY 0x46420005
+#define FALCON_BOOT_TAG_HDA 0x46420006
+#define FALCON_HDA_DMA_BYTES (32u*4096u)
+#define FALCON_HDA_DIRECT 1u
+#define FALCON_HDA_DMAR_MAX 8u
+#define FALCON_BAT_VALID 1u
+#define FALCON_VMD_MAX 8u
+#define FALCON_STORAGE_READ 1u
+#define FALCON_STORAGE_MBR 2u
+#define FALCON_STORAGE_GPT 4u
+#define FALCON_STORAGE_VMD_PATH 8u
 #define FALCON_DISKS 8u
 #define FALCON_DISK_OTHER 0u
 #define FALCON_DISK_SATA 1u
@@ -35,6 +46,49 @@ struct falcon_boot_power {struct falcon_boot_tag tag;fb_u32 version,flags;};
 /* Firmware observation, never runtime I/O permission or proof of a driver. */
 struct falcon_boot_disk {fb_u64 bytes;fb_u32 block,kind,flags,media_id;};
 struct falcon_boot_devices {struct falcon_boot_tag tag;fb_u32 version,count,hda_flags,hda_id,hda_bdf,hda_gcap,hda_states,reserved;struct falcon_boot_disk disk[FALCON_DISKS];};
+/* Boot-time measurements only, never live ACPI data or runtime DMA permission. */
+struct falcon_hda_dma {
+ struct falcon_boot_tag tag;
+ fb_u32 version,flags,id,bdf;
+ fb_u64 bar,bar_bytes,dma;
+ fb_u32 dma_bytes,dmar_count;
+ fb_u64 dmar[FALCON_HDA_DMAR_MAX];
+};
+_Static_assert(sizeof(struct falcon_hda_dma)==120,"HDA DMA handoff ABI");
+static inline int falcon_hda_valid(const struct falcon_hda_dma*d){
+ if(!d||d->version!=1||d->flags&~FALCON_HDA_DIRECT||d->dmar_count>FALCON_HDA_DMAR_MAX)return 0;
+ if(!d->flags)return !d->dma&&!d->bar&&!d->dma_bytes&&!d->dmar_count;
+ if(!d->id||(d->id&65535u)==65535u||(d->bdf&0xff00e0f8u)||d->bar<0x10000000ull||d->bar>=0x100000000ull||d->bar_bytes<4096u||d->bar_bytes>0x200000u||d->bar_bytes>0x100000000ull-d->bar||(d->bar&4095u)||
+  d->dma<0x100000u||(d->dma&4095u)||d->dma_bytes!=FALCON_HDA_DMA_BYTES||d->dma>0x100000000ull-d->dma_bytes)return 0;
+ if(d->bar<d->dma+d->dma_bytes&&d->dma<d->bar+d->bar_bytes)return 0;
+ for(fb_u32 i=0;i<d->dmar_count;i++)if(d->dmar[i]<0x100000u||d->dmar[i]>0xfffff000ull||(d->dmar[i]&4095u))return 0;
+ return 1;
+}
+struct falcon_vmd_endpoint {fb_u32 id,bdf,segment,cls;};
+struct falcon_boot_telemetry {
+ struct falcon_boot_tag tag;
+ fb_u32 version,battery_flags,battery_percent,battery_current,battery_mv,vmd_count,endpoint_count,reserved;
+ fb_u32 disk_read_flags[FALCON_DISKS];
+ struct falcon_vmd_endpoint endpoint[FALCON_VMD_MAX];
+};
+_Static_assert(sizeof(struct falcon_boot_telemetry)==200,"Telemetry ABI");
+static inline int falcon_vmd_id(fb_u32 id){
+ if((id&65535u)!=0x8086u)return 0;
+ switch(id>>16){case 0x201d:case 0x28c0:case 0x28c1:case 0x467f:case 0x4c3d:case 0xa77f:case 0x7d0b:case 0xad0b:case 0x9a0b:case 0xb60b:case 0xb06f:case 0xb07f:case 0xd70b:case 0xd73b:return 1;default:return 0;}
+}
+static inline int falcon_telemetry_valid(const struct falcon_boot_telemetry*t){
+ if(!t||t->version!=1||t->reserved||t->battery_flags&~FALCON_BAT_VALID||t->vmd_count>4096u||t->endpoint_count>FALCON_VMD_MAX)return 0;
+ if(t->battery_flags&&t->battery_percent>100u)return 0;
+ if(!t->battery_flags&&(t->battery_percent||t->battery_current||t->battery_mv))return 0;
+ for(fb_u32 i=0;i<FALCON_DISKS;i++){
+  fb_u32 f=t->disk_read_flags[i];if(f&~15u)return 0;
+  if((f&(FALCON_STORAGE_MBR|FALCON_STORAGE_GPT))&&!(f&FALCON_STORAGE_READ))return 0;
+ }
+ for(fb_u32 i=0;i<t->endpoint_count;i++){const struct falcon_vmd_endpoint*e=&t->endpoint[i];
+  if((e->id&65535u)==65535u||!e->id||e->segment>65535u||(e->bdf&0xff00e0f8u)||e->cls!=0x010802u)return 0;
+ }
+ return 1;
+}
 _Static_assert(sizeof(struct falcon_boot_disk)==24,"Disk observation ABI");
 _Static_assert(sizeof(struct falcon_boot_devices)==232,"Device observation ABI");
 static inline int falcon_disk_valid(const struct falcon_boot_disk*d){
@@ -80,7 +134,7 @@ static inline int falcon_boot_validate(const void *data,fb_u32 available){
  const struct falcon_boot_header*h=data;fb_u32 total=h->total;
  if(h->version!=FALCON_BOOT_ABI_VERSION||total<16||total>available||
     total>FALCON_BOOT_MAX_BYTES||(total&7))return 0;
- const fb_u8*p=data;unsigned fb=0,mm=0,power=0,devices=0;
+ const fb_u8*p=data;unsigned fb=0,mm=0,power=0,devices=0,telemetry=0,hda=0;
  for(fb_u32 off=8;off<total;){
   if(total-off<8)return 0;
   const struct falcon_boot_tag*t=(const void*)(p+off);
@@ -104,6 +158,10 @@ static inline int falcon_boot_validate(const void *data,fb_u32 available){
    if((pwr->flags&~FALCON_POWER_ACPI)&&!(pwr->flags&FALCON_POWER_ACPI))return 0;
   }else if(t->type==FALCON_BOOT_TAG_DEVICES){
    if(devices++||t->size!=sizeof(struct falcon_boot_devices)||!falcon_devices_valid((const void*)t))return 0;
+  }else if(t->type==FALCON_BOOT_TAG_TELEMETRY){
+   if(telemetry++||t->size!=sizeof(struct falcon_boot_telemetry)||!falcon_telemetry_valid((const void*)t))return 0;
+  }else if(t->type==FALCON_BOOT_TAG_HDA){
+   if(hda++||t->size!=sizeof(struct falcon_hda_dma)||!falcon_hda_valid((const void*)t))return 0;
   }else if(t->type==FALCON_BOOT_TAG_MEMORY){
    if(mm++||t->size<sizeof(struct falcon_boot_mmap)+sizeof(struct falcon_boot_region))return 0;
    const struct falcon_boot_mmap*m=(const void*)t;

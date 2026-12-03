@@ -36,6 +36,7 @@ extern void falcon_wifi_boot_report(char*,u32);
 #include "../boot/falcon_boot_abi.h"
 extern struct falcon_boot_devices falcon_boot_devices;
 extern u32 falcon_power_hints;
+extern struct falcon_boot_telemetry falcon_telemetry;
 #include "../workers/falco_mp3_abi.h"
 #ifdef FALCON_IMAGE_WORKER
 extern bool falco_mp3_isolated(const fm3_request*,const u8*,fm3_result*);
@@ -1937,11 +1938,21 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
             if(k_strlen(out)>cap-130)break;
             const struct falcon_boot_disk*d=&falcon_boot_devices.disk[i];char num[16];
             const char*kind=d->kind==FALCON_DISK_NVME?"NVMe":d->kind==FALCON_DISK_SATA?"SATA":d->kind==FALCON_DISK_USB?"USB":"Other";
-            k_strcat(out,kind);k_strcat(out," ");k_itoa((u32)(d->bytes>>30),num,10);k_strcat(out,num);k_strcat(out," GiB | sector ");k_itoa(d->block,num,10);k_strcat(out,num);k_strcat(out," B\n");
+            k_strcat(out,kind);k_strcat(out," ");k_itoa((u32)(d->bytes>>30),num,10);k_strcat(out,num);k_strcat(out," GiB | sector ");k_itoa(d->block,num,10);k_strcat(out,num);k_strcat(out," B");
+            u32 f=falcon_telemetry.disk_read_flags[i];if(f&FALCON_STORAGE_READ)k_strcat(out," | boot read OK");if(f&FALCON_STORAGE_GPT)k_strcat(out," | GPT CRC OK");k_strcat(out,"\n");
         }
         return 0;
     }
+    if(k_strcmp(cmd,"vmdinfo")==0){
+        sh_copy_bounded(out,cap,"Intel VMD controllers (firmware): ");if(cap<240)return 1;char num[16];k_itoa(falcon_telemetry.vmd_count,num,10);k_strcat(out,num);k_strcat(out,"\nNVMe endpoints across firmware PCI segments:\n");
+        for(u32 i=0;i<falcon_telemetry.endpoint_count;i++){
+          if(k_strlen(out)>cap-100)break;
+          const struct falcon_vmd_endpoint*e=&falcon_telemetry.endpoint[i];k_itoa(e->segment,num,16);k_strcat(out,"segment ");k_strcat(out,num);k_strcat(out," BDF ");k_itoa(e->bdf,num,16);k_strcat(out,num);k_strcat(out,"\n");
+        }
+        k_strcat(out,"Firmware observation only; native VMD DMA not enabled.");return 0;
+    }
     if(k_strcmp(cmd,"batteryinfo")==0){
+        if((falcon_telemetry.battery_flags&FALCON_BAT_VALID)&&cap>=100){char num[16];k_itoa(falcon_telemetry.battery_percent,num,10);sh_copy_bounded(out,cap,"Battery at boot: ");k_strcat(out,num);k_strcat(out,"% (UEFI snapshot, not live)");return 0;}
         sh_copy_bounded(out,cap,(falcon_power_hints&FALCON_POWER_BAT_HINT)?"ACPI battery ID detected; AML/EC runtime required for actual charge.":"No usable battery telemetry. Percentage unknown.");
         return 0;
     }
@@ -1950,7 +1961,7 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
         if(!(falcon_boot_devices.hda_flags&FALCON_HDA_FOUND)){sh_copy_bounded(out,cap,"No HDA firmware device");return 1;}
         if(cap<140)return 1;char num[16];k_itoa(falcon_boot_devices.hda_id,num,16);k_strcat(out,num);
         if(falcon_boot_devices.hda_flags&FALCON_HDA_REGS){k_strcat(out," GCAP=0x");k_itoa(falcon_boot_devices.hda_gcap,num,16);k_strcat(out,num);k_strcat(out," STATESTS=0x");k_itoa(falcon_boot_devices.hda_states,num,16);k_strcat(out,num);}
-        k_strcat(out," | read-only; PCM driver not active");return 0;
+        k_strcat(out," | ");k_strcat(out,hda_pcm_status());return 0;
     }
     if(k_strcmp(cmd,"audioinfo")==0||k_strcmp(cmd,"netcards")==0){
         bool audio=k_strcmp(cmd,"audioinfo")==0;
@@ -1961,7 +1972,7 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
             if((cls>>16)!=(audio?4u:2u))continue;
             count++;if(k_strlen(out)>cap-110)break;
             char number[16];k_itoa(id&65535u,number,16);k_strcat(out,number);k_strcat(out,":");k_itoa(id>>16,number,16);k_strcat(out,number);k_strcat(out," ");
-            const char *kind=audio?((cls>>8)==0x0403u?"HDA (driver needed)":(id==0x24158086u)?"AC97 QEMU PCM (TCG only)":(cls>>8)==0x0401u?"AC97/multimedia audio (driver needed)":"multimedia (probe)"):
+            const char *kind=audio?((cls>>8)==0x0403u?"HDA (verified DMA required)":(id==0x24158086u)?"AC97 QEMU PCM (TCG only)":(cls>>8)==0x0401u?"AC97/multimedia audio (driver needed)":"multimedia (probe)"):
                 (id==0xb72310ecu?(native_net_is_wifi()?"RTL8723BE associated":"RTL8723BE supported"):(id==0x813910ecu?"RTL8139 supported":id==0x10d38086u?"82574L QEMU (TCG only)":((cls>>8)==0x0200u?"Ethernet (driver needed)":"Network (driver needed)")));
             k_strcat(out,kind);k_strcat(out,"\n");
         }
@@ -2001,7 +2012,7 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
             const char *class_name=cls==0x010802u?"NVMe (probe only)":
                 cls==0x010601u?"AHCI (probe only)":
                 cls==0x0C0330u?"xHCI (probe only)":
-                (cls>>8)==0x0403u?"HD Audio (probe only)":(cls>>8)==0x0401u?"AC97/multimedia audio (probe only)":
+                (cls>>8)==0x0403u?"HD Audio (experimental)":(cls>>8)==0x0401u?"AC97/multimedia audio (probe only)":
                 group==1?"Storage":group==2?"Network":
                 group==3?"Display/GPU (GOP only)":group==6?"Bridge":
                 group==12?"Bus/USB":"Other";
@@ -5111,7 +5122,7 @@ static bool media_open_path(const char*p,bool wallpaper){
   k_memset(&mp3_request,0,sizeof mp3_request);mp3_request.magic=FM3_MAGIC;mp3_request.reset=1;
   k_strcpy(media_audio_path,p);media_audio_pos=0;media_audio_wait=false;media_audio_play=true;media_owner=SET.active_user;
   media_video_path[0]=0;media_background=false;
-  media_message="MP3 Layer III | isolated decoder | AC97 QEMU output";
+  media_message="MP3 Layer III | isolated decoder | AC97/HDA output";
   files_action_status="MP3 file opened";apps_open(12);return true;
  }
 #endif
@@ -5119,7 +5130,7 @@ static bool media_open_path(const char*p,bool wallpaper){
   media_mp3=false;media_video_path[0]=0;media_background=false;
   fwav_info info;if(!fwav_parse(media_header,n,len,&info)){files_action_status="Only exact RIFF PCM 48 kHz 16-bit mono/stereo supported";return false;}
   media_audio=info;k_strcpy(media_audio_path,p);media_audio_pos=0;media_audio_wait=false;media_audio_play=true;media_owner=SET.active_user;
-  media_message="WAV PCM | Space pause/resume | AC97 QEMU only";
+  media_message="WAV PCM | Space pause/resume | AC97/HDA output";
   files_action_status="WAV parsed; playback needs admitted AC97";apps_open(12);return true;
  }
  return false;
@@ -6353,7 +6364,7 @@ static void audio_center_input(i32 key){if(key==KEY_F5||key==KEY_ENTER)(void)aud
 static void render_audio_center(i32 x,i32 y,i32 w,i32 h,u32 frame){
  (void)frame;gfx_rect(x+2,y,w-4,h-3,aero_dark()?0x172435u:0xEDF4FCu);
  gfx_text_lg(x+20,y+16,T("Audio Center","Ses Merkezi"),aero_text());
- gfx_text(x+20,y+56,audio_pcm_status(),aero_dim());gfx_text(x+20,y+82,"48 kHz / stereo PCM / AC97 QEMU TCG",aero_text());
+ gfx_text(x+20,y+56,audio_pcm_status(),aero_dim());gfx_text(x+20,y+82,"48 kHz PCM / AC97 virtual / experimental HDA",aero_text());
  aero_card(x+20,y+114,w-40,38,8,false);gfx_text_centered(x+w/2,y+125,T("Play test tone [F5]","Test sesi [F5]"),aero_text());
  i32 mx,my;bool held;mouse_get(&mx,&my,&held);
  if(wm_click_enabled()&&mx>=x+20&&mx<x+w-20&&my>=y+114&&my<y+152){(void)mouse_consume_click();audio_center_input(KEY_F5);return;}
@@ -6361,7 +6372,7 @@ static void render_audio_center(i32 x,i32 y,i32 w,i32 h,u32 frame){
  for(u32 i=0;i<pci_inventory_count()&&row<6;i++){
   u32 cls=pci_inventory_field(i,1),id=pci_inventory_field(i,0);if((cls>>16)!=4u)continue;if(y+205+row*24>y+h-45)break;
   char label[96],num[16];k_itoa(id&65535u,num,16);k_strcpy(label,num);k_strcat(label,":");k_itoa(id>>16,num,16);k_strcat(label,num);
-  k_strcat(label,(cls>>8)==0x0403u?" HDA: detection only":id==0x24158086u?" AC97: virtual PCM test":" Unsupported");
+  k_strcat(label,(cls>>8)==0x0403u?" HDA: experimental PCM candidate":id==0x24158086u?" AC97: virtual PCM test":" Unsupported");
   gfx_text(x+20,y+205+row*24,label,aero_text());row++;
  }if(!row)gfx_text(x+20,y+205,"No PCI audio device",aero_dim());
 }

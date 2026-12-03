@@ -297,3 +297,127 @@ void falcon_uefi_devices_probe(BS*bs,struct falcon_boot_devices*r){
  }
  ((FREE_POOL)bs->f[6])(handles);
 }
+
+// EFI battery charging protocol (Microsoft firmware extension).
+// Only status/information is invoked. No charge control operation.
+typedef struct {void*status,*charge;uint32_t revision,pad;void*info;} BATTERY;
+typedef STATUS (*BAT_STATUS)(BATTERY*,uint32_t*,uint32_t*,int32_t*);
+typedef STATUS (*BAT_INFO)(BATTERY*,uint32_t*,int32_t*,uint32_t*,int32_t*,uint32_t*,uint32_t*);
+typedef STATUS (*LOCATE_PROTOCOL)(const GUID*,void*,void**);
+typedef STATUS (*READ_BLOCKS)(BLOCK_IO*,uint32_t,uint64_t,uint64_t,void*);
+typedef STATUS (*ALLOC_POOL)(uint32_t,uint64_t,void**);
+static const GUID bat_id=GUID_VAL(0x840cb643,0x8198,0x428a,0xa8,0xb3,0xa0,0x72,0xce,0x57,0xcd,0xb9);
+static void battery_snapshot(BS*bs,struct falcon_boot_telemetry*t){
+ BATTERY*b=0;
+ if(((LOCATE_PROTOCOL)bs->f[37])(&bat_id,0,(void**)&b)||!b)return;
+ uint32_t pct=0xffffffffu,mv=0,cap=0,usbv=0,usbc=0;int32_t cur=(int32_t)0x80000000u,temp=0;
+ STATUS result=1;
+ if(b->revision>=0x00010002u&&b->info)result=((BAT_INFO)b->info)(b,&pct,&cur,&mv,&temp,&usbv,&usbc);
+ else if(b->revision==0x00010001u&&b->status)result=((BAT_STATUS)b->status)(b,&pct,&cap,&cur);
+ if(!result&&pct<=100u){t->battery_flags=FALCON_BAT_VALID;t->battery_percent=pct;t->battery_current=(uint32_t)cur;t->battery_mv=mv;}
+}
+static uint32_t gpt_crc(const uint8_t*p,uint32_t n){
+ uint32_t crc=0xffffffffu;for(uint32_t j=0;j<n;j++){uint8_t b=(j>=16u&&j<20u)?0:p[j];crc^=b;for(unsigned k=0;k<8;k++)crc=(crc>>1)^(0xedb88320u&((uint32_t)0-(crc&1u)));}return ~crc;
+}
+static uint32_t read_disk_headers(BS*bs,BLOCK_IO*b){
+ const BLOCK_MEDIA*m=b->media;if(!m||!m->present||m->partition||!b->read||m->block<512||m->block>65536||m->last<1)return 0;
+ uint32_t alignment=m->align;if(alignment<8)alignment=8;if(alignment>65536||(alignment&(alignment-1u)))return 0;
+ void*pool=0;if(((ALLOC_POOL)bs->f[5])(4,(uint64_t)m->block+alignment,&pool)||!pool)return 0;
+ uint8_t*p=(void*)(((uintptr_t)pool+alignment-1u)&~(uintptr_t)(alignment-1u));uint32_t flags=0;
+ if(!((READ_BLOCKS)b->read)(b,m->id,0,m->block,p)){
+  flags=FALCON_STORAGE_READ;if(p[510]==0x55&&p[511]==0xaa)flags|=FALCON_STORAGE_MBR;
+  if(!((READ_BLOCKS)b->read)(b,m->id,1,m->block,p)&&equal_bytes(p,"EFI PART",8)){
+   uint32_t header=get32(p+12);
+   if(header>=92&&header<=m->block&&get64(p+24)==1&&get64(p+32)<=m->last&&gpt_crc(p,header)==get32(p+16))flags|=FALCON_STORAGE_GPT;
+  }
+ }
+ ((FREE_POOL)bs->f[6])(pool);return flags;
+}
+void falcon_uefi_telemetry_probe(BS*bs,struct falcon_boot_telemetry*t){
+ clear(t,sizeof *t);t->tag.type=FALCON_BOOT_TAG_TELEMETRY;t->tag.size=sizeof *t;t->version=1;if(!bs)return;
+ battery_snapshot(bs,t);
+ uint64_t n=0;HANDLE*handles=0;
+ if(!((LOCATE_HANDLES)bs->f[36])(2,&pci_id,0,&n,&handles)&&handles){
+  for(uint64_t k=0;k<n&&k<4096;k++){
+   PCI_IO*p=0;uint32_t id,cls;
+   if(((HANDLE_PROTOCOL)bs->f[16])(handles[k],&pci_id,(void**)&p)||!p||!config32(p,0,&id)||!config32(p,8,&cls))continue;
+   if(falcon_vmd_id(id))t->vmd_count++;
+   if((cls>>8)!=0x010802u||t->endpoint_count>=FALCON_VMD_MAX)continue;
+   uint64_t seg,bus,dev,fn;if(((GET_LOCATION)p->f[14])(p,&seg,&bus,&dev,&fn)||seg>65535||bus>255||dev>31||fn>7)continue;
+   t->endpoint[t->endpoint_count++]=(struct falcon_vmd_endpoint){id,(uint32_t)((bus<<16)|(dev<<8)|fn),(uint32_t)seg,cls>>8};
+  }
+  ((FREE_POOL)bs->f[6])(handles);
+ }
+ n=0;handles=0;
+ if(!((LOCATE_HANDLES)bs->f[36])(2,&block_id,0,&n,&handles)&&handles){
+  uint32_t index=0;
+  for(uint64_t k=0;k<n&&k<512&&index<FALCON_DISKS;k++){
+   BLOCK_IO*b=0;if(((HANDLE_PROTOCOL)bs->f[16])(handles[k],&block_id,(void**)&b)||!b||!b->media)continue;
+   const BLOCK_MEDIA*m=b->media;
+   if(!m->present||m->partition||!m->block||m->last==UINT64_MAX||m->last+1u>UINT64_MAX/m->block)continue;
+   struct falcon_boot_disk d={(m->last+1u)*m->block,m->block,storage_path_kind(bs,handles[k]),(m->removable?FALCON_DISK_REMOVABLE:0)|(m->readonly?FALCON_DISK_READONLY:0),m->id};
+   if(falcon_disk_valid(&d)){t->disk_read_flags[index++]=read_disk_headers(bs,b);}
+  }
+  ((FREE_POOL)bs->f[6])(handles);
+ }
+}
+
+/* Retain only a firmware-allocated, identity-mapped common buffer. */
+static void hda_clear_record(struct falcon_hda_dma*r){
+ clear(r,sizeof *r);r->tag.type=FALCON_BOOT_TAG_HDA;r->tag.size=sizeof *r;r->version=1;
+}
+void falcon_uefi_hda_alloc(BS*bs,struct falcon_hda_dma*r){
+ hda_clear_record(r);if(!bs)return;
+ uint64_t n=0;HANDLE*handles=0;if(((LOCATE_HANDLES)bs->f[36])(2,&pci_id,0,&n,&handles)||!handles)return;
+ PCI_IO*p=0;uint32_t id=0,cmd=0,bdf=0;
+ for(uint64_t i=0;i<n&&i<4096;i++){
+  PCI_IO*q=0;uint32_t ident,cls,c;
+  if(((HANDLE_PROTOCOL)bs->f[16])(handles[i],&pci_id,(void**)&q)||!q||!config32(q,0,&ident)||!config32(q,8,&cls)||(cls>>16)!=0x0403u)continue;
+  if(p){p=0;break;}uint64_t seg,bus,dev,fn;
+  if(!config32(q,4,&c)||((GET_LOCATION)q->f[14])(q,&seg,&bus,&dev,&fn)||seg||bus>255||dev>31||fn>7)continue;
+  p=q;id=ident;cmd=c;bdf=(uint32_t)((bus<<16)|(dev<<8)|fn);
+ }
+ if(!p||(cmd&4u)||!(cmd&2u)||pm_state(p)!=0)goto done;
+ uint32_t low=0,high=0;if(!config32(p,0x10,&low)||!low||low==0xffffffffu||(low&1u))goto done;
+ if((low&6u)==4u&&!config32(p,0x14,&high))goto done;
+ uint64_t bar=((uint64_t)high<<32)|(low&~15u),supported=0;void*res=0;
+ if(((GET_BAR)p->f[16])(p,0,&supported,&res)||!res)goto done;
+ const uint8_t*q=res;uint64_t len=0;
+ if(q[0]==0x8a&&q[1]==0x2b&&q[2]==0&&q[3]==0&&get64(q+14)==bar&&!get64(q+30))len=get64(q+38);
+ ((FREE_POOL)bs->f[6])(res);
+ if(bar<0x10000000ull||bar>=0x100000000ull||(bar&4095u)||len<4096u||len>0x200000u||len>0x100000000ull-bar||((bar&0x1fffffu)+len)>0x200000u)goto done;
+ void*cpu=0,*map=0;uint64_t bytes=FALCON_HDA_DMA_BYTES,device=0;
+ if(((ALLOC_DMA)p->f[11])(p,0,4,32,&cpu,0)||!cpu)goto done;
+ if(((MAP_DMA)p->f[9])(p,2,cpu,&bytes,&device,&map)){((FREE_DMA)p->f[12])(p,32,cpu);goto done;}
+ if(((UNMAP_DMA)p->f[10])(p,map))goto done; /* no live mapping token */
+ uint64_t phys=(uint64_t)(uintptr_t)cpu;
+ if(phys!=device||bytes!=FALCON_HDA_DMA_BYTES||phys<0x100000u||(phys&4095u)||phys>0x100000000ull-bytes){((FREE_DMA)p->f[12])(p,32,cpu);goto done;}
+ clear(cpu,bytes);r->id=id;r->bdf=bdf;r->bar=bar;r->bar_bytes=len;r->dma=phys;r->dma_bytes=(uint32_t)bytes;
+done: ((FREE_POOL)bs->f[6])(handles);
+}
+static int hda_map_uc(const uint8_t*map,uint64_t bytes,uint64_t stride,uint64_t tables,uint64_t base){
+ if(base<0x100000u||base>=0x100000000ull)return 0;
+ uint64_t lo=base&~0x1fffffull,hi=lo+0x200000ull;
+ for(uint64_t at=0;at<bytes;at+=stride){
+  const MEMDESC*d=(const MEMDESC*)(map+at);
+  if(d->pages>UINT64_MAX/4096u||d->physical>UINT64_MAX-d->pages*4096u)return 0;
+  if(d->physical<hi&&lo<d->physical+d->pages*4096u&&d->type!=0&&d->type!=11)return 0;
+ }
+ uint64_t*pd=(uint64_t*)(uintptr_t)(tables+8192u+(lo>>30)*4096u);
+ unsigned slot=(unsigned)((lo>>21)&511u);if(pd[slot]!=(lo|0x83u)&&pd[slot]!=(lo|0x9bu))return 0;
+ pd[slot]=lo|0x9bu;return 1;
+}
+void falcon_uefi_hda_admit(ST*st,const uint8_t*map,uint64_t bytes,uint64_t stride,uint64_t tables,struct falcon_hda_dma*r){
+ if(!r->dma||!tables||tables>=0x100000000ull-24576||stride<sizeof(MEMDESC)||bytes%stride){hda_clear_record(r);return;}
+ struct falcon_wifi_boot_record topology={0};
+ if(dma_topology(st,map,bytes,stride,&topology)!=1||topology.dmar_count>FALCON_HDA_DMAR_MAX){hda_clear_record(r);return;}
+ uint32_t eax=1,b,c,d;__asm__ volatile("cpuid":"+a"(eax),"=b"(b),"=c"(c),"=d"(d));if(!(d&(1u<<16))){hda_clear_record(r);return;}
+ uint32_t lo,hi;__asm__ volatile("rdmsr":"=a"(lo),"=d"(hi):"c"(0x277u));(void)hi;
+ if((lo>>24)!=0||!hda_map_uc(map,bytes,stride,tables,r->bar)){hda_clear_record(r);return;}
+ for(uint32_t j=0;j<topology.dmar_count;j++){
+  if(!hda_map_uc(map,bytes,stride,tables,topology.dmar_units[j])){hda_clear_record(r);return;}
+  r->dmar[j]=topology.dmar_units[j];
+ }
+ r->dmar_count=topology.dmar_count;r->flags=FALCON_HDA_DIRECT;
+ if(!falcon_hda_valid(r))hda_clear_record(r);
+}
