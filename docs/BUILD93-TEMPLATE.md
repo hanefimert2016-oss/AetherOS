@@ -1,0 +1,3 @@
+# Build 93: real template and fragment DOM
+
+Build 92 passed all FalconOS website CSS and JS counters and native TLS fetch. The three GitHub roots failed in task-list template initialization (`template.content.appendChild`). Build 93 adds separate inert template content, nested SVG nodes, bounded fragment parsing, real text/comment nodes, deep clone/import, fragment child transfer and namespaced attribute support. New host regression covers the same template/SVG tree and verifies cloning and text handling. Native renderer structural mutation and persistent page runtime are still incomplete; detached markup is inert and does not execute scripts. Strict live gates remain unchanged. No YouTube playback work yet.
