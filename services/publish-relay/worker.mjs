@@ -80,6 +80,39 @@ async function step(label,fn){
     const err=new Error("service-stage");err.stage=label;throw err;
   }
 }
+// Use the documented Workers FormData Siteverify transport. Never follow
+// redirects with a secret, and never accept a failed/mismatched challenge.
+const VERIFY_CODES=new Set(["missing-input-secret","invalid-input-secret","missing-input-response","invalid-input-response","bad-request","timeout-or-duplicate","internal-error"]);
+async function verifyTurnstile(env,fetcher,token,ip){
+  const secret=typeof env.TURNSTILE_SECRET==="string"?env.TURNSTILE_SECRET.trim():"";
+  if(!secret)return {failure:"turnstile-config",status:503};
+  const data=new FormData();
+  data.append("secret",secret);
+  data.append("response",token);
+  data.append("remoteip",ip);
+  let response;
+  try{
+    response=await fetcher("https://challenges.cloudflare.com/turnstile/v0/siteverify",{method:"POST",body:data,redirect:"manual"});
+  }catch(e){
+    console.error("falconos-publish","siteverify-fetch",e instanceof TypeError?"type":"operation");
+    return {failure:"turnstile-network",status:503};
+  }
+  const upstream=response.status;
+  if(upstream>=300&&upstream<400)return {failure:"turnstile-redirect",status:503,upstream};
+  let check;
+  try{check=await response.json();}catch{return {failure:"turnstile-response",status:503,upstream};}
+  if(!check||typeof check.success!=="boolean")return {failure:"turnstile-response",status:503,upstream};
+  const codes=Array.isArray(check["error-codes"])?check["error-codes"].filter(x=>VERIFY_CODES.has(x)).slice(0,7):[];
+  if(codes.includes("invalid-input-secret")||codes.includes("missing-input-secret"))return {failure:"turnstile-config",status:503,upstream,codes};
+  if(codes.includes("internal-error")||codes.includes("bad-request"))return {failure:"turnstile-upstream",status:503,upstream,codes};
+  if(!check.success){
+    if(!response.ok&&!codes.includes("invalid-input-response")&&!codes.includes("timeout-or-duplicate")&&!codes.includes("missing-input-response"))return {failure:"turnstile-upstream",status:503,upstream,codes};
+    return {failure:"verification failed",status:403,codes};
+  }
+  if(!response.ok)return {failure:"turnstile-upstream",status:503,upstream,codes};
+  if(check.hostname!==env.PUBLISH_HOST||check.action!=="publish")return {failure:"verification failed",status:403,codes:[]};
+  return {verified:true};
+}
 async function handle(request,env,fetcher){
   const url=new URL(request.url);
   if(url.hostname!==env.PUBLISH_HOST)return json(404,{error:"unknown host"});
@@ -87,7 +120,7 @@ async function handle(request,env,fetcher){
     const configured=!!(env.DB&&env.GITHUB_TOKEN&&env.TURNSTILE_SECRET&&env.IP_HASH_SECRET&&/^[A-Za-z0-9_-]{10,100}$/.test(env.TURNSTILE_SITE_KEY||""));
     if(!configured)return json(503,{status:"setup-required"});
     const r=await env.DB.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('codes','quota','submissions')").first();
-    return r?.n===3?json(200,{status:"ready",revision:"form-d1-v2"}):json(503,{status:"database-unavailable"});
+    return r?.n===3?json(200,{status:"ready",revision:"siteverify-form-v3"}):json(503,{status:"database-unavailable"});
   }
   if(!env.DB||!env.GITHUB_TOKEN||!env.TURNSTILE_SECRET||!env.IP_HASH_SECRET)return json(503,{error:"not configured"});
   if(request.method==="GET"&&url.pathname==="/")return page(env);
@@ -105,16 +138,15 @@ async function handle(request,env,fetcher){
     const token=form.get("cf-turnstile-response");
     if(!token||token.length>2048||form.getAll("cf-turnstile-response").length!==1)return json(400,{error:"verification required"});
     if(!await step("code-quota",()=>quota(env.DB,"code-attempt:"+day+":"+iphash,12,day)))return json(429,{error:"limit"});
-    const check=await step("turnstile-verify",async()=>{
-      const verified=await fetcher("https://challenges.cloudflare.com/turnstile/v0/siteverify",{
-        method:"POST",redirect:"error",headers:{"content-type":"application/json"},
-        body:JSON.stringify({secret:env.TURNSTILE_SECRET,response:token,remoteip:ip}),
-        signal:AbortSignal.timeout(10000)
-      });
-      if(!verified.ok)throw Error("siteverify-status");
-      return verified.json();
-    });
-    if(check.success!==true||check.hostname!==env.PUBLISH_HOST||check.action!=="publish")return json(403,{error:"verification failed"});
+    const check=await verifyTurnstile(env,fetcher,token,ip);
+    if(!check.verified){
+      if(check.status===403)return json(403,{error:"verification failed",codes:check.codes||[]});
+      const detail={error:"review service unavailable",stage:check.failure};
+      if(Number.isInteger(check.upstream))detail.upstream=check.upstream;
+      if(check.codes?.length)detail.codes=check.codes;
+      console.error("falconos-publish",JSON.stringify(detail));
+      return json(503,detail);
+    }
     if(!await step("issue-quota",()=>quota(env.DB,"codes:"+day+":"+iphash,3,day))||!await step("issue-quota",()=>quota(env.DB,"codes-global:"+day,100,day)))return json(429,{error:"limit"});
     const code="fp_"+hex(crypto.getRandomValues(new Uint8Array(16)));
     const hash=await sha(code);

@@ -40,7 +40,7 @@ test("HTML form policy permits same-origin POST, rejects null and foreign origin
  const env={PUBLISH_HOST:"publish.falconos.tech",DB,GITHUB_TOKEN:"fixture",TURNSTILE_SECRET:"fixture",IP_HASH_SECRET:"fixture",TURNSTILE_SITE_KEY:"fixture_site_key"};
  const w=createWorker(async(url,options)=>{
    checked++;assert.equal(url,"https://challenges.cloudflare.com/turnstile/v0/siteverify");
-   assert.equal(JSON.parse(options.body).response,"fixture-challenge");
+   assert.equal(options.body.get("response"),"fixture-challenge");
    return new Response(JSON.stringify({success:true,hostname:env.PUBLISH_HOST,action:"publish"}),{status:200});
  });
  const get=await w.fetch(new Request(origin+"/"),env);
@@ -69,7 +69,7 @@ test("real SQLite-backed form and review: quotas, challenge rejection, hashed on
  let githubCalls=0;
  const w=createWorker(async(url,options)=>{
   if(url==="https://challenges.cloudflare.com/turnstile/v0/siteverify"){
-   const token=JSON.parse(options.body).response;
+   const token=options.body.get("response");
    return new Response(JSON.stringify(token==="valid"?{success:true,hostname:env.PUBLISH_HOST,action:"publish"}:{success:false}),{status:200});
   }
   githubCalls++;assert.equal(url,"https://api.github.com/repos/hanefimert2016-oss/FalconOS-Marketplace/issues");return new Response('{"number":1}',{status:201});
@@ -88,4 +88,39 @@ test("real SQLite-backed form and review: quotas, challenge rejection, hashed on
  assert.equal((await w.fetch(await submit(),env)).status,201);
  assert.equal((await w.fetch(await submit(),env)).status,401);assert.equal(githubCalls,1);
  db.close();
+});
+
+test("Siteverify production transport fails closed and reports safe diagnostics",async()=>{
+ const origin="https://publish.falconos.tech";
+ let created=0;
+ const DB={prepare(sql){return {bind(){return {async run(){if(sql.startsWith("INSERT INTO codes"))created++;return {success:true,meta:{changes:1}};}};}};}};
+ const env={PUBLISH_HOST:"publish.falconos.tech",DB,GITHUB_TOKEN:"fixture",TURNSTILE_SECRET:" fixture-secret ",IP_HASH_SECRET:"fixture",TURNSTILE_SITE_KEY:"fixture_site_key"};
+ const make=()=>new Request(origin+"/code",{method:"POST",headers:{"CF-Connecting-IP":"192.0.2.1",origin,"content-type":"application/x-www-form-urlencoded"},body:"cf-turnstile-response=fixture-challenge"});
+ const scenarios=[
+  {status:400,body:{success:false,"error-codes":["invalid-input-response"]},expected:403},
+  {status:200,body:{success:false,"error-codes":["invalid-input-secret","DO_NOT_ECHO"]},expected:503,stage:"turnstile-config"},
+  {status:200,body:{success:false,"error-codes":["internal-error"]},expected:503,stage:"turnstile-upstream"},
+  {status:302,body:{success:false},expected:503,stage:"turnstile-redirect"},
+  {status:200,body:{success:true,hostname:"evil.example",action:"publish"},expected:403},
+  {status:200,body:{success:true,hostname:env.PUBLISH_HOST,action:"login"},expected:403},
+  {network:true,expected:503,stage:"turnstile-network"},
+  {status:200,text:"not json",expected:503,stage:"turnstile-response"}
+ ];
+ for(const x of scenarios){
+  const w=createWorker(async(url,opts)=>{
+   assert.equal(url,"https://challenges.cloudflare.com/turnstile/v0/siteverify");
+   assert.equal(opts.method,"POST");
+   assert.equal(opts.redirect,"manual");
+   assert(opts.body instanceof FormData);
+   assert.equal(opts.body.get("secret"),"fixture-secret");
+   assert.equal(opts.body.get("response"),"fixture-challenge");
+   if(x.network)throw new TypeError("simulated secret-bearing upstream error");
+   return new Response(x.text||JSON.stringify(x.body),{status:x.status});
+  });
+  const r=await w.fetch(make(),env);
+  assert.equal(r.status,x.expected);
+  const raw=await r.text();assert(!raw.includes("fixture-secret")&&!raw.includes("DO_NOT_ECHO"));
+  if(x.stage)assert.equal(JSON.parse(raw).stage,x.stage);
+ }
+ assert.equal(created,0);
 });

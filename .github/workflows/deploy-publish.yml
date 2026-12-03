@@ -56,14 +56,14 @@ jobs:
           if(page.status!==200||page.headers.get("referrer-policy")!=="same-origin"||!(await page.text()).includes('action="/code"'))throw Error("Live form is not ready");
           const health=await fetch(origin+"/healthz",opts);
           const state=await health.json();
-          if(health.status!==200||state.status!=="ready"||state.revision!=="form-d1-v2")throw Error("Live service configuration incomplete or stale deployment");
+          if(health.status!==200||state.status!=="ready"||state.revision!=="siteverify-form-v3")throw Error("Live service configuration incomplete or stale deployment");
           for(const value of ["null","https://invalid.example",origin]){
             const response=await fetch(origin+"/code",{...opts,method:"POST",headers:{"origin":value,"content-type":"application/x-www-form-urlencoded"},body:""});
             const expected=value===origin?400:403;
             if(response.status!==expected)throw Error("Unexpected live form guard status: "+response.status);
           }
-          const invalid=await fetch(origin+"/code",{...opts,method:"POST",headers:{"origin":origin,"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({"cf-turnstile-response":"invalid-deployment-probe"})});
+          const invalid=await fetch(origin+"/code",{...opts,method:"POST",headers:{"origin":origin,"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({"cf-turnstile-response":"XXXX.DUMMY.TOKEN.XXXX"})});
           const result=await invalid.json();
-          if(invalid.status!==403||result.error!=="verification failed")throw Error("Live D1/Siteverify probe failed: HTTP "+invalid.status+" / "+(result.stage||result.error||"unknown"));
+          if(invalid.status!==403||result.error!=="verification failed"||!result.codes?.includes("invalid-input-response"))throw Error("Live D1/Siteverify probe failed: HTTP "+invalid.status+" / "+JSON.stringify(result));
           console.log("PASS: live same-origin form, actual D1 quota write and real Siteverify rejection of invalid challenge. No code or GitHub issue created.");
           JS
