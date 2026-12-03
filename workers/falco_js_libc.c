@@ -18,6 +18,7 @@ typedef struct block {size_t size;struct block*next,*prev;struct block*free_next
 #define BINS 24u
 static block*head,*bins[BINS];
 static const fj_input*input=(const fj_input*)(uintptr_t)(FI_BASE+FJ_INPUT);
+static size_t heap_capacity(void){return fj_native_heap_bytes();}
 _Static_assert(sizeof(block)%16u==0,"heap alignment");
 static unsigned bin_index(size_t n){
  unsigned i=0;for(n>>=4;n>1&&i+1<BINS;n>>=1)i++;return i;
@@ -35,12 +36,12 @@ static void unlink_free(block*b){
 }
 static void init(void){
  if(head)return;
- head=(block*)(uintptr_t)(FI_BASE+FI_WORK);head->size=FJ_WORK_BYTES-sizeof(block);
+ head=(block*)(uintptr_t)(FI_BASE+FJ_HEAP_BASE);head->size=heap_capacity()-sizeof(block);
  head->magic=MAGIC;head->next=head->prev=NULL;insert_free(head);
 }
 static block*checked(void*p){
  uintptr_t v=(uintptr_t)p;
- if(v<FI_BASE+FI_WORK+sizeof(block)||v>=FI_BASE+FI_WORK+FJ_WORK_BYTES||(v&15))abort();
+ if(v<FI_BASE+FJ_HEAP_BASE+sizeof(block)||v>=FI_BASE+FJ_HEAP_BASE+heap_capacity()||(v&15))abort();
  block*b=(block*)p-1;if(b->magic!=MAGIC||b->free)abort();return b;
 }
 static void split(block*b,size_t n){
@@ -55,7 +56,7 @@ static void merge_next(block*b){
  if(b->next)b->next->prev=b;r->magic=0;
 }
 void*malloc(size_t n){
- if(!n)n=1;if(n>FJ_WORK_BYTES-2*sizeof(block))return NULL;
+ if(!n)n=1;size_t cap=heap_capacity();if(cap<2*sizeof(block)||n>cap-2*sizeof(block))return NULL;
  n=(n+15u)&~(size_t)15u;init();
  for(unsigned i=bin_index(n);i<BINS;i++)for(block*b=bins[i];b;b=b->free_next)if(b->size>=n){
     unlink_free(b);split(b,n);return b+1;
@@ -70,12 +71,14 @@ void free(void*p){
 void*calloc(size_t n,size_t sz){if(sz&&n>SIZE_MAX/sz)return NULL;size_t bytes=n*sz;void*p=malloc(bytes);if(p)memset(p,0,bytes);return p;}
 void*realloc(void*p,size_t n){
  if(!p)return malloc(n);if(!n){free(p);return NULL;}
- if(n>FJ_WORK_BYTES-2*sizeof(block))return NULL;n=(n+15u)&~(size_t)15u;
+ size_t cap=heap_capacity();if(cap<2*sizeof(block)||n>cap-2*sizeof(block))return NULL;n=(n+15u)&~(size_t)15u;
  block*b=checked(p);if(n<=b->size)return p;
  if(b->next&&b->next->free&&b->size+sizeof(block)+b->next->size>=n){merge_next(b);split(b,n);return p;}
  void*r=malloc(n);if(!r)return NULL;memcpy(r,p,b->size);free(p);return r;
 }
 size_t malloc_usable_size(void*p){return p?checked(p)->size:0;}
+
+#ifndef FALCO_HEAP_TEST
 /* Read-only 100 Hz guest monotonic clock. No pointers or new privileged
  * access are exposed to untrusted JavaScript. */
 static uint64_t uptime_ms(void){
@@ -106,3 +109,4 @@ int fputc(int c,FILE*f){(void)f;return c;}
 void abort(void){__asm__ volatile("ud2");__builtin_unreachable();}
 void _Exit(int n){(void)n;abort();}
 void exit(int n){(void)n;abort();}
+#endif

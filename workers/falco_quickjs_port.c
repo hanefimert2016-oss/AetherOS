@@ -283,13 +283,19 @@ static int row_int(JSContext*c,JSValueConst row,unsigned index,int32_t*out){JSVa
 static int eval_graph(page*p,const char*source,size_t size,int module,const char*name,const fj_input*in,fj_output*out){
  if(!p||p->count>MAX_DOM||!source||size>(in?FJ_MODULE_POOL:MAX_SOURCE))return 0;
  if(out){out->failure=1;out->detail[0]=0;out->missing[0]=0;out->fetch_pending=0;}
+#ifdef FALCO_JS_NATIVE
+ unsigned work_bytes=fj_native_heap_bytes();
+#else
+ unsigned work_bytes=fj_select_heap((unsigned long long)FJ_MAX_ARENA+32u*FJ_MIB,(unsigned)size+(in?in->pool_used:0));
+#endif
+ if(!work_bytes)return 0;
  JSRuntime*rt=JS_NewRuntime();if(!rt)return 0;
  /* Immutable source spans live until this runtime is freed. */
  extern void JS_FalcoRegisterSource(JSRuntime*,const char*,size_t);
  JS_FalcoRegisterSource(rt,bootstrap,sizeof bootstrap-1);
  JS_FalcoRegisterSource(rt,source,size);
  if(in&&in->pool_used<=FJ_MODULE_POOL)JS_FalcoRegisterSource(rt,in->pool,in->pool_used);
- JS_SetMemoryLimit(rt,44u*1024u*1024u);JS_SetGCThreshold(rt,4u*1024u*1024u);JS_SetMaxStackSize(rt,512u*1024u);
+ JS_SetMemoryLimit(rt,FJ_MEMORY_LIMIT(work_bytes));JS_SetGCThreshold(rt,4u*1024u*1024u);JS_SetMaxStackSize(rt,512u*1024u);
  quota q={1500};JS_SetInterruptHandler(rt,interrupted,&q);
  JSContext*c=JS_NewContext(rt);if(!c){JS_FreeRuntime(rt);return 0;}
  graph_ctx graph={in,out,JS_UNDEFINED};JS_SetContextOpaque(c,&graph);
@@ -565,6 +571,9 @@ int main(int argc,char**argv){
  const char source_probe[]="const outer = function outer(x) { return () => x + 1; };const inner=outer(4);if(outer.toString()!=='function outer(x) { return () => x + 1; }'||inner.toString()!=='() => x + 1'||inner()!==5)throw Error('borrowed nested source');class TestSource { method() { return 7; } }if(TestSource.toString()!=='class TestSource { method() { return 7; } }'||new TestSource().method()!==7)throw Error('borrowed class source');const generated=new Function('x','return x + 2;');const dynamic=eval('(function owned() { return 11; })');if(generated(3)!==5||!generated.toString().includes('return x + 2;')||dynamic.toString()!=='function owned() { return 11; }'||dynamic()!==11)throw Error('owned dynamic source');";
  if(!eval_graph(&p,source_probe,sizeof source_probe-1,1,in.root,&in,&out)){fprintf(stderr,"source lifetime test failed: %u %s\n",out.failure,out.detail);return 1;}
  puts("PASS borrowed immutable function source, nested arrows/classes and owned dynamic eval/Function");
+ const char ram_probe[]="const a=new Uint8Array(96*1024*1024);for(let i=0;i<a.length;i+=4096)a[i]=37;a[a.length-1]=51;if(a[0]!==37||a[a.length-1]!==51)throw Error('expanded heap');";
+ if(!eval_graph(&p,ram_probe,sizeof ram_probe-1,1,in.root,&in,&out)){fprintf(stderr,"expanded memory test failed: %u %s\n",out.failure,out.detail);return 1;}
+ puts("PASS adaptive JavaScript heap: 96 MiB touched typed array above former 44 MiB limit");
  const char stress[]="let n=0;for(let i=0;i<120;i++){n+=document.querySelectorAll(\"div.content.item\").length;n+=document.querySelectorAll(\".item, button\").length;n+=document.querySelector(\"#node-2047\")?1:0;}if(n!==120*(2048*2+1))throw Error(\"selector workload count\");document.getElementById(\"node-0\").textContent=String(n);";
  uint64_t stress_start=monotonic_ms();if(!eval_graph(&heavy,stress,sizeof stress-1,1,in.root,&in,&out)){fprintf(stderr,"selector workload failed: %u %s\n",out.failure,out.detail);return 1;}
  printf("PASS 2048-node repeated selector workload: %llu ms\n",(unsigned long long)(monotonic_ms()-stress_start));

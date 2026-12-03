@@ -12,11 +12,38 @@
 #define FJ_FETCH_POOL (512u*1024u)
 #define FJ_CONTENT_TYPE 128u
 #define FJ_FAILED 0x464a4641u
-#define FJ_ARENA (68u*1024u*1024u)
-#define FJ_WORK_BYTES (48u*1024u*1024u)
-#define FJ_INPUT (FI_WORK+FJ_WORK_BYTES)
-#define FJ_OUTPUT (64u*1024u*1024u)
-#define FJ_STACK (67u*1024u*1024u)
+/* Fixed read-only IPC followed by a RAM-sized private heap and guarded stack. */
+#define FJ_MIB (1024u*1024u)
+#define FJ_INPUT FI_WORK
+#define FJ_OUTPUT (16u*FJ_MIB)
+#define FJ_HEAP_BASE (18u*FJ_MIB)
+#define FJ_HEAP_CONFIG (FJ_TLS+2048u)
+#define FJ_MIN_WORK_BYTES (48u*FJ_MIB)
+#define FJ_MAX_WORK_BYTES (384u*FJ_MIB)
+#define FJ_STACK_FOR(heap) (FJ_HEAP_BASE+(heap)+FJ_MIB)
+#define FJ_ARENA_FOR(heap) (FJ_STACK_FOR(heap)+FJ_MIB)
+#define FJ_MAX_ARENA FJ_ARENA_FOR(FJ_MAX_WORK_BYTES)
+#define FJ_MEMORY_LIMIT(heap) ((heap)-(heap)/16u-FJ_MIB)
+static inline int fj_valid_heap(unsigned bytes){
+    return bytes>=FJ_MIN_WORK_BYTES&&bytes<=FJ_MAX_WORK_BYTES&&!(bytes%(2u*FJ_MIB));
+}
+/* Reserve at least 32 MiB of contiguous free space when possible. Larger
+ * module graphs get larger tiers; tiny scripts avoid needless RAM wipes. */
+static inline unsigned fj_select_heap(unsigned long long available,unsigned source_bytes){
+    const unsigned tiers[]={384u,256u,192u,128u,96u,64u,48u};
+    unsigned wanted=source_bytes>=3u*FJ_MIB?384u:source_bytes>=FJ_MIB?256u:128u;
+    for(unsigned i=0;i<sizeof tiers/sizeof tiers[0];i++){
+        unsigned heap=tiers[i]*FJ_MIB;
+        if(tiers[i]<=wanted&&available>=FJ_ARENA_FOR(heap)+(tiers[i]==48u?0u:32u*FJ_MIB))return heap;
+    }
+    return 0;
+}
+#ifdef FALCO_JS_NATIVE
+static inline unsigned fj_native_heap_bytes(void){
+    unsigned bytes=*(const volatile unsigned*)(FI_BASE+FJ_HEAP_CONFIG);
+    return fj_valid_heap(bytes)?bytes:0;
+}
+#endif
 #define FJ_DETAIL 768u
 #define FJ_MODULES 120u
 #define FJ_MODULE_URL 2048u
