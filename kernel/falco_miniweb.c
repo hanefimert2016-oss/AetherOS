@@ -1094,19 +1094,23 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         }
         const char*src=scripts[j];u32 n=sizes[j];
 #ifdef FALCON_QUICKJS_WORKER
-        if(modules[j]||(sources[j][0]&&module_base&&module_load)){
-            /* External classic and module scripts use the authenticated
-             * QuickJS broker. Legacy inline event scripts retain their VM. */
+        if(modules[j]||(module_base&&module_load)){
+            /* Native HTTPS inline and external scripts use QuickJS.
+             * Non-network legacy documents retain their click-state VM. */
             bool ok=module_base&&module_load?fmw_quickjs_graph(page,module_base,sources[j],src,n,integrities[j],module_load,module_ctx,modules[j]!=0):
                 !sources[j][0]&&fmw_quickjs_module(page,src,n);
-            if(!ok){if(modules[j])page->module_scripts++;else page->js_errors++;}
+            if(!ok){if(modules[j])page->module_scripts++;else page->js_errors++;
+#ifdef FALCON_QEMU_BROWSER_TEST
+                const char*tag="\nFALCO:SCRIPT-FAILED index=";while(*tag)outb(0xe9,(u8)*tag++);char number[16];k_itoa((i32)j,number,10);for(u32 k=0;number[k];k++)outb(0xe9,(u8)number[k]);
+                tag=sources[j][0]?" external\n":" inline\n";while(*tag)outb(0xe9,(u8)*tag++);
+#endif
+            }
             continue;
         }
 #endif
         if(sources[j][0]){i32 got=load_resource(page,load,ctx,sources[j],true);if(got<0)continue;src=external_text;n=(u32)got;}
 #ifdef FALCON_QUICKJS_WORKER
-        /* Preserve legacy click state and functions for ordinary scripts.
-         * Explicit modules use isolated ECMAScript instead. */
+        /* Preserve legacy click state for non-network documents. */
 #endif
         page->js_mutations+=fmw_js_run(page,src,n);
     }

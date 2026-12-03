@@ -246,7 +246,8 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
             result["script_errors"]=dict(zip(("css","js","modules"),map(int,script_match.groups()))) if script_match else None
             result["native_fetch"]="PASS" if "FALCO:LIVE-FETCH-PASS" in raw else "FAIL"
             result["native_fetch_started"]="FALCO:LIVE-FETCH-START" in raw
-            result["native_fetch_details"]=re.findall(r"FALCO:MODULE-DETAIL ([^\r\n]+)",raw)[-12:]
+            result["native_fetch_details"]=re.findall(r"FALCO:MODULE-DETAIL ([^\r\n]+)",raw)[-48:]
+            result["script_failures"]=re.findall(r"FALCO:(?:SCRIPT-FAILED|MODULE-FAIL) ([^\r\n]+)",raw)[-32:]
             print("FALCO NATIVE FETCH",json.dumps({k:v for k,v in result.items() if k.startswith("native_fetch")}))
             result.update(rules=rules,resources=resources,document_background=f"#{bg:06x}",heading_background=f"#{heading_bg:06x}",h1_px=title,h1_opacity=opacity,h1_box=valid,h1_y=y)
             # The live page has a LIGHT document canvas and a DARK hero.
