@@ -1,0 +1,3 @@
+# Build 88: real text encoding
+
+Build 87 passed the AbortSignal, timeout and listener regressions. Three live GitHub modules still failed at the same `new TextEncoder` expression. Build 88 implements UTF-8 TextEncoder and TextDecoder, including encodeInto, streaming partial sequences, BOM and fatal decoding, replacement for malformed UTF-8 and lone UTF-16 surrogates. Adds validated Latin-1 Base64 btoa/atob. The current decoder supports UTF-8 labels only and exposes no network or host capabilities. Regressions check Turkish text, supplementary code points, byte counts, split BOM, malformed bytes and Base64 rejection. The strict real GitHub gate is unchanged. No YouTube work before JavaScript acceptance.
