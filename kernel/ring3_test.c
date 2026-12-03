@@ -210,6 +210,9 @@ static void fpu_end(u64 cr0,u64 cr4){
     __asm__ volatile("fxrstor64 (%0); mov %1,%%cr4; mov %2,%%cr0"::"r"(image_fpu),"r"(cr4),"r"(cr0):"memory");
 }
 typedef bool (*worker_result_fn)(const void*,void*);
+#ifdef FALCON_QUICKJS_WORKER
+#include "../workers/falco_js_abi.h"
+#endif
 static bool worker_run(const u8*start,const u8*end,u32 text_bytes,const void*prefix,u32 prefix_size,const void*data,u32 bytes,u32 output_size,u64 fs_base,worker_result_fn read_result,void*ctx){
     u32 input_cap=sizeof(fi_input);
 #ifdef FALCON_QUICKJS_WORKER
@@ -309,7 +312,6 @@ bool falco_aac_isolated(const faac_request*r,const u8*p,faac_result*out){
  return worker_run(_binary_falco_image_worker_bin_start,_binary_falco_image_worker_bin_end,FI_TEXT,r,sizeof *r,p,r->bytes,sizeof *out,0,read_aac,out)&&out->consumed<=r->bytes;
 }
 #ifdef FALCON_QUICKJS_WORKER
-#include "../workers/falco_js_abi.h"
 extern const u8 _binary_falco_js_worker_bin_start[],_binary_falco_js_worker_bin_end[];
 static bool read_js(const void*data,void*ctx){
     const fj_output*out=data;fj_output*result=ctx;
