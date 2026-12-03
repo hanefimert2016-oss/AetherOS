@@ -230,5 +230,13 @@ int main(void){
     assert(falco_miniweb_parse_viewport(&page,"<style>@media (max-width:1px), (prefers-color-scheme: light){#media{color:#123456}} @media (forced-colors: active){#media{color:#ff0000}} @media (prefers-contrast: no-preference){#media{font-size:22px}}</style><p id='media'>Media</p>",0,0,960));
     assert(node(&page,"media")->color==0x123456&&node(&page,"media")->font_px==22);
     puts("PASS CSS media query lists, color scheme and contrast");
+    const char*modern_css="<html data-color-mode='light'><head><style>html[data-color-mode=light]{--fg:#123456;--canvas:#182438} @layer base{body{background:var(--canvas);color:var(--fg)} .nav{display:flex;gap:8px} .nav [data-role~=menu]{font-size:20px} .nav [data-title='A, B']{color:#abcdef} .nav :is(.first,.last){padding-inline:4px}} @media(min-width:48rem){.nav{gap:16px}} [data-role^=menu]:not(.disabled){background:#234567} [data-role$=item]{font-weight:bold}</style></head><body><nav class='nav' id='nav'><button id='a' class='first' data-role='menu item' data-title='A, B'>Products</button><button id='b' class='last disabled' data-role='menu item'>Developers</button></nav></body></html>";
+    assert(falco_miniweb_parse_viewport(&page,modern_css,0,0,960));
+    assert(page.page_bg==0x182438&&page.page_fg==0x123456&&node(&page,"nav")->display==FMW_FLEX&&node(&page,"nav")->gap==16);
+    assert(node(&page,"a")->font_px==20&&node(&page,"a")->color==0xabcdef&&node(&page,"a")->bg==0x234567&&node(&page,"a")->bold&&node(&page,"a")->pad[1]==4);
+    assert(node(&page,"b")->bg!=0x234567&&node(&page,"b")->bold);
+    assert(fmw_selector_score(&page,(i32)(node(&page,"a")-page.nodes),"html[data-color-mode=light] > body .nav > button[data-title=\"A, B\"]")>=0);
+    assert(fmw_layout_viewport(&page,960,600,boxes)>0);assert(boxes[node(&page,"a")-page.nodes].y==boxes[node(&page,"b")-page.nodes].y);
+    puts("PASS modern attributes, root-scoped variables, layer rule parsing, rem media, functional selectors and horizontal menu");
     return 0;
 }
