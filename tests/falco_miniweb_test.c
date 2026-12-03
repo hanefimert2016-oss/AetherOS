@@ -227,5 +227,8 @@ int main(void){
     assert(!strcmp(node(&page,"target")->text,"Loop 6")&&!page.js_errors);
     assert(falco_miniweb_parse(&page,"<style>.a{color:#111111}.b{color:#222222}</style><p class='a b' id='last'>cascade</p>")&&node(&page,"last")->color==0x222222);
     puts("PASS indexed CSS source-order tie, native collapsed details, bounded for loops and string length");
+    assert(falco_miniweb_parse_viewport(&page,"<style>@media (max-width:1px), (prefers-color-scheme: light){#media{color:#123456}} @media (forced-colors: active){#media{color:#ff0000}} @media (prefers-contrast: no-preference){#media{font-size:22px}}</style><p id='media'>Media</p>",0,0,960));
+    assert(node(&page,"media")->color==0x123456&&node(&page,"media")->font_px==22);
+    puts("PASS CSS media query lists, color scheme and contrast");
     return 0;
 }

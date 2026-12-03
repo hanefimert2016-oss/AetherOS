@@ -37,4 +37,5 @@ bool fh_search_url(const char*,char*,u32);
 enum {FH_MEDIA_MP4=1,FH_MEDIA_MP3,FH_MEDIA_WAV,FH_MEDIA_AAC,FH_MEDIA_FVID,FH_MEDIA_VIDEO_AUTO,FH_MEDIA_AUDIO_AUTO};
 u32 fh_media_kind(const char*);
 bool fh_youtube_host(const char*);
+bool fh_youtube_watch_url(const char*,char*,u32);
 #endif

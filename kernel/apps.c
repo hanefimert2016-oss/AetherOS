@@ -4563,6 +4563,12 @@ normalized_address:;
     if(!browser_request[0])k_strcpy(browser_request,browser_address);
     char hostname[201],path[FH_PATH];
     if(!fh_split(browser_request,hostname,path)){browser_request[0]=0;k_strcpy(browser_status,"Invalid HTTPS URL");return;}
+    if(!save_file&&!requested_media&&!fh_media_kind(path)&&fh_youtube_host(hostname)){
+        char watch[FH_URL];if(fh_youtube_watch_url(browser_request,watch,sizeof watch)&&k_strcmp(watch,browser_request)){
+            k_strcpy(browser_request,watch);k_strcpy(browser_address,watch);browser_address_len=k_strlen(watch);
+            if(!fh_split(browser_request,hostname,path)){browser_request[0]=0;return;}
+        }
+    }
     k_strcpy(browser_base,browser_request);
     if(download_is_fapp_url(path)){
         /* Display the real transport security model, even when the user

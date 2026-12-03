@@ -226,6 +226,22 @@ bool fh_youtube_host(const char*h){
  if(!h)return false;u32 n=(u32)k_strlen(h);
  return field(h,n,"youtube.com")||field(h,n,"www.youtube.com")||field(h,n,"m.youtube.com")||field(h,n,"youtu.be")||field(h,n,"www.youtube-nocookie.com");
 }
+/* Canonicalize only exact public watch IDs on official YouTube hosts.
+ * Never interpret a playlist or guessed media URL as a video. */
+bool fh_youtube_watch_url(const char*url,char*out,u32 cap){
+ char host[201],path[FH_PATH];if(!out||!fh_split(url,host,path)||!fh_youtube_host(host)||field(host,(u32)k_strlen(host),"www.youtube-nocookie.com"))return false;
+ const char*id=0;
+ if(field(host,(u32)k_strlen(host),"youtu.be"))id=path+1;
+ else if(k_strlen(path)>=8&&eqn(path,"/shorts/",8))id=path+8;
+ else if(k_strlen(path)>=6&&eqn(path,"/live/",6))id=path+6;
+ else if(k_strlen(path)>=7&&eqn(path,"/embed/",7))id=path+7;
+ else if(k_strlen(path)>=7&&eqn(path,"/watch?",7)){const char*q=path+7;while(*q){if(q[0]=='v'&&q[1]=='='){id=q+2;break;}while(*q&&*q!='&')q++;if(*q)q++;}}
+ if(!id)return false;
+ for(u32 j=0;j<11;j++){char c=id[j];if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_'))return false;}
+ if(id[11]&&id[11]!='?'&&id[11]!='&'&&id[11]!='#')return false;
+ u32 at=0;const char*prefix="https://www.youtube.com/watch?v=";
+ return add(out,cap,&at,prefix,(u32)k_strlen(prefix))&&add(out,cap,&at,id,11);
+}
 u32 fh_media_kind(const char*p){
  if(!p)return 0;const char*e=p,*dot=0;
  while(*e&&*e!='?'&&*e!='#'){if(*e=='/')dot=0;else if(*e=='.')dot=e;e++;}

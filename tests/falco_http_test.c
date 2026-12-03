@@ -106,5 +106,12 @@ int main(void){
     const char *module_dup="HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Origin: https://other.example\r\nContent-Length: 1\r\n\r\nx";
     assert(fh_browser_headers(module_dup,strlen(module_dup),&mi)==FH_DONE&&!fh_module_allowed(&mi,"https://github.com",false));
     puts("PASS module MIME and CORS guards");
+    assert(fh_youtube_watch_url("https://youtu.be/M7lc1UVf-VE?t=7",url,sizeof url)&&!strcmp(url,"https://www.youtube.com/watch?v=M7lc1UVf-VE"));
+    assert(fh_youtube_watch_url("https://www.youtube.com/shorts/M7lc1UVf-VE",url,sizeof url));
+    assert(fh_youtube_watch_url("https://www.youtube.com/watch?feature=share&v=M7lc1UVf-VE",url,sizeof url));
+    assert(!fh_youtube_watch_url("https://evil.example/shorts/M7lc1UVf-VE",url,sizeof url));
+    assert(!fh_youtube_watch_url("https://youtu.be/invalid",url,sizeof url));
+    assert(!fh_youtube_watch_url("https://www.youtube-nocookie.com/embed/M7lc1UVf-VE",url,sizeof url));
+    puts("PASS official YouTube watch/short/share links; rejects unrelated and privacy-mode hosts");
     return 0;
 }

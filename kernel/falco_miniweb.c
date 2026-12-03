@@ -1,4 +1,7 @@
 #include "falco_miniweb.h"
+#ifdef FALCON_QUICKJS_WORKER
+#include "../workers/falco_js_abi.h"
+#endif
 static bool (*work_hook)(void);
 void fmw_set_work_hook(bool (*hook)(void)){work_hook=hook;}
 static bool work_ok(void){return !work_hook||work_hook();}
@@ -568,7 +571,7 @@ static void parse_keyframes(fmw_page_t*page,const char*name,const char*p,const c
 }
 /* Screen viewport media queries are deliberately bounded. Unsupported
  * features are not treated as matching. Evaluate on page load. */
-static bool media_matches(const char*q,u32 width){
+static bool media_matches_one(const char*q,u32 width){
     while(space(*q))q++;
     if(!*q)return true;
     if(starts(q,"only ")){q+=5;while(space(*q))q++;}
@@ -584,11 +587,13 @@ static bool media_matches(const char*q,u32 width){
         /* Falco currently advertises reduced motion: no dependency on
          * IntersectionObserver/transition callbacks for readable content. */
         bool motion=starts(q,"prefers-reduced-motion");
-        if(!minimum&&!maximum&&!motion)return false;
-        q+=motion?22:9;while(space(*q))q++;
+        bool scheme=starts(q,"prefers-color-scheme"),contrast=starts(q,"prefers-contrast"),forced=starts(q,"forced-colors");
+        if(!minimum&&!maximum&&!motion&&!scheme&&!contrast&&!forced)return false;
+        q+=motion?22:scheme?20:contrast?16:forced?13:9;while(space(*q))q++;
         if(*q++!=':')return false;while(space(*q))q++;
-        if(motion){
-            if(!starts(q,"reduce"))return false;q+=6;while(space(*q))q++;
+        if(motion||scheme||contrast||forced){
+            const char*expected=motion?"reduce":scheme?"light":contrast?"no-preference":"none";
+            if(!starts(q,expected))return false;q+=k_strlen(expected);while(space(*q))q++;
             if(*q++!=')')return false;
         }else{
             if(*q<'0'||*q>'9')return false;
@@ -599,6 +604,12 @@ static bool media_matches(const char*q,u32 width){
         while(space(*q))q++;if(!*q)return true;
         if(!starts(q,"and "))return false;q+=4;while(space(*q))q++;
     }return false;
+}
+static bool media_matches(const char*q,u32 width){
+    while(*q){const char*e=q;u32 nest=0;while(*e){if(*e=='(')nest++;else if(*e==')'&&nest)nest--;else if(*e==','&&!nest)break;e++;}
+        char condition[256];if(e-q<(i32)sizeof condition){slice(condition,sizeof condition,q,e);if(media_matches_one(condition,width))return true;}
+        if(!*e)return false;q=e+1;
+    }return true;
 }
 static void parse_css(fmw_page_t*page,const char*begin,const char*end,u32 viewport,u32 depth){
     const char*p=begin;
@@ -896,6 +907,9 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
     static const char*scripts[FMW_SCRIPTS];static char sources[FMW_SCRIPTS][1024];static u8 modules[FMW_SCRIPTS];
 #ifdef FALCON_QUICKJS_WORKER
     static char integrities[FMW_SCRIPTS][256];
+    static char js_attrs[FJ_NODES][FJ_ATTR],root_attrs[3][FJ_ROOT_ATTR],meta_attrs[FJ_HEAD_META][FJ_META_ATTR];
+    const char*import_map=0;u32 import_map_size=0,meta_count=0;
+    k_memset(js_attrs,0,sizeof js_attrs);k_memset(root_attrs,0,sizeof root_attrs);
 #endif
     u32 sizes[FMW_SCRIPTS],script_count=0;i32 cur=-1;u32 depth=0;
     for(u32 i=0;p[i]&&i<FMW_HTML_LIMIT-1u;){
@@ -940,6 +954,13 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
                     char src[1024],type[40];attr(tag,gt,"src",src,sizeof src);attr(tag,gt,"type",type,sizeof type);
                     u32 count=(u32)(end-(p+i));
                     bool module=eq(type,"module");
+#ifdef FALCON_QUICKJS_WORKER
+                    /* Only the first document import map, before any module, is registered. */
+                    if(eq(type,"importmap")&&!src[0]&&!import_map&&count&&count<FJ_IMPORT_MAP){
+                        bool prior_module=false;for(u32 j=0;j<script_count;j++)if(modules[j])prior_module=true;
+                        if(!prior_module){import_map=p+i;import_map_size=count;}
+                    }
+#endif
                     bool executable=!type[0]||eq(type,"text/javascript")||eq(type,"application/javascript")||eq(type,"text/ecmascript")||eq(type,"application/ecmascript");
 #ifdef FALCON_QUICKJS_WORKER
                     if(module||(executable&&src[0])){
@@ -973,6 +994,13 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
             if(k>=0){cur=page->nodes[k].parent;depth=0;for(i32 j=cur;j>=0;j=page->nodes[j].parent)depth++;}
             continue;
         }
+        #ifdef FALCON_QUICKJS_WORKER
+        if(eq(node_tag,"html")||eq(node_tag,"head")||eq(node_tag,"body")){
+            u32 r=eq(node_tag,"html")?0u:eq(node_tag,"head")?1u:2u;
+            slice(root_attrs[r],sizeof root_attrs[r],tag,gt);
+        }
+        if(eq(node_tag,"meta")&&meta_count<FJ_HEAD_META){slice(meta_attrs[meta_count],FJ_META_ATTR,tag,gt);meta_count++;}
+        #endif
         if(eq(node_tag,"body")){
             char style[160];attr(tag,gt,"style",style,sizeof style);
             fmw_node_t body=page->root;body.bg=page->page_bg;body.color=page->page_fg;strcopy(body.tag,sizeof body.tag,"body");
@@ -1008,6 +1036,9 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         if(eq(node_tag,"span")||eq(node_tag,"strong")||eq(node_tag,"em")||eq(node_tag,"small")||eq(node_tag,"b")||eq(node_tag,"i")){n->padding=0;n->gap=0;n->inline_run=1;}
         n->bold=eq(node_tag,"h1")||eq(node_tag,"h2")||eq(node_tag,"h3")||eq(node_tag,"strong")||eq(node_tag,"b")||(parent>=0&&page->nodes[parent].bold);
         n->button=eq(node_tag,"button");
+        #ifdef FALCON_QUICKJS_WORKER
+        if((u32)cur<FJ_NODES)slice(js_attrs[cur],FJ_ATTR,tag,gt);
+        #endif
         attr(tag,gt,"id",n->id,sizeof n->id);
         attr(tag,gt,"class",n->klass,sizeof n->klass);
         attr(tag,gt,"onclick",n->onclick,sizeof n->onclick);
@@ -1040,8 +1071,16 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
             cur=parent;depth--;
         }else if(eq(node_tag,"img")||(gt>tag&&gt[-1]=='/')){cur=parent;depth--;}
     }
+    #ifdef FALCON_QUICKJS_WORKER
+    fmw_quickjs_set_document(import_map,import_map_size,&js_attrs[0][0],&root_attrs[0][0],&meta_attrs[0][0],meta_count,viewport);
+    #endif
     for(u32 j=0;j<script_count;j++){
-        if(!work_ok())return false;
+        if(!work_ok()){
+#ifdef FALCON_QUICKJS_WORKER
+            fmw_quickjs_set_document(0,0,0,0,0,0,0);
+#endif
+            return false;
+        }
         const char*src=scripts[j];u32 n=sizes[j];
 #ifdef FALCON_QUICKJS_WORKER
         if(modules[j]||(sources[j][0]&&module_base&&module_load)){
@@ -1060,6 +1099,9 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
 #endif
         page->js_mutations+=fmw_js_run(page,src,n);
     }
+    #ifdef FALCON_QUICKJS_WORKER
+    fmw_quickjs_set_document(0,0,0,0,0,0,0);
+    #endif
     for(u32 j=0;j<page->count;j++){fmw_node_t*n=&page->nodes[j];
         if(n->parent>=0&&page->nodes[n->parent].details_closed&&!eq(n->tag,"summary")&&!n->hidden){n->hidden=1;n->details_suppressed=1;}
     }

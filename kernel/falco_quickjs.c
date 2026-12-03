@@ -4,6 +4,11 @@
 #include "falco_http.h"
 static fj_input job;
 static fj_output result;
+static const char *doc_map,*doc_attrs,*doc_roots,*doc_meta;
+static u32 doc_map_size,doc_meta_count,doc_viewport;
+void fmw_quickjs_set_document(const char*map,u32 size,const char*attrs,const char*roots,const char*meta,u32 count,u32 viewport){
+    doc_map=map;doc_map_size=size;doc_attrs=attrs;doc_roots=roots;doc_meta=meta;doc_meta_count=count;doc_viewport=viewport;
+}
 extern bool falco_quickjs_isolated(const fj_input*,fj_output*);
 static u64 epoch(void){
     rtc_time_t t;rtc_now(&t);u64 days=0;const u8 md[]={31,28,31,30,31,30,31,31,30,31,30,31};
@@ -19,6 +24,12 @@ static bool prepare(fmw_page_t*p,const char*source,u32 size,bool module){
     job.size=size;job.module=module;job.epoch_seconds=epoch();job.uptime_ms=(u64)g_ticks*10u;job.page.count=p->count;
     if(size)k_memcpy(job.source,source,size);
     bounded(job.root,sizeof job.root,"https://falco.invalid/page.js");
+    bounded(job.document_url,sizeof job.document_url,job.root);
+    job.viewport=doc_viewport?doc_viewport:1024;
+    if(doc_map&&doc_map_size&&doc_map_size<FJ_IMPORT_MAP){job.import_map_size=doc_map_size;k_memcpy(job.import_map,doc_map,doc_map_size);}
+    if(doc_attrs)k_memcpy(job.attrs,doc_attrs,p->count*FJ_ATTR);
+    if(doc_roots)k_memcpy(job.root_attrs,doc_roots,sizeof job.root_attrs);
+    if(doc_meta&&doc_meta_count<=FJ_HEAD_META){job.meta_count=doc_meta_count;k_memcpy(job.meta_attrs,doc_meta,doc_meta_count*FJ_META_ATTR);}
     for(u32 i=0;i<p->count;i++){
         fj_node*n=&job.page.nodes[i];fmw_node_t*m=&p->nodes[i];
         bounded(n->id,sizeof n->id,m->id);bounded(n->klass,sizeof n->klass,m->klass);
@@ -117,6 +128,7 @@ bool fmw_quickjs_graph(fmw_page_t*p,const char*base,const char*ref,const char*so
     if(!fh_resolve(base,external?ref:base,url,sizeof url))return false;
     for(char*s=url;*s;s++)if(*s=='#'){*s=0;break;}
     bounded(job.root,sizeof job.root,url);
+    bounded(job.document_url,sizeof job.document_url,base);
     /* Root name without query/fragment: test-only diagnostics, not credentials. */
     char safe_url[FJ_MODULE_URL];bounded(safe_url,sizeof safe_url,url);for(char*s=safe_url;*s;s++)if(*s=='?'||*s=='#'){*s=0;break;}module_detail("root",safe_url);
     if(external){job.external_root=1;if(!add_module(p,url,integrity,load,ctx))return false;}

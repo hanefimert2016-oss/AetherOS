@@ -17,14 +17,20 @@
 #define FJ_MODULES 64u
 #define FJ_MODULE_URL 2048u
 #define FJ_MODULE_POOL (8u*1024u*1024u)
+#define FJ_IMPORT_MAP (64u*1024u)
+#define FJ_ATTR 128u
+#define FJ_ROOT_ATTR 512u
+#define FJ_HEAD_META 32u
+#define FJ_META_ATTR 384u
 typedef struct {unsigned offset,size;char url[FJ_MODULE_URL];} fj_module;
 typedef struct {char id[32],klass[128],tag[12],text[224];int parent;unsigned char hidden;} fj_node;
 typedef struct {unsigned count;fj_node nodes[FJ_NODES];} fj_page;
 typedef struct {
-    unsigned size,module,module_count,pool_used,external_root;
+    unsigned size,module,module_count,pool_used,external_root,import_map_size,viewport,meta_count;
     unsigned long long epoch_seconds,uptime_ms;
     fj_page page;char source[FJ_SOURCE_MAX];
-    char root[FJ_MODULE_URL];
+    char root[FJ_MODULE_URL],document_url[FJ_MODULE_URL];
+    char import_map[FJ_IMPORT_MAP],attrs[FJ_NODES][FJ_ATTR],root_attrs[3][FJ_ROOT_ATTR],meta_attrs[FJ_HEAD_META][FJ_META_ATTR];
     fj_module modules[FJ_MODULES];
     char pool[FJ_MODULE_POOL];
 } fj_input;
