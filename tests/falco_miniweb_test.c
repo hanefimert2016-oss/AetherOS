@@ -214,7 +214,9 @@ int main(void){
     assert(node(&page,"hidden")->hidden);
     assert(fmw_layout_viewport(&page,1024,768,boxes)>0);
     assert(boxes[node(&page,"tail")-page.nodes].valid&&!boxes[node(&page,"hidden")-page.nodes].valid);
-    static u16 order[FMW_NODES];fmw_paint_order(&page,order);assert(order[page.count-1]==page.count-1);
+    fmw_paint_order(&page,order);assert(order[page.count-1]==page.count-1);
     puts("PASS heavy DOM: 3000 content nodes, 6000 CSS rules, 32 deep wrappers, inert templates, hidden nodes, layout and paint order");
+    assert(falco_miniweb_parse(&page,"<main><p>Visible content</p><script type='module' src='x.js'></script></main>"));
+    assert(page.module_scripts==1&&!page.limits_hit);
     return 0;
 }

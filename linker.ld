@@ -11,6 +11,6 @@ SECTIONS
     .data ALIGN(4K) : { *(.data .data.*) }
     .bss ALIGN(4K) : { *(COMMON) *(.bss .bss.*) }
     __falcon_kernel_end = .;
-    ASSERT(__falcon_kernel_end - __falcon_kernel_base <= 112M, "Kernel exceeds FalconBoot 112 MiB reservation")
+    ASSERT(__falcon_kernel_end - __falcon_kernel_base <= 160M, "Kernel exceeds FalconBoot 160 MiB reservation")
     /DISCARD/ : { *(.comment) *(.note .note.*) *(.eh_frame .eh_frame.*) }
 }

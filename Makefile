@@ -276,7 +276,7 @@ iso: $(ISO)
 
 $(KERNEL_BIN): $(KERNEL)
 	objcopy -O binary $(KERNEL) $@
-	@test $$(wc -c < $@) -lt 117440512 || { echo "Kernel exceeds FalconBoot reserved 112MiB"; exit 1; }
+	@test $$(wc -c < $@) -lt 167772160 || { echo "Kernel exceeds FalconBoot reserved 160MiB"; exit 1; }
 
 # Alternate identity-linked kernels use exactly the same compiled objects.
 # The primary 32 MiB load address is tried first; 128 and 256 MiB are

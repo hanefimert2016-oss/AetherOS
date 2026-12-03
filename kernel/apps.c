@@ -236,6 +236,7 @@ i32 apps_active(void) {return active_app;}
 i32 apps_minimized(void) {return minimized_app;}
 void apps_close_all(void) {
     fpassword_lock();
+    falco_tabs_clear();
     code_review_wipe();
     nc_wipe();
     wm_slot_count=0;wm_dx=wm_dy=wm_dw=wm_dh=0;
@@ -4074,24 +4075,69 @@ static void render_falco(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
  * In preview builds TLS verification is done by native BearSSL in Ring0.
  * HTTPS failure NEVER falls back to plaintext HTTP.
  */
-static bool browser_tls_verified;
-static char browser_address[FH_URL]="https://example.com/";
-static i32 browser_address_len=20;
-static bool browser_address_focus=true;
-static void chrome_focus_url(void){
-    /* Ctrl+L selects a fresh address entry, independent of current focus. */
-    browser_tls_verified=false;
-    browser_address[0]=0;browser_address_len=0;
-    browser_address_focus=true;
-}
-/* F6 enables a clearly labeled host-validated TLS proxy, never automatic. */
-/* Standard build has no native BearSSL; use trusted host HTTPS bridge.
- * The status bar always labels this as HOST TLS, never guest-native TLS. */
-#ifdef FALCON_BEARSSL
-static bool browser_host_gateway=false;
-#else
-static bool browser_host_gateway=true;
+/* Four independently retained documents. Only the active slot is painted;
+ * raw response and resource scratch buffers are shared. */
+#define WEB_TABS 4
+typedef struct {
+    bool initialized,loaded,tls_verified,miniweb,address_focus,host_gateway,replay;
+    char address[FH_URL],base[FH_URL],history[16][FH_URL],text[65536],status[120];
+    i32 address_len,scroll,history_count,history_pos,doc_height,view_height,layout_w,layout_h;
+    u32 started;
+    fmw_page_t dom;
+    fmw_box_t boxes[FMW_NODES];
+    u16 paint_order[FMW_NODES];
+#ifdef FALCON_QEMU_BROWSER_TEST
+    i32 pixel_scroll;u8 pixel_mask;
 #endif
+} falco_tab_state;
+static falco_tab_state web_pages[WEB_TABS];
+static u8 web_order[WEB_TABS]={0,1,2,3};
+static i32 web_tab_count=1,web_tab=0,web_ui_pending=0;
+static falco_tab_state* tab_state(u32 slot){
+    falco_tab_state*t=&web_pages[slot];
+    if(!t->initialized){
+        t->initialized=true;t->address_focus=true;t->history_pos=-1;t->layout_w=t->layout_h=-1;
+#ifdef FALCON_QEMU_BROWSER_TEST
+        t->pixel_scroll=-1;
+#endif
+#ifndef FALCON_BEARSSL
+        t->host_gateway=true;
+#endif
+        k_strcpy(t->status,"New tab | Enter a website or search");
+    }
+    return t;
+}
+#define TAB (*tab_state(web_order[web_tab]))
+#define browser_tls_verified (TAB.tls_verified)
+#define browser_address (TAB.address)
+#define browser_address_len (TAB.address_len)
+#define browser_address_focus (TAB.address_focus)
+#define browser_host_gateway (TAB.host_gateway)
+#define browser_base (TAB.base)
+#define web_history (TAB.history)
+#define web_count (TAB.history_count)
+#define web_pos (TAB.history_pos)
+#define web_replay (TAB.replay)
+#define browser_text (TAB.text)
+#define browser_dom (TAB.dom)
+#define browser_miniweb (TAB.miniweb)
+#define browser_status (TAB.status)
+#define browser_scroll (TAB.scroll)
+#define browser_started (TAB.started)
+#define browser_doc_height (TAB.doc_height)
+#define browser_view_height (TAB.view_height)
+#define browser_boxes (TAB.boxes)
+#define browser_loaded (TAB.loaded)
+#define browser_layout_width (TAB.layout_w)
+#define browser_layout_height (TAB.layout_h)
+#define browser_paint_order (TAB.paint_order)
+#ifdef FALCON_QEMU_BROWSER_TEST
+#define browser_pixel_scroll (TAB.pixel_scroll)
+#define browser_pixel_mask (TAB.pixel_mask)
+#endif
+static void chrome_focus_url(void){
+    browser_tls_verified=false;browser_address[0]=0;browser_address_len=0;browser_address_focus=true;
+}
 static bool browser_dhcp_attempted=false;
 static char browser_result[FH_BROWSER_RAW];
 static char web_media[FH_MEDIA_RAW],web_media_path[SHFS_PATH];
@@ -4099,31 +4145,12 @@ static u32 web_media_size,web_media_at,browser_media_requested;
 static i32 web_media_owner=-1;
 static char browser_media_pending[FH_URL];
 static u32 browser_media_pending_kind;
-static char browser_base[FH_URL],browser_request[FH_URL];
-static char web_history[16][FH_URL];static i32 web_count,web_pos=-1;static bool web_replay;
-static char browser_text[65536];
-static fmw_page_t browser_dom;
-static bool browser_miniweb;
-static char browser_status[120]="Type an HTTPS address, then press Enter to load.";
-static i32 browser_scroll;
-static u32 browser_started;
-static i32 browser_doc_height,browser_view_height;
-static fmw_box_t browser_boxes[FMW_NODES];
-static bool browser_loaded;
-static i32 browser_layout_width=-1,browser_layout_height=-1;
-static u16 browser_paint_order[FMW_NODES];
-#ifdef FALCON_QEMU_BROWSER_TEST
-static i32 browser_pixel_scroll=-1;
-static u8 browser_pixel_mask;
-#endif
+static char browser_request[FH_URL];
 static bool browser_busy,browser_cancelled,browser_timed_out,browser_resource_limited;
-static u32 browser_work_start,browser_resource_start,browser_last_paint,browser_last_net_poll;
+static u32 browser_work_start,browser_resource_start,browser_last_paint,browser_last_net_poll,browser_optional_start;
 static const char*browser_phase;
 static bool browser_resource_active;
 static void browser_load(void);
-#define WEB_TABS 4
-static struct {char url[FH_URL],title[96];i32 scroll;} web_tabs[WEB_TABS];
-static i32 web_tab_count=1,web_tab=0,web_ui_pending=0;
 static bool browser_work_poll(void);
 static bool browser_parse_work_poll(void);
 /* Native same-origin external resources. No redirects, cookies, auth,
@@ -4131,6 +4158,7 @@ static bool browser_parse_work_poll(void);
  * Bounded browser-only response buffers; package/update limits unchanged. */
 static i32 browser_resource(void*ctx,const char*ref,bool script,char*out,u32 cap){
     if(!browser_work_poll())return -1;
+    if(browser_optional_start&&(u32)(pit_ms()-browser_optional_start)>20000u){browser_resource_limited=true;return -1;}
     const char*base=(const char*)ctx;
     static char url[FH_URL],path[FH_PATH],origin_path[FH_PATH],host[201],origin[201],response[FH_BROWSER_RAW];
     if(browser_host_gateway||!fh_resolve(base,ref,url,sizeof url)||!fh_split(url,host,path)||!fh_split(base,origin,origin_path)||(script&&k_strcmp(host,origin)!=0))return -1;
@@ -4152,6 +4180,7 @@ static void browser_load_images(void){
     if(!fh_split(browser_base,origin,base_path))return;
     u32 attempts=0;
     for(u32 i=0;i<browser_dom.count&&attempts<4&&browser_parse_work_poll();i++){
+        if(browser_optional_start&&(u32)(pit_ms()-browser_optional_start)>20000u){browser_resource_limited=true;break;}
         fmw_node_t*n=&browser_dom.nodes[i];
         if(!n->image_src[0]||n->hidden||!fh_resolve(browser_base,n->image_src,url,sizeof url)||!fh_split(url,host,path)||k_strcmp(host,origin))continue;
         attempts++;
@@ -4177,7 +4206,7 @@ static void browser_page_from_http(void){
      * Unsupported content falls back to the already safe SemanticText/2. */
     i32 x,y,w,h;u32 viewport=FB.width;
     if(wm_window_rect(&x,&y,&w,&h)&&w>40)viewport=(u32)(w-38);
-    browser_phase="Parsing HTML and CSS";browser_layout_width=-1;
+    browser_phase="Parsing HTML and CSS";browser_layout_width=-1;browser_optional_start=pit_ms();
 #ifdef FALCON_QEMU_BROWSER_TEST
     browser_pixel_scroll=-1;browser_pixel_mask=0;
 #endif
@@ -4402,6 +4431,7 @@ static void browser_load_inner(void){
     u32 requested_media=browser_media_requested;browser_media_requested=0;
 #ifdef FALCON_QEMU_BROWSER_TEST
     outb(0xE9,'b'); /* user pressed Enter inside the real GUI */
+    {const char*tag="\nFALCO:NAVIGATION\n";while(*tag)outb(0xe9,(u8)*tag++);}
 #endif
     browser_loaded=false;browser_tls_verified=false;browser_miniweb=false;browser_result[0]=0;browser_text[0]=0;falco_image_reset();browser_layout_width=-1;
     if(native_net_is_wifi())browser_host_gateway=false;
@@ -4559,7 +4589,7 @@ static bool browser_work_poll(void){
     i32 key;while((key=kbd_poll())!=-1)if(key==KEY_ESC)browser_cancelled=true;
     if(now-browser_work_start>=60000u)browser_timed_out=true;
     if(browser_cancelled||browser_timed_out)return false;
-    if(browser_resource_active&&now-browser_resource_start>=15000u){browser_resource_limited=true;return false;}
+    if(browser_resource_active&&(now-browser_resource_start>=5000u||(browser_optional_start&&now-browser_optional_start>=20000u))){browser_resource_limited=true;return false;}
     if(now-browser_last_paint>=250u){
         browser_last_paint=now;
         i32 w=(i32)FB.width,h=(i32)FB.height;
@@ -4596,7 +4626,7 @@ static void browser_load(void){
     bool pkg=false;u32 n=(u32)k_strlen(u);
     for(u32 i=0;i+8<=n;i++)if(k_strncmp(u+i,".app.pkg",8)==0&&(i+8==n||u[i+8]=='?'||u[i+8]=='#')){pkg=true;break;}
     if(browser_download_requested||pkg){browser_load_inner();return;}
-    browser_busy=true;browser_cancelled=browser_timed_out=browser_resource_limited=browser_resource_active=false;
+    browser_busy=true;browser_optional_start=0;browser_cancelled=browser_timed_out=browser_resource_limited=browser_resource_active=false;
     browser_work_start=pit_ms();browser_last_paint=browser_work_start-250u;browser_last_net_poll=browser_work_start-20u;browser_phase="Preparing page / network";
     native_tcp_set_wait_hook(browser_work_poll);native_net_set_wait_hook(browser_work_poll);native_dhcp_set_wait_hook(browser_work_poll);fmw_set_work_hook(browser_parse_work_poll);
     if(browser_work_poll())browser_load_inner();
@@ -4617,8 +4647,12 @@ static void browser_load(void){
         k_strcat(browser_status,"limit | nodes ");k_itoa(browser_dom.count,num,10);k_strcat(browser_status,num);
         k_strcat(browser_status," CSS ");k_itoa(browser_dom.css_rules,num,10);k_strcat(browser_status,num);
     }
-    else if(browser_loaded&&browser_miniweb&&(browser_resource_limited||browser_dom.resources_failed||browser_dom.js_errors))
-        k_strcpy(browser_status,"HTTPS page loaded; some resources or scripts unsupported.");
+    else if(browser_loaded&&browser_miniweb&&(browser_resource_limited||browser_dom.resources_failed||browser_dom.js_errors||browser_dom.module_scripts)){
+        char num[16];k_strcpy(browser_status,"HTTPS | CSS missing ");
+        k_itoa(browser_dom.css_failed,num,10);k_strcat(browser_status,num);
+        k_strcat(browser_status," | JS unsupported ");k_itoa(browser_dom.js_errors+browser_dom.script_failed+browser_dom.module_scripts,num,10);k_strcat(browser_status,num);
+        if(browser_resource_limited)k_strcat(browser_status," | asset time limit");
+    }
     if(browser_loaded&&!browser_cancelled&&!browser_timed_out){
 #ifdef FALCON_QEMU_BROWSER_TEST
         if(browser_miniweb){char n[16];const char*tag="\nFALCO:HEAVY nodes=";while(*tag)outb(0xe9,(u8)*tag++);
@@ -4731,37 +4765,50 @@ static i32 web_download_list(i32 wanted,char*name,u32*bytes,const char**where){
     for(u32 i=0;i<4;i++)if(web_ram[i].used&&!shfs_lookup(web_ram[i].path)&&!jfs_lookup_size(web_ram[i].path,0)&&!lfs_exists(web_ram[i].path)){if(count++==wanted){k_strcpy(name,web_ram[i].path);*bytes=web_ram[i].size;*where="RAM";return count;}}
     return count;
 }
-/* Lightweight tabs retain URL, title and scroll; one live DOM saves RAM.
- * Switching restores a real page via verified HTTPS rather than cloning pixels. */
-static void web_tab_save(void){
- const char*u=browser_loaded&&browser_base[0]?browser_base:browser_address;
- k_strcpy(web_tabs[web_tab].url,u);
- const char*t=browser_loaded&&browser_miniweb&&browser_dom.title[0]?browser_dom.title:u;
- u32 n=0;while(t[n]&&n+1<sizeof web_tabs[web_tab].title)n++;
- while(n&&((u8)t[n]&0xc0u)==0x80u)n--;
- k_memcpy(web_tabs[web_tab].title,t,n);web_tabs[web_tab].title[n]=0;
- web_tabs[web_tab].scroll=browser_scroll;
+/* No navigation, TLS request, parsing or layout rebuild on tab switch. */
+static void web_tab_activate(void){
+    falco_image_select(web_order[web_tab]);
+    (void)tab_state(web_order[web_tab]);
+    browser_request[0]=0;browser_media_requested=0;browser_media_pending[0]=0;
+    browser_download_requested=false;web_downloads=false;web_ui_pending=0;
+#ifdef FALCON_QEMU_BROWSER_TEST
+    char num[16];const char*tag="\nFALCO:TAB cached=";while(*tag)outb(0xe9,(u8)*tag++);
+    outb(0xe9,browser_loaded?'1':'0');tag=" slot=";while(*tag)outb(0xe9,(u8)*tag++);
+    k_itoa(web_order[web_tab],num,10);for(u32 i=0;num[i];i++)outb(0xe9,(u8)num[i]);
+    tag=" scroll=";while(*tag)outb(0xe9,(u8)*tag++);
+    k_itoa(browser_scroll,num,10);for(u32 i=0;num[i];i++)outb(0xe9,(u8)num[i]);outb(0xe9,'\n');
+#endif
 }
-static void web_tab_restore(void){
- browser_loaded=browser_tls_verified=browser_miniweb=false;
- browser_layout_width=-1;browser_base[0]=browser_request[0]=0;browser_scroll=0;
- web_count=0;web_pos=-1;web_replay=false;web_downloads=false;
- k_strcpy(browser_address,web_tabs[web_tab].url);browser_address_len=k_strlen(browser_address);browser_address_focus=true;
- k_strcpy(browser_status,"New tab | Enter a website or search");
- if(browser_address[0]){browser_load();if(browser_loaded){browser_scroll=web_tabs[web_tab].scroll;browser_address_focus=false;}}
+static void web_tab_clear(u32 slot){
+    k_explicit_bzero(&web_pages[slot],sizeof web_pages[slot]);
+    falco_image_select(slot);falco_image_reset();
+}
+void falco_tabs_clear(void){
+    k_explicit_bzero(web_pages,sizeof web_pages);
+    k_explicit_bzero(browser_result,sizeof browser_result);
+    k_explicit_bzero(browser_request,sizeof browser_request);
+    k_explicit_bzero(browser_media_pending,sizeof browser_media_pending);
+    falco_image_clear_all();
+    for(u32 i=0;i<WEB_TABS;i++)web_order[i]=(u8)i;
+    web_tab_count=1;web_tab=0;web_ui_pending=0;
+    web_downloads=false;browser_download_requested=false;browser_media_requested=0;
 }
 static void web_tab_action(i32 action){
- if(browser_busy)return;
- if(action==100){
-  if(web_tab_count>=WEB_TABS){k_strcpy(browser_status,"Four-tab memory limit reached");return;}
-  web_tab_save();web_tab=web_tab_count++;k_memset(&web_tabs[web_tab],0,sizeof web_tabs[0]);web_tab_restore();return;
- }
- if(action==101){
-  if(web_tab_count<=1){k_memset(&web_tabs[0],0,sizeof web_tabs[0]);web_tab_restore();return;}
-  for(i32 j=web_tab;j+1<web_tab_count;j++)web_tabs[j]=web_tabs[j+1];
-  web_tab_count--;if(web_tab>=web_tab_count)web_tab=web_tab_count-1;web_tab_restore();return;
- }
- if(action>=1&&action<=web_tab_count&&action!=web_tab+1){web_tab_save();web_tab=action-1;web_tab_restore();}
+    if(browser_busy)return;
+    if(action==100){
+        if(web_tab_count>=WEB_TABS){k_strcpy(browser_status,"Four-tab memory limit reached");return;}
+        bool used[WEB_TABS]={0};for(i32 i=0;i<web_tab_count;i++)used[web_order[i]]=true;
+        u32 slot=0;while(slot<WEB_TABS&&used[slot])slot++;
+        if(slot==WEB_TABS)return;
+        web_tab_clear(slot);web_order[web_tab_count]=(u8)slot;web_tab=web_tab_count++;web_tab_activate();return;
+    }
+    if(action==101){
+        web_tab_clear(web_order[web_tab]);
+        if(web_tab_count>1){for(i32 j=web_tab;j+1<web_tab_count;j++)web_order[j]=web_order[j+1];
+            web_tab_count--;if(web_tab>=web_tab_count)web_tab=web_tab_count-1;}
+        web_tab_activate();return;
+    }
+    if(action>=1&&action<=web_tab_count&&action!=web_tab+1){web_tab=action-1;web_tab_activate();}
 }
 static void browser_open_vault(void){
     char host[201],path[FH_PATH];
@@ -5077,7 +5124,8 @@ static void render_browser(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
         bool current=j==web_tab,hover=mx>=x&&mx<x+tabw&&my>=wy+5&&my<wy+39;
         gfx_round_rect(x,wy+5,tabw,36,10,current?style.surface: hover?style.tab_hover:style.tab_inactive);
         gfx_circle(x+13,wy+23,4,current?style.accent:style.muted);
-        const char*title=current?(browser_loaded&&browser_miniweb&&browser_dom.title[0]?browser_dom.title:browser_address[0]?browser_address:"New tab"):(web_tabs[j].title[0]?web_tabs[j].title:"New tab");
+        falco_tab_state*tp=tab_state(web_order[j]);
+        const char*title=tp->loaded&&tp->miniweb&&tp->dom.title[0]?tp->dom.title:tp->address[0]?tp->address:"New tab";
         falco_toolbar_text(x+24,wy+12,tabw-52,title,style.text);
         if(current){gfx_line(x+tabw-19,wy+19,x+tabw-11,wy+27,style.muted);gfx_line(x+tabw-11,wy+19,x+tabw-19,wy+27,style.muted);}
         if(hover&&wm_click_enabled()){(void)mouse_consume_click();web_ui_pending=current&&mx>=x+tabw-28?101:j+1;return;}

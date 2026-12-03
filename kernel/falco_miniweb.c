@@ -836,9 +836,9 @@ static i32 load_resource(fmw_page_t*page,fmw_resource_fn load,void*ctx,const cha
     u32 cap=FMW_RESOURCE_TOTAL-page->resource_bytes+1u;
     if(cap>sizeof external_text)cap=sizeof external_text;
     i32 n=load(ctx,ref,script,external_text,cap);
-    if(n<0||(u32)n>=cap){page->resources_failed++;return -1;}
+    if(n<0||(u32)n>=cap){page->resources_failed++;if(script)page->script_failed++;else page->css_failed++;return -1;}
     page->resource_bytes+=(u32)n;
-    for(i32 i=0;i<n;i++)if(!external_text[i]){page->resources_failed++;return -1;}
+    for(i32 i=0;i<n;i++)if(!external_text[i]){page->resources_failed++;if(script)page->script_failed++;else page->css_failed++;return -1;}
     external_text[n]=0;page->resources_loaded++;return n;
 }
 bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_fn load,void*ctx,u32 viewport){
@@ -918,6 +918,7 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
                 if(eq(node_tag,"script")){
                     char src[224],type[40];attr(tag,gt,"src",src,sizeof src);attr(tag,gt,"type",type,sizeof type);
                     u32 count=(u32)(end-(p+i));
+                    if(eq(type,"module"))page->module_scripts++;
                     if(!type[0]||eq(type,"text/javascript")||eq(type,"application/javascript")){
                         if(script_count>=FMW_SCRIPTS){page->limits_hit++;page->script_limits++;i=(u32)(end-p)+(u32)k_strlen(close);continue;}
                         if(src[0]||count<=FMW_SCRIPT_LIMIT){

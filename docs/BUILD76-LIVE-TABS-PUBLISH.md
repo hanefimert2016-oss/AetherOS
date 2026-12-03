@@ -1,0 +1,3 @@
+# Build 76
+
+Retain four independent DOM, layout, image and history slots. Switching does not invoke navigation. Explicit reload and navigation still fetch. Lock/signout clear tab data. Optional assets have a bounded time budget; unsupported modules and CSS/JS failures are reported explicitly. Fix duplicate Build75 regression test declaration. Increase checked kernel reservation to 160 MiB; actual linked extent controls allocation. Full JS platform, compressed HTTP and large-site compatibility remain unverified. QEMU test asserts no navigation during cached tab switches.

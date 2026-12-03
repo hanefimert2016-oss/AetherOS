@@ -67,6 +67,7 @@ typedef struct {
     fmw_js_func_t funcs[FMW_JS_FUNCS];
     u32 var_count,func_count,js_errors,resource_bytes,limits_hit;
     u32 node_limits,depth_limits,css_limits,script_limits,resource_limits;
+    u32 css_failed,script_failed,module_scripts;
     char title[96];
 } fmw_page_t;
 typedef struct {i32 x,y,w,h,text_y,text_rows,text_cols;u8 valid;} fmw_box_t;

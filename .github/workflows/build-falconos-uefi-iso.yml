@@ -2,7 +2,7 @@ name: FalconOS UEFI ISO Builder
 
 on:
   push:
-    branches: [ci/build75-heavy-web]
+    branches: [ci/build76-live-tabs-publish]
   workflow_dispatch:
     inputs:
       with_intro:
@@ -47,7 +47,7 @@ jobs:
 
       - name: Install only missing build and ISO utilities
         shell: bash
-        timeout-minutes: 6
+        timeout-minutes: 10
         run: |
           set -Eeuo pipefail
           missing=()
@@ -196,7 +196,7 @@ jobs:
           mkdir -p build
           find /usr/share/ca-certificates/mozilla -type f -name '*.crt' -print0 | sort -z | xargs -0 cat > build/mozilla-roots.pem
           test -s build/mozilla-roots.pem
-          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=1 ENABLE_NATIVE_MARKET=1 ENABLE_FALCO_IMAGE=1 EXTRA_CFLAGS="-DFALCON_BUILD75 -DFALCON_QEMU_BROWSER_TEST" TLS_CA_BUNDLE="$PWD/build/mozilla-roots.pem" 2>&1 | tee actions-compile.log
+          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=1 ENABLE_NATIVE_MARKET=1 ENABLE_FALCO_IMAGE=1 EXTRA_CFLAGS="-DFALCON_BUILD76 -DFALCON_QEMU_BROWSER_TEST" TLS_CA_BUNDLE="$PWD/build/mozilla-roots.pem" 2>&1 | tee actions-compile.log
           test -s build/tls_roots.o
           nm build/falcon.elf | grep -E ' [Tt] native_https_get_preview$' > build/native-https-symbol.txt
           test -s build/native-https-symbol.txt
@@ -299,6 +299,8 @@ jobs:
         run: |
           cat dist/Falco-Live-Visual-Result.json
           python3 -c 'import json; assert json.load(open("dist/Falco-Live-Visual-Result.json"))["status"] == "PASS", "Live CSS visual smoke failed"'
+          cat dist/Falco-Tab-Cache-Result.json
+          python3 -c 'import json; assert json.load(open("dist/Falco-Tab-Cache-Result.json"))["status"] == "PASS", "Tab cache smoke failed"'
 
       - name: Publish ISO and logs as a downloadable artifact
         if: always()

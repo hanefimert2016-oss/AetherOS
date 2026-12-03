@@ -343,3 +343,26 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
             with Image.open(shot) as image:image.save("dist/FalconOS-GitHub-Heavy-Page.png")
             Path("dist/Falco-GitHub-Result.json").write_text(json.dumps(heavy,indent=2))
         print("FALCO GITHUB LIVE",json.dumps(heavy))
+
+        cache_test={"status":"FAIL"}
+        try:
+            def ctrl(key):
+                command(monitor,"send-key",{"keys":[{"type":"qcode","data":"ctrl"},{"type":"qcode","data":key}],"hold-time":80})
+                time.sleep(.6)
+            send_key(monitor,"f8");time.sleep(1)
+            ctrl("t");send_key(monitor,"f8");time.sleep(1)
+            offset=len(debug.read_bytes())
+            ctrl("1");ctrl("2");ctrl("1")
+            raw=debug.read_bytes()[offset:].decode("ascii",errors="replace")
+            switches=re.findall(r"FALCO:TAB cached=(\d+) slot=(\d+) scroll=(\d+)",raw)
+            assert len(switches)>=3 and all(s[0]=="1" for s in switches[-3:]),raw
+            assert switches[-3][1]==switches[-1][1]!=switches[-2][1],raw
+            assert "FALCO:NAVIGATION" not in raw,raw
+            cache_test={"status":"PASS","switches":switches[-3:],"network_navigation_count":0}
+        except Exception as error:
+            cache_test["error"]=str(error)
+        finally:
+            capture(monitor,shot)
+            with Image.open(shot) as image:image.save("dist/FalconOS-Cached-Tabs.png")
+            Path("dist/Falco-Tab-Cache-Result.json").write_text(json.dumps(cache_test,indent=2))
+        print("FALCO TAB CACHE",json.dumps(cache_test))
