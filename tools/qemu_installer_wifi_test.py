@@ -342,6 +342,7 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
                     heavy["document_status"]="PASS" if heavy["main"] and not heavy["limits"] else "PARTIAL"
                     heavy["script_status"]="PASS" if heavy["document_status"]=="PASS" and not any(heavy[k] for k in ("css_failed","js_failed","unsupported_modules")) else "PARTIAL"
                     heavy["long_load_continued"]="FALCO:STILL-LOADING-AFTER-60S" in raw
+                    heavy["js_heap_budgets_mib"]=sorted(set(map(int,re.findall(r"FALCO:HEAP js_mib=(\d+)",raw))))
                     heavy["module_failures"]=re.findall(r"FALCO:MODULE-FAIL ([^\r\n]+)",raw)[:32]
                     heavy["module_details"]=re.findall(r"FALCO:MODULE-DETAIL ([^\r\n]+)",raw)[-96:]
                     break
@@ -395,6 +396,7 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
             wait_marker(b"FALCO:TAB cached=0 slot=1",mark,timeout=20)
             mark=len(debug.read_bytes());send_key(monitor,"f8")
             wait_marker(b"FALCO:MODERN-JS-PASS",mark,timeout=35)
+            wait_marker(b"FALCO:NATIVE-HEAP-96MIB-PASS",mark,timeout=35)
             wait_marker(b"FALCO:HEAVY nodes=",mark,timeout=35)
             offset=len(debug.read_bytes())
             for number,slot in (("1",0),("2",1),("1",0)):
@@ -405,7 +407,7 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
             assert len(switches)==3 and all(s[0]=="1" for s in switches),raw
             assert switches[0][1]==switches[2][1]!=switches[1][1] and switches[0][2]==switches[2][2],raw
             assert "FALCO:NAVIGATION" not in raw,raw
-            cache_test={"status":"PASS","switches":switches,"network_navigation_count":0,"modern_module":"PASS"}
+            cache_test={"status":"PASS","switches":switches,"network_navigation_count":0,"modern_module":"PASS","native_heap_96mib":"PASS"}
         except Exception as error:
             cache_test["error"]=str(error)
         finally:

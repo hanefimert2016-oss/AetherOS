@@ -4518,6 +4518,10 @@ static void browser_load_inner(void){
             "<p id='modern'>Modern JavaScript pending</p>"
             "<script type='module'>const squares=[1,2,3].map(x=>x*x);"
             "const text=await Promise.resolve(squares.reduce((a,b)=>a+b,0));"
+#if defined(FALCON_QEMU_BROWSER_TEST) && defined(FALCON_QUICKJS_WORKER)
+            "const memoryProbe=new Uint8Array(96*1024*1024);for(let i=0;i<memoryProbe.length;i+=4096)memoryProbe[i]=37;memoryProbe[memoryProbe.length-1]=51;"
+            "if(memoryProbe[0]!==37||memoryProbe[memoryProbe.length-1]!==51)throw Error('native heap probe');"
+#endif
             "document.getElementById('modern').textContent='Modern JS: '+text;</script>"
             "</body></html>";
         browser_miniweb=falco_miniweb_parse(&browser_dom,demo);
@@ -4525,6 +4529,9 @@ static void browser_load_inner(void){
         bool modern=false;
         for(u32 i=0;i<browser_dom.count;i++)if(!k_strcmp(browser_dom.nodes[i].id,"modern")&&!k_strcmp(browser_dom.nodes[i].text,"Modern JS: 14"))modern=true;
         const char*trace=modern?"\nFALCO:MODERN-JS-PASS\n":"\nFALCO:MODERN-JS-FAIL\n";while(*trace)outb(0xe9,(u8)*trace++);
+#ifdef FALCON_QUICKJS_WORKER
+        trace=modern?"\nFALCO:NATIVE-HEAP-96MIB-PASS\n":"\nFALCO:NATIVE-HEAP-96MIB-FAIL\n";while(*trace)outb(0xe9,(u8)*trace++);
+#endif
 #endif
         browser_loaded=browser_miniweb;
         browser_scroll=0;browser_started=pit_ms();
