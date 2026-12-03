@@ -270,6 +270,18 @@ bool falco_image_decode_isolated(const u8*data,u32 bytes,u32*pixels,u32*w,u32*h)
     image_result result={pixels,w,h};
     return worker_run(_binary_falco_image_worker_bin_start,_binary_falco_image_worker_bin_end,FI_TEXT,&bytes,sizeof bytes,data,bytes,sizeof(fi_output),0,read_image,&result);
 }
+typedef struct{u8*pixels;u32 w,h;} jpeg565_result;
+static bool read_jpeg565(const void*data,void*ctx){
+ const fi_output*out=data;jpeg565_result*r=ctx;
+ if(out->status!=FI_OK||out->width!=r->w||out->height!=r->h||!r->w||r->w>320||!r->h||r->h>180)return false;
+ for(u32 i=0;i<r->w*r->h;i++){u32 p=out->pixels[i],v=((p>>8)&0xf800u)|((p>>5)&0x07e0u)|((p>>3)&31u);r->pixels[2*i]=(u8)v;r->pixels[2*i+1]=(u8)(v>>8);}
+ return true;
+}
+bool falco_jpeg565_isolated(const u8*data,u32 bytes,u8*pixels,u32 w,u32 h){
+ if(!data||bytes<3||data[0]!=255||data[1]!=216||data[2]!=255||!pixels||!w||w>320||!h||h>180)return false;
+ jpeg565_result r={pixels,w,h};
+ return worker_run(_binary_falco_image_worker_bin_start,_binary_falco_image_worker_bin_end,FI_TEXT,&bytes,sizeof bytes,data,bytes,sizeof(fi_output),0,read_jpeg565,&r);
+}
 #include "../workers/falco_mp3_abi.h"
 static bool read_mp3(const void*p,void*ctx){
  const fm3_result*r=p;fm3_result*out=ctx;

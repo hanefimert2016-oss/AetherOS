@@ -1,0 +1,3 @@
+# Build 67: native MP4 Motion JPEG
+
+Adds bounded ISO BMFF sample indexing for local constant-rate MJPEG video, 1–24 fps, up to 320×180, 4096 frames, 96000 bytes/frame. Every sample must lie inside mdat and have a JPEG signature. Frame decoding uses the existing isolated CPL3 Wuffs decoder; output dimensions are checked before RGB565 conversion. Files Enter opens video; F8 selects session video wallpaper. H264, MPEG4 Part 2, AAC, fragmented MP4, YouTube streaming, and synchronized audio remain unsupported. CI generates actual MP4/MJPEG and H264 files and checks accepted and rejected framing. Build66 firmware and download tests are retained. Physical SSD runtime writes and HDA remain disabled; no fake battery percentage.

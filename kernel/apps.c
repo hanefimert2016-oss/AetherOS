@@ -32,12 +32,14 @@ extern void falcon_wifi_boot_report(char*,u32);
 #include "rtl8723be_native.h"
 #include "largefs.h"
 #include "media_format.h"
+#include "mp4_mjpeg.h"
 #include "../boot/falcon_boot_abi.h"
 extern struct falcon_boot_devices falcon_boot_devices;
 extern u32 falcon_power_hints;
 #include "../workers/falco_mp3_abi.h"
 #ifdef FALCON_IMAGE_WORKER
 extern bool falco_mp3_isolated(const fm3_request*,const u8*,fm3_result*);
+extern bool falco_jpeg565_isolated(const u8*,u32,u8*,u32,u32);
 #endif
 #include "winpack.h"
 #include "version.h"
@@ -595,7 +597,7 @@ static void files_input_key(i32 key) {
     if(key==KEY_F6&&files_selected[0]&&lfs_exists(files_selected)){
         files_action_status=lfs_verify(files_selected)?"Disk payload SHA-256 verified":"Disk payload verification FAILED";return;
     }
-    if(key==KEY_F8&&media_suffix(files_selected,".fvid")){(void)media_open_path(files_selected,true);return;}
+    if(key==KEY_F8&&(media_suffix(files_selected,".fvid")||media_suffix(files_selected,".mp4"))){(void)media_open_path(files_selected,true);return;}
     if(key==KEY_ENTER&&!files_search_mode){files_prepare_pkg(files_selected);return;}
     if(key==KEY_UP&&files_scroll>0)files_scroll--;
     if(key==KEY_DOWN&&files_scroll<SHFS_MAX_ENTRIES+128+LFS_SLOTS+4-1)files_scroll++;
@@ -4209,7 +4211,7 @@ static bool browser_download_requested;
 typedef struct{char path[56];u32 expected,received;bool opened,small;} web_stream_t;
 static bool web_stream_start(u32 length,void*context){
     web_stream_t*s=context;
-    if(length<=FH_BODY&&!media_suffix(s->path,".fvid")&&!media_suffix(s->path,".wav")&&!media_suffix(s->path,".mp3")){s->small=true;return false;} /* fall back to small-file pipeline */
+    if(length<=FH_BODY&&!media_suffix(s->path,".fvid")&&!media_suffix(s->path,".wav")&&!media_suffix(s->path,".mp3")&&!media_suffix(s->path,".mp4")){s->small=true;return false;} /* fall back to small-file pipeline */
     s->expected=length;s->received=0;s->opened=lfs_begin(s->path,length);return s->opened;
 }
 static bool web_stream_write(const u8*p,u32 n,void*context){
@@ -5037,14 +5039,17 @@ static char media_video_path[SHFS_PATH],media_audio_path[SHFS_PATH];
 static fvid_info media_video;static fwav_info media_audio;
 static u8 media_frame[FVID_MAX_W*FVID_MAX_H*2u],media_samples[96000],media_header[4096];
 static u32 media_frame_id=0xffffffffu,media_epoch,media_pause,media_audio_pos;
-static bool media_video_play,media_background,media_audio_play,media_audio_wait,media_mp3,mp3_decoded;
+static bool media_video_play,media_background,media_audio_play,media_audio_wait,media_mp3,mp3_decoded,media_mp4;
+#ifdef FALCON_IMAGE_WORKER
+static fmp4_movie mp4_movie;
+#endif
 #ifdef FALCON_IMAGE_WORKER
 static fm3_request mp3_request;
 static fm3_result mp3_result;
 static u8 mp3_input[FM3_INPUT];
 #endif
 static i32 media_owner=-1;
-static const char*media_message="Open .fvid, .mp3 or 48 kHz PCM .wav from Files";
+static const char*media_message="Open .fvid, MJPEG .mp4, .mp3 or PCM .wav from Files";
 static bool media_suffix(const char*p,const char*suf){
  if(!p||!suf)return false;i32 n=k_strlen(p),m=k_strlen(suf);if(n<m)return false;
  return k_strcmp(p+n-m,suf)==0;
@@ -5063,17 +5068,36 @@ static bool media_read(const char*p,u32 offset,u8*out,u32 n){
  for(u32 j=0;j<4;j++)if(web_ram[j].used&&!k_strcmp(web_ram[j].path,p)&&offset<=web_ram[j].size&&n<=web_ram[j].size-offset){k_memcpy(out,web_ram[j].data+offset,n);return true;}
  return false;
 }
+#ifdef FALCON_IMAGE_WORKER
+static bool media_mp4_read(void*ctx,u32 at,u8*p,u32 n){return media_read((const char*)ctx,at,p,n);}
+static bool media_mp4_frame(const char*path,u32 id){
+ if(id>=mp4_movie.count)return false;fmp4_sample sample=mp4_movie.sample[id];
+ if(sample.bytes>sizeof media_samples||!media_read(path,sample.at,media_samples,sample.bytes))return false;
+ return falco_jpeg565_isolated(media_samples,sample.bytes,media_frame,mp4_movie.w,mp4_movie.h);
+}
+#endif
 static void media_wallpaper_clear(void){media_background=false;}
 void media_reset(void){
- media_background=media_video_play=media_audio_play=media_audio_wait=media_mp3=mp3_decoded=false;
+ media_background=media_video_play=media_audio_play=media_audio_wait=media_mp3=mp3_decoded=media_mp4=false;
  media_video_path[0]=media_audio_path[0]=0;media_frame_id=0xffffffffu;media_owner=-1;
- media_message="Open .fvid, .mp3 or 48 kHz PCM .wav from Files";
+ media_message="Open .fvid, MJPEG .mp4, .mp3 or PCM .wav from Files";
 }
 static bool media_open_path(const char*p,bool wallpaper){
  u32 len;if(!p||!media_length(p,&len)||!len){files_action_status="Media file missing or unsupported store";return false;}
  u32 n=len<sizeof media_header?len:sizeof media_header;
  if(!media_read(p,0,media_header,n)){files_action_status="Media read failed";return false;}
+ #ifdef FALCON_IMAGE_WORKER
+ if(media_suffix(p,".mp4")){
+  media_audio_play=false;media_video_play=false;media_background=false;media_video_path[0]=0;media_mp4=false;
+  if(!fmp4_parse(media_mp4_read,(void*)p,len,&mp4_movie)||!media_mp4_frame(p,0)){files_action_status="MP4 requires local MJPEG, constant 1-24fps, up to 320x180; AVC/AAC unsupported";return false;}
+  media_mp4=true;media_video=(fvid_info){mp4_movie.w,mp4_movie.h,mp4_movie.fps,mp4_movie.count,0};
+  k_strcpy(media_video_path,p);media_frame_id=0;media_epoch=pit_ms();media_pause=0;media_video_play=true;media_background=wallpaper;media_owner=SET.active_user;
+  media_message="MP4 Motion JPEG | silent native video | isolated decoder";files_action_status=wallpaper?"MP4 video wallpaper enabled":"MP4 MJPEG opened";
+  if(!wallpaper)apps_open(12);return true;
+ }
+#endif
  if(media_suffix(p,".fvid")){
+  media_mp4=false;
   fvid_info info;if(!fvid_parse(media_header,n,len,&info)){files_action_status="Invalid FVID1 RGB565 video";return false;}
   if(!media_read(p,FVID_HEADER,media_frame,info.frame_bytes)){files_action_status="Video frame read failed";return false;}
   media_audio_play=false;media_video=info;k_strcpy(media_video_path,p);media_frame_id=0;media_epoch=pit_ms();media_pause=0;media_video_play=true;media_background=wallpaper;
@@ -5129,7 +5153,12 @@ static bool media_video_paint(i32 x,i32 y,i32 w,i32 h){
  u32 t=media_video_play?pit_ms()-media_epoch:media_pause;
  u32 id=(u32)(((u64)t*media_video.fps/1000u)%media_video.frames);
  if(id!=media_frame_id){
-  if(!media_read(media_video_path,FVID_HEADER+id*media_video.frame_bytes,media_frame,media_video.frame_bytes)){
+  bool ok;
+#ifdef FALCON_IMAGE_WORKER
+  if(media_mp4)ok=media_mp4_frame(media_video_path,id);else
+#endif
+  ok=media_read(media_video_path,FVID_HEADER+id*media_video.frame_bytes,media_frame,media_video.frame_bytes);
+  if(!ok){
     media_video_path[0]=0;media_background=false;media_message="Video frame read failed";return false;
   }
   media_frame_id=id;
@@ -5421,7 +5450,7 @@ static void files_prepare_pkg(const char *path){
     shfs_ent_t *file=path&&path[0]?shfs_lookup(path):NULL;
     if(!path||!path[0]){files_action_status="Select a file first";return;}
     if(file&&file->is_dir){k_strcpy(files_root,path);files_scroll=0;files_selected[0]=0;files_filter[0]=0;files_filter_len=0;files_search_mode=false;files_action_status="Folder opened | Backspace: parent";return;}
-    if(media_suffix(path,".fvid")||media_suffix(path,".wav")||media_suffix(path,".mp3")){(void)media_open_path(path,false);return;}
+    if(media_suffix(path,".fvid")||media_suffix(path,".wav")||media_suffix(path,".mp3")||media_suffix(path,".mp4")){(void)media_open_path(path,false);return;}
     if(!file||!market_validate_app_pkg(file->data,file->len)){
         if(suffix_exe(path)){files_action_status="Windows executable | F5 opens WinPack (package only)";return;}
         if(lfs_exists(path)){files_action_status="Large disk file | F6 verifies SHA-256 | Windows packages are not runnable";return;}
