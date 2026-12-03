@@ -8,15 +8,17 @@
 #define FJ_OK 0x464a534fu
 #define FJ_NEED_MODULE 0x464a4d4fu
 #define FJ_FAILED 0x464a4641u
-#define FJ_ARENA (80u*1024u*1024u)
+#define FJ_ARENA (68u*1024u*1024u)
 #define FJ_WORK_BYTES (48u*1024u*1024u)
 #define FJ_INPUT (FI_WORK+FJ_WORK_BYTES)
-#define FJ_OUTPUT (76u*1024u*1024u)
-#define FJ_STACK (79u*1024u*1024u)
+#define FJ_OUTPUT (64u*1024u*1024u)
+#define FJ_STACK (67u*1024u*1024u)
 #define FJ_DETAIL 768u
 #define FJ_MODULES 120u
 #define FJ_MODULE_URL 2048u
-#define FJ_MODULE_POOL (20u*1024u*1024u)
+/* Kernel-owned verified source staging is distinct from the private JS heap.
+ * Keep it within FalconBoot's existing 192 MiB kernel reservation. */
+#define FJ_MODULE_POOL (8u*1024u*1024u)
 #define FJ_IMPORT_MAP (64u*1024u)
 #define FJ_ATTR 128u
 #define FJ_ROOT_ATTR 512u

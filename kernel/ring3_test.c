@@ -194,7 +194,7 @@ bool ring3_sandbox_demo(void){
  * No user pointer syscall, no mapping of kernel or other physical RAM.
  * Restore the original supervisor PDEs and wipe the entire arena afterward.
  * No physical allocator exists yet: require the exact free firmware region. */
-static u64 image_pt[40][512] __attribute__((aligned(4096)));
+static u64 image_pt[34][512] __attribute__((aligned(4096)));
 static u8 image_fpu[512] __attribute__((aligned(16)));
 static u8 worker_clean_fpu[512] __attribute__((aligned(16)));
 extern const u8 _binary_falco_image_worker_bin_start[],_binary_falco_image_worker_bin_end[];
@@ -233,8 +233,8 @@ static bool worker_run(const u8*start,const u8*end,u32 text_bytes,const void*pre
     u64*pd=(u64*)(uintptr_t)(pdpt[0]&0x000ffffffffff000ull);
     const u32 index=(u32)(FI_BASE>>21)&511u;
     const u32 regions=arena/0x200000u;
-    if(!regions||regions>40u||index+regions>512u)return false;
-    u64 original[40],r0=root[0],p0=pdpt[0];
+    if(!regions||regions>34u||index+regions>512u)return false;
+    u64 original[34],r0=root[0],p0=pdpt[0];
     for(u32 j=0;j<regions;j++){
         original[j]=pd[index+j];
         if((original[j]&0x87u)!=0x83u||(original[j]&0x000fffffffe00000ull)!=FI_BASE+(u64)j*0x200000ull)return false;

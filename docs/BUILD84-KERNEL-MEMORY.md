@@ -1,0 +1,3 @@
+# Build 84: repair Build 83 linker failure
+
+Build 83 failed at the linker assertion `Kernel exceeds FalconBoot 192 MiB reservation`. Its enlarged kernel-owned source pool and cache added 20 MiB to BSS. Build 84 reduces those two buffers from 20+16 MiB to 8+6 MiB (22 MiB saved), preserving the 44 MiB QuickJS runtime memory limit and the 120-module table. The separate native worker arena is reduced from 80 to 68 MiB with unchanged 48 MiB heap storage. The boot reservation and security checks are unchanged. CI prints actual allocated kernel bytes and available reservation headroom and still requires a genuine live GitHub zero-error result. YouTube playback remains deferred.

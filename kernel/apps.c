@@ -4158,7 +4158,7 @@ static bool browser_parse_work_poll(void);
 static char browser_asset_response[FH_BROWSER_RAW];
 /* Verified anonymous module source cache, scoped to one navigation.
  * SRI still runs on every use. Never share CORS decisions across origins. */
-#define BROWSER_MODULE_CACHE (16u*1024u*1024u)
+#define BROWSER_MODULE_CACHE (6u*1024u*1024u)
 static char browser_module_cache[BROWSER_MODULE_CACHE];
 static struct {char url[FH_URL];u32 offset,size;} browser_module_entries[120];
 static u32 browser_module_used,browser_module_count;
