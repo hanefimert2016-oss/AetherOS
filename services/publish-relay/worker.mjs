@@ -128,7 +128,7 @@ async function handle(request,env,fetcher){
     const configured=!!(env.DB&&env.GITHUB_TOKEN&&env.TURNSTILE_SECRET&&env.IP_HASH_SECRET&&/^[A-Za-z0-9_-]{10,100}$/.test(env.TURNSTILE_SITE_KEY||""));
     if(!configured)return json(503,{status:"setup-required"});
     const r=await env.DB.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('codes','quota','submissions')").first();
-    return r?.n===3?json(200,{status:"ready",revision:"publish-ui-v4"}):json(503,{status:"database-unavailable"});
+    return r?.n===3?json(200,{status:"ready",revision:"publish-review-v5"}):json(503,{status:"database-unavailable"});
   }
   if(!env.DB||!env.GITHUB_TOKEN||!env.TURNSTILE_SECRET||!env.IP_HASH_SECRET)return json(503,{error:"not configured"});
   if(request.method==="GET"&&url.pathname==="/")return page(env);
@@ -174,15 +174,45 @@ async function handle(request,env,fetcher){
   // Unknown upstream outcome stays reserved to avoid duplicate issues.
   const reserved=await step("reserve-review",()=>changed(env.DB.prepare("INSERT INTO submissions(digest,created) VALUES(?,?) ON CONFLICT(digest) DO NOTHING").bind(item.digest,Math.floor(Date.now()/1000))));
   if(!reserved)return json(409,{error:"package already submitted"});
-  const response=await fetcher("https://api.github.com/repos/"+REPO+"/issues",{method:"POST",redirect:"error",headers:{"authorization":"Bearer "+env.GITHUB_TOKEN,"accept":"application/vnd.github+json","content-type":"application/json","user-agent":"FalconOS-Publish-Relay","x-github-api-version":"2022-11-28"},body:JSON.stringify({title:"FalconOS FAPP review: "+item.meta.id,body:"FALCON-FAPP-REVIEW/1\nsha256="+item.digest+"\npackage_base64="+item.base64+"\n"})});
-  if(response.status!==201)return json(502,{error:"review service rejected request"});
-  const result=await response.json();
-  if(!Number.isSafeInteger(result.number)||result.number<1)return json(502,{error:"review response"});
-  await env.DB.prepare("UPDATE submissions SET issue=?2 WHERE digest=?1").bind(item.digest,result.number).run();
+  // Do not release reservations on a timeout or an ambiguous upstream
+  // response: GitHub might have created the issue. Explicit API rejection
+  // is retryable with a fresh, single-use code.
+  let response;
+  const secret=typeof env.GITHUB_TOKEN==="string"?env.GITHUB_TOKEN.trim():"";
+  if(!secret){
+    await step("release-review",()=>changed(env.DB.prepare("DELETE FROM submissions WHERE digest=? AND issue IS NULL").bind(item.digest)));
+    return json(502,{error:"review service rejected request",stage:"github-credential"});
+  }
+  try{
+    response=await fetcher("https://api.github.com/repos/"+REPO+"/issues",{
+      method:"POST",redirect:"manual",
+      headers:{"authorization":"Bearer "+secret,"accept":"application/vnd.github+json","content-type":"application/json","user-agent":"FalconOS-Publish-Relay","x-github-api-version":"2022-11-28"},
+      body:JSON.stringify({title:"FalconOS FAPP review: "+item.meta.id,body:"FALCON-FAPP-REVIEW/1\nsha256="+item.digest+"\npackage_base64="+item.base64+"\n"})
+    });
+  }catch{
+    console.error("falconos-publish","github-transport");
+    return json(503,{error:"review service unavailable",stage:"github-transport"});
+  }
+  if(response.status!==201){
+    const upstream=response.status;
+    // A known rejecting status from the fixed HTTPS endpoint is definite.
+    // Keep unknown, redirect and 5xx reservations for manual reconciliation.
+    if([400,401,403,404,405,410,415,422,429].includes(upstream)){
+      await step("release-review",()=>changed(env.DB.prepare("DELETE FROM submissions WHERE digest=? AND issue IS NULL").bind(item.digest)));
+    }
+    const stage=upstream===401?"github-credential":[403,404,410].includes(upstream)?"github-permission":upstream===429?"github-rate-limit":"github-response";
+    console.error("falconos-publish",stage,upstream);
+    return json(502,{error:"review service rejected request",stage,upstream});
+  }
+  let result;
+  try{result=await response.json();}catch{return json(502,{error:"review response",stage:"github-json"});}
+  if(!Number.isSafeInteger(result.number)||result.number<1)return json(502,{error:"review response",stage:"github-json"});
+  if(!await step("record-review",()=>changed(env.DB.prepare("UPDATE submissions SET issue=? WHERE digest=? AND issue IS NULL").bind(result.number,item.digest))))return json(503,{error:"review record unavailable",stage:"record-review"});
+
   return json(201,{status:"review-created",issue:result.number});
 }
 export function createWorker(fetcher=(input,init)=>globalThis.fetch(input,init)){return {
-  async fetch(request,env){try{return await handle(request,env,fetcher);}catch(e){const stage=["code-quota","turnstile-verify","issue-quota","store-code","consume-code","reserve-review"].includes(e?.stage)?e.stage:"request";return json(503,{error:"review service unavailable",stage});}},
+  async fetch(request,env){try{return await handle(request,env,fetcher);}catch(e){const stage=["code-quota","turnstile-verify","issue-quota","store-code","consume-code","reserve-review","release-review","record-review"].includes(e?.stage)?e.stage:"request";return json(503,{error:"review service unavailable",stage});}},
   async scheduled(_event,env){if(!env.DB)return;await env.DB.batch([env.DB.prepare("DELETE FROM codes WHERE expires<?1").bind(Math.floor(Date.now()/1000)),env.DB.prepare("DELETE FROM quota WHERE day<?1").bind(new Date(Date.now()-2*86400000).toISOString().slice(0,10))]);}
 };}
 export default createWorker();

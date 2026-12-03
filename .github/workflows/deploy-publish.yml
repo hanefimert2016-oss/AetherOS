@@ -56,7 +56,7 @@ jobs:
           if(page.status!==200||page.headers.get("referrer-policy")!=="same-origin"||!(await page.text()).includes('action="/code"'))throw Error("Live form is not ready");
           const health=await fetch(origin+"/healthz",opts);
           const state=await health.json();
-          if(health.status!==200||state.status!=="ready"||state.revision!=="publish-ui-v4")throw Error("Live service configuration incomplete or stale deployment");
+          if(health.status!==200||state.status!=="ready"||state.revision!=="publish-review-v5")throw Error("Live service configuration incomplete or stale deployment");
           for(const value of ["null","https://invalid.example",origin]){
             const response=await fetch(origin+"/code",{...opts,method:"POST",headers:{"origin":value,"content-type":"application/x-www-form-urlencoded"},body:""});
             const expected=value===origin?400:403;
@@ -67,3 +67,9 @@ jobs:
           if(invalid.status!==403||result.error!=="verification failed"||!result.codes?.includes("invalid-input-response"))throw Error("Live D1/Siteverify probe failed: HTTP "+invalid.status+" / "+JSON.stringify(result));
           console.log("PASS: live same-origin form, actual D1 quota write and real Siteverify rejection of invalid challenge. No code or GitHub issue created.");
           JS
+
+      - name: Verify actual Marketplace review independently of ISO
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node probe-review.mjs probe

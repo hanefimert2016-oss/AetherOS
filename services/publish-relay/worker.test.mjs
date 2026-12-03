@@ -27,7 +27,7 @@ test("single-use relay only sends server token to fixed repository",async()=>{
  let consumed=false,reserved=false,calls=0;
  const DB={prepare(sql){return {bind(){return {async run(){let changes=1;if(sql.startsWith("DELETE FROM codes")){changes=consumed?0:1;consumed=true;}if(sql.startsWith("INSERT INTO submissions")){changes=reserved?0:1;reserved=true;}return {success:true,meta:{changes}};}};}};}};
  const env={PUBLISH_HOST:"publish.falconos.tech",DB,GITHUB_TOKEN:"SERVER_ONLY",TURNSTILE_SECRET:"fixture",IP_HASH_SECRET:"fixture"};
- const w=createWorker(async(url,options)=>{calls++;assert.equal(url,"https://api.github.com/repos/hanefimert2016-oss/FalconOS-Marketplace/issues");assert.equal(options.redirect,"error");assert.equal(options.headers.authorization,"Bearer SERVER_ONLY");assert(!options.body.includes("fp_012345"));return new Response('{"number":12}',{status:201});});
+ const w=createWorker(async(url,options)=>{calls++;assert.equal(url,"https://api.github.com/repos/hanefimert2016-oss/FalconOS-Marketplace/issues");assert.equal(options.redirect,"manual");assert.equal(options.headers.authorization,"Bearer SERVER_ONLY");assert(!options.body.includes("fp_012345"));return new Response('{"number":12}',{status:201});});
  const make=async()=>new Request("https://publish.falconos.tech/v1/reviews",{method:"POST",headers:{"CF-Connecting-IP":"192.0.2.1","authorization":"Bearer fp_0123456789abcdef0123456789abcdef","content-type":"application/json"},body:await payload()});
  assert.equal((await w.fetch(await make(),env)).status,201);
  assert.equal((await w.fetch(await make(),env)).status,401);assert.equal(calls,1);
@@ -137,4 +137,26 @@ test("responsive publish portal preserves strict CSP and native form",async()=>{
  assert.match(body,/prefers-color-scheme:dark/);
  assert.match(body,/method="post" action="\/code"/);
  assert(!body.includes("fixture-secret"));
+});
+
+test("explicit GitHub rejection releases reservation, ambiguous outcome stays reserved, credentials never echoed",async()=>{
+ const {DatabaseSync}=await import("node:sqlite");
+ const {readFileSync}=await import("node:fs");
+ const db=new DatabaseSync(":memory:");
+ db.exec(readFileSync(new URL("./schema.sql",import.meta.url),"utf8"));
+ const DB={prepare(sql){return {bind(...args){return {async first(){return db.prepare(sql).get(...args)??null;},async run(){return {success:true,meta:{changes:db.prepare(sql).run(...args).changes}};}};}};}};
+ const env={PUBLISH_HOST:"publish.falconos.tech",DB,GITHUB_TOKEN:" SERVER_ONLY ",TURNSTILE_SECRET:"fixture",IP_HASH_SECRET:"fixture"};
+ const token="fp_0123456789abcdef0123456789abcdef";
+ const hash=Buffer.from(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token))).toString("hex");
+ const add=()=>db.prepare("INSERT INTO codes(hash,expires) VALUES(?,?)").run(hash,Math.floor(Date.now()/1000)+600);
+ const make=async()=>new Request("https://publish.falconos.tech/v1/reviews",{method:"POST",headers:{"CF-Connecting-IP":"192.0.2.1",authorization:"Bearer "+token,"content-type":"application/json"},body:await payload()});
+ let upstream=403,calls=0;
+ const w=createWorker(async(url,opts)=>{calls++;assert.equal(opts.redirect,"manual");assert.equal(opts.headers.authorization,"Bearer SERVER_ONLY");assert.equal(url,"https://api.github.com/repos/hanefimert2016-oss/FalconOS-Marketplace/issues");if(upstream===0)throw new TypeError("SERVER_ONLY");return new Response(upstream===201?'{"number":23}':'{"message":"SERVER_ONLY"}',{status:upstream});});
+ add();let r=await w.fetch(await make(),env);assert.equal(r.status,502);let data=await r.json();assert.equal(data.stage,"github-permission");assert.equal(data.upstream,403);assert(!JSON.stringify(data).includes("SERVER_ONLY"));assert.equal(db.prepare("SELECT count(*) AS n FROM submissions").get().n,0);
+ assert.equal((await w.fetch(await make(),env)).status,401);
+ // A fresh code may retry a definite failure, but not an ambiguous one.
+ upstream=0;add();r=await w.fetch(await make(),env);assert.equal(r.status,503);assert.equal((await r.json()).stage,"github-transport");
+ assert.equal(db.prepare("SELECT count(*) AS n FROM submissions").get().n,1);
+ add();assert.equal((await w.fetch(await make(),env)).status,409);assert.equal(calls,2);
+ db.close();
 });
