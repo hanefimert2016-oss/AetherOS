@@ -224,7 +224,7 @@ bool fmw_quickjs_graph(fmw_page_t*p,const char*base,const char*ref,const char*so
 }
 #ifdef FALCON_QEMU_SANDBOX_SELFTEST
 bool falco_quickjs_selftest(void){
-    static fmw_page_t p;k_memset(&p,0,sizeof p);p.count=1;
+    static fmw_page_t p;k_memset(&p,0,sizeof p);p.count=1;p.nodes[0].parent=-1;
     bounded(p.nodes[0].id,sizeof p.nodes[0].id,"status");
     bounded(p.nodes[0].tag,sizeof p.nodes[0].tag,"p");
     const char js[]="class C{constructor(n){this.n=n}} const sum=[1,2,3].map(x=>x*x).reduce((a,b)=>a+b,0); Promise.resolve(new C(sum).n+':'+(2n**64n)).then(x=>document.getElementById('status').textContent=x);";
