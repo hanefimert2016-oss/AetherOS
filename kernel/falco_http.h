@@ -15,13 +15,14 @@
 #define FH_PATH 1840u
 enum {FH_BAD=-1,FH_MORE=0,FH_DONE=1,FH_REDIRECT=2,FH_INTERIM=3,FH_STATUS=4};
 enum {FH_ERR_NONE,FH_ERR_HEADER,FH_ERR_ENCODING,FH_ERR_BODY,FH_ERR_CHUNK};
-typedef struct{u32 code,head,len,error;bool chunked,length,identity;char location[FH_URL];} fh_info;
+typedef struct{u32 code,head,len,error;bool chunked,length,identity;char location[FH_URL],module_origin[224];bool js_mime,mime_seen,cors_seen,cors_invalid;} fh_info;
 typedef struct{u32 at,total,chunks,trailer_start;bool trailers,header_done;} fh_progress;
 /* The caller resets state and info after an informational response. */
 i32 fh_browser_progress(const char*,u32,fh_info*,fh_progress*);
 i32 fh_headers(const char*,u32,fh_info*);
 i32 fh_parse(const char*,u32,fh_info*);
 i32 fh_browser_headers(const char*,u32,fh_info*);
+bool fh_module_allowed(const fh_info*,const char*,bool);
 i32 fh_browser_parse(const char*,u32,fh_info*);
 bool fh_browser_finish(char*,u32*,u32,const fh_info*);
 bool fh_browser_finish_tls_close(char*,u32*,u32,bool);

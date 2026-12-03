@@ -861,6 +861,7 @@ bool native_https_follow(const char*,char*,u32,bool);
 /* HTTP/1.1 browser-only mode; permits clean TLS close-delimited entities. */
 bool native_https_browser_follow(const char*,char*,u32);
 bool native_https_browser_get(const char*,const char*,char*,u32);
+bool native_https_module_get(const char*,const char*,char*,u32);
 /* Fixed GitHub Marketplace review endpoint. Never sends credentials to redirected URLs. */
 bool native_https_submit_review(const char*,const char*,u32,char*,u32);
 bool falcon_review_token_valid(const char*);

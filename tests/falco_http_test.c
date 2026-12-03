@@ -97,5 +97,14 @@ int main(void){
     puts("PASS browser 20KiB headers, 103 Early Hints, exact duplicate lengths, status diagnostics, incremental chunks and 7MiB body; strict update parser unchanged");
     puts("PASS: YouTube search URLs and exact native media routing");
     puts("PASS: 3 MiB browser framing, 4 GiB minus 512 stream length, safe search encoding");
-    puts("PASS: HTTP exact framing, chunk decoding, binary bytes, secure redirects, authenticated browser EOF and truncation rejection");return 0;
+    puts("PASS: HTTP exact framing, chunk decoding, binary bytes, secure redirects, authenticated browser EOF and truncation rejection");const char *module_ok="HTTP/1.1 200 OK\r\nContent-Type: text/javascript; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 1\r\n\r\nx";
+    fh_info mi;assert(fh_browser_headers(module_ok,strlen(module_ok),&mi)==FH_DONE&&fh_module_allowed(&mi,"https://github.com",false));
+    const char *module_denied="HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 1\r\n\r\nx";
+    assert(fh_browser_headers(module_denied,strlen(module_denied),&mi)==FH_DONE&&!fh_module_allowed(&mi,"https://github.com",true));
+    const char *module_same="HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nContent-Length: 1\r\n\r\nx";
+    assert(fh_browser_headers(module_same,strlen(module_same),&mi)==FH_DONE&&fh_module_allowed(&mi,"https://github.com",true)&&!fh_module_allowed(&mi,"https://github.com",false));
+    const char *module_dup="HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Origin: https://other.example\r\nContent-Length: 1\r\n\r\nx";
+    assert(fh_browser_headers(module_dup,strlen(module_dup),&mi)==FH_DONE&&!fh_module_allowed(&mi,"https://github.com",false));
+    puts("PASS module MIME and CORS guards");
+    return 0;
 }

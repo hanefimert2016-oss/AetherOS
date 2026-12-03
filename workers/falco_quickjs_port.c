@@ -24,12 +24,80 @@ static const char bootstrap[]=
  "})(globalThis.__falcoNodes); delete globalThis.__falcoNodes;";
 /* Return success only after all bounded results are extracted. No JS object
  * or native pointer is passed back to the future privileged DOM consumer. */
-static int eval_page(page*p,const char*source,size_t size,int module){
- if(!p||p->count>MAX_DOM||!source||size>MAX_SOURCE)return 0;
+/* URL-only module namespace; the privileged consumer revalidates
+ * every missing name before any network access. */
+static int https_name(const char*s){
+ if(strncmp(s,"https://",8))return 0;
+ const char*p=s+8;unsigned host=0;
+ for(;*p&&*p!='/';p++){
+  char x=*p;if(!((x>='a'&&x<='z')||(x>='0'&&x<='9')||x=='.'||x=='-')||++host>200)return 0;
+ }
+ if(!host||*p!='/')return 0;
+ for(;*p;p++)if((unsigned char)*p<33||(unsigned char)*p>126||*p=='\\'||*p=='#')return 0;
+ return strlen(s)<FJ_MODULE_URL;
+}
+static int normalize_url(const char*base,const char*ref,char*out){
+ char buf[FJ_MODULE_URL];size_t base_len=strlen(base),n=strlen(ref),prefix=0;
+ if(!n||n>=sizeof buf||base_len>=sizeof buf)return 0;
+ if(!strncmp(ref,"https://",8)){memcpy(buf,ref,n+1);}
+ else if(!strncmp(ref,"//",2)){
+  if(n+6>=sizeof buf)return 0;memcpy(buf,"https:",6);memcpy(buf+6,ref,n+1);
+ }else{
+  if(!https_name(base))return 0;
+  const char*host_end=strchr(base+8,'/');
+  if(ref[0]=='/')prefix=(size_t)(host_end-base);
+  else if(!strncmp(ref,"./",2)||!strncmp(ref,"../",3)){
+   const char*q=strchr(host_end,'?');if(!q)q=base+base_len;
+   while(q>host_end&&q[-1]!='/')q--;prefix=(size_t)(q-base);
+  }else return 0;
+  if(prefix+n>=sizeof buf)return 0;memcpy(buf,base,prefix);memcpy(buf+prefix,ref,n+1);
+ }
+ if(!https_name(buf))return 0;
+ const char*path=strchr(buf+8,'/');size_t origin=(size_t)(path-buf),at=origin;
+ memcpy(out,buf,origin);out[at++]='/';
+ const char*p=path+1;
+ while(*p&&*p!='?'){
+  const char*b=p;while(*p&&*p!='/'&&*p!='?')p++;size_t k=(size_t)(p-b);
+  if(k==2&&b[0]=='.'&&b[1]=='.'){if(at>origin+1){if(out[at-1]=='/')at--;while(at>origin+1&&out[at-1]!='/')at--;}}
+  else if(k&&!(k==1&&b[0]=='.')){if(out[at-1]!='/')out[at++]='/';if(at+k>=FJ_MODULE_URL)return 0;memcpy(out+at,b,k);at+=k;}
+  if(*p=='/'){p++;if(!*p&&out[at-1]!='/')out[at++]='/';}else break;
+ }
+ if(*p=='?'){size_t q=strlen(p);if(at+q>=FJ_MODULE_URL)return 0;memcpy(out+at,p,q);at+=q;}
+ out[at]=0;return 1;
+}
+typedef struct {const fj_input*in;fj_output*out;} graph_ctx;
+static char* normalize_module(JSContext*c,const char*base,const char*name,void*opaque){
+ (void)opaque;char url[FJ_MODULE_URL];
+ if(!normalize_url(base,name,url)){JS_ThrowReferenceError(c,"Unsupported module URL");return NULL;}
+ return js_strdup(c,url);
+}
+static void set_meta(JSContext*c,JSModuleDef*m,const char*name){
+ JSValue meta=JS_GetImportMeta(c,m);
+ if(!JS_IsException(meta))JS_SetPropertyStr(c,meta,"url",JS_NewString(c,name));
+ JS_FreeValue(c,meta);
+}
+static JSModuleDef* load_module(JSContext*c,const char*name,void*opaque){
+ graph_ctx*g=opaque;
+ if(!g||!g->in||!https_name(name)){JS_ThrowReferenceError(c,"Module unavailable");return NULL;}
+ const fj_input*in=g->in;
+ for(unsigned j=0;j<in->module_count;j++){
+  const fj_module*m=&in->modules[j];
+  if(strcmp(m->url,name))continue;
+  if(m->offset>in->pool_used||m->size>in->pool_used-m->offset||!m->size)break;
+  JSValue v=JS_Eval(c,in->pool+m->offset,m->size,name,JS_EVAL_TYPE_MODULE|JS_EVAL_FLAG_COMPILE_ONLY);
+  if(JS_IsException(v))return NULL;
+  JSModuleDef*def=JS_VALUE_GET_PTR(v);set_meta(c,def,name);JS_FreeValue(c,v);return def;
+ }
+ if(g->out&&!g->out->missing[0]){size_t n=strlen(name);if(n<sizeof g->out->missing)memcpy(g->out->missing,name,n+1);}
+ JS_ThrowReferenceError(c,"Module not in verified input");return NULL;
+}
+static int eval_graph(page*p,const char*source,size_t size,int module,const char*name,const fj_input*in,fj_output*out){
+ if(!p||p->count>MAX_DOM||!source||size>(in?FJ_MODULE_POOL:MAX_SOURCE))return 0;
  JSRuntime*rt=JS_NewRuntime();if(!rt)return 0;
  JS_SetMemoryLimit(rt,5u*1024u*1024u);JS_SetMaxStackSize(rt,128u*1024u);
  quota q={1000};JS_SetInterruptHandler(rt,interrupted,&q);
  JSContext*c=JS_NewContext(rt);if(!c){JS_FreeRuntime(rt);return 0;}
+ graph_ctx graph={in,out};if(module)JS_SetModuleLoaderFunc(rt,normalize_module,load_module,&graph);
  int ok=0;JSValue global=JS_GetGlobalObject(c),nodes=JS_NewArray(c),result=JS_UNDEFINED;
  static page staged;staged=*p;
  if(JS_IsException(nodes))goto done;
@@ -43,7 +111,12 @@ static int eval_page(page*p,const char*source,size_t size,int module){
  result=JS_Eval(c,bootstrap,sizeof bootstrap-1,"falco-dom.js",JS_EVAL_TYPE_GLOBAL);
  if(JS_IsException(result))goto done;
  JS_FreeValue(c,result);
- result=JS_Eval(c,source,size,"page.js",module?JS_EVAL_TYPE_MODULE:JS_EVAL_TYPE_GLOBAL);
+ if(module){
+  result=JS_Eval(c,source,size,name,JS_EVAL_TYPE_MODULE|JS_EVAL_FLAG_COMPILE_ONLY);
+  if(JS_IsException(result))goto done;
+  set_meta(c,JS_VALUE_GET_PTR(result),name);
+  result=JS_EvalFunction(c,result);
+ }else result=JS_Eval(c,source,size,name,JS_EVAL_TYPE_GLOBAL);
  if(JS_IsException(result))goto done;
  JSContext*job_ctx=NULL;int job=0;
  for(unsigned i=0;i<128;i++){job=JS_ExecutePendingJob(rt,&job_ctx);if(job<=0)break;}
@@ -58,20 +131,27 @@ static int eval_page(page*p,const char*source,size_t size,int module){
     int h=JS_ToBool(c,hidden);JS_FreeValue(c,hidden);if(h<0){JS_FreeCString(c,str);JS_FreeValue(c,v);JS_FreeValue(c,e);goto done;}staged.nodes[i].hidden=(unsigned char)h;
     JS_FreeCString(c,str);JS_FreeValue(c,v);JS_FreeValue(c,e);
  }
+ if(out&&out->missing[0])goto done;
  *p=staged;ok=1;
 done:
  if(!ok){JSValue exc=JS_GetException(c);JS_FreeValue(c,exc);}
  JS_FreeValue(c,result);JS_FreeValue(c,nodes);JS_FreeValue(c,global);JS_FreeContext(c);JS_FreeRuntime(rt);
  return ok;
 }
+#ifndef FALCO_JS_NATIVE
+static int eval_page(page*p,const char*s,size_t n,int module){return eval_graph(p,s,n,module,"https://falco.invalid/page.js",NULL,NULL);}
+#endif
 #ifdef FALCO_JS_NATIVE
 __attribute__((section(".text.entry"),used,noreturn)) void falco_js_entry(void){
     const fj_input*in=(const fj_input*)(uintptr_t)(FI_BASE+FI_INPUT);
-    fj_output*out=(fj_output*)(uintptr_t)(FI_BASE+FI_OUTPUT);
-    out->status=0;
-    if(in->size<=FJ_SOURCE_MAX&&in->page.count<=FJ_NODES){
-        out->page=in->page;
-        if(in->module<=1&&eval_page(&out->page,in->source,in->size,in->module))out->status=FJ_OK;
+    fj_output*out=(fj_output*)(uintptr_t)(FI_BASE+FJ_OUTPUT);
+    out->status=0;out->missing[0]=0;
+    if(in->size<=FJ_SOURCE_MAX&&in->page.count<=FJ_NODES&&in->module_count<=FJ_MODULES&&in->pool_used<=FJ_MODULE_POOL&&in->external_root<=1u&&in->module<=1u){
+        out->page=in->page;const char*s=in->source;size_t n=in->size;
+        if(in->external_root&&in->module_count&&in->modules[0].offset==0&&in->modules[0].size<=in->pool_used){s=in->pool;n=in->modules[0].size;}
+        else if(in->external_root)n=0;
+        if(n&&eval_graph(&out->page,s,n,in->module,in->root[0]?in->root:"https://falco.invalid/page.js",in,out))out->status=FJ_OK;
+        else if(out->missing[0])out->status=FJ_NEED_MODULE;
     }
     __asm__ volatile("mov $2,%%eax; int $0x80; ud2":::"rax","memory");
     __builtin_unreachable();
@@ -101,6 +181,13 @@ int main(void){
  const char rejected[]="await Promise.reject(Error('fail'));";if(eval_page(&p,rejected,sizeof rejected-1,1))return 1;
  const char imported[]="import x from 'https://example.com/x.js';";if(eval_page(&p,imported,sizeof imported-1,1))return 1;
  puts("PASS inline ECMAScript module, top-level await, hidden DOM and rejected imports");
+ static fj_input in;static fj_output out;strcpy(in.root,"https://cdn.example/app/main.js");
+ const char root[]="import {answer} from './sub/../dep.js'; document.getElementById('status').textContent=String(answer);";
+ const char dep[]="export const answer=42;";
+ if(eval_graph(&p,root,sizeof root-1,1,in.root,&in,&out)||strcmp(out.missing,"https://cdn.example/app/dep.js"))return 1;
+ out.missing[0]=0;strcpy(in.modules[0].url,"https://cdn.example/app/dep.js");in.modules[0].size=sizeof dep-1;in.pool_used=sizeof dep-1;in.module_count=1;memcpy(in.pool,dep,sizeof dep);
+ if(!eval_graph(&p,root,sizeof root-1,1,in.root,&in,&out)||strcmp(p.nodes[0].text,"42")||out.missing[0])return 1;
+ puts("PASS bounded external module graph, relative URL normalization and missing-module IPC");
  return 0;
 }
 

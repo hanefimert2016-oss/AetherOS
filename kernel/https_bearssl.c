@@ -29,6 +29,7 @@ static unsigned char IO_BUFFER[BR_SSL_BUFSIZE_BIDI];
 static const char *last_status="Native TLS not attempted";
 static u32 last_tls_error, last_complete_bytes;
 static char redirect_url[FH_URL],effective_url[FH_URL];
+static char module_origin[224];static bool module_same_origin;
 static https_stream_begin_fn stream_begin;
 static https_stream_data_fn stream_data;
 static void *stream_context;
@@ -187,7 +188,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
     outb(0xE9,'C'); /* native TCP connected */
 #endif
     bool result_ok=false;
-    char request[2304];
+    char request[FH_URL+512u];
     u32 received=0;
     last_status="HTTPS: TLS handshake or certificate check failed";
     br_ssl_client_init_full(&CLIENT,&X509,falcon_tls_anchors,falcon_tls_anchor_count);
@@ -219,7 +220,9 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
     const char*suffix=review?"\r\nUser-Agent: FalconOS-Codedium/2\r\nAccept: application/json\r\nContent-Type: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\nAuthorization: Bearer ":browser_mode?"\r\nUser-Agent: FalconOS-Falco/15\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n":"\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
     char len_header[64]="";
     if(review){char number[16];k_itoa(review->bytes,number,10);k_strcpy(len_header,"\r\nContent-Length: ");k_strcat(len_header,number);k_strcat(len_header,"\r\n\r\n");}
-    const char*pieces[]={p,path,middle,host,suffix,review?review->token:"",len_header};
+    if(module_origin[0])suffix="\r\nUser-Agent: FalconOS-Falco/16\r\nAccept: text/javascript, application/javascript, */*;q=0.1\r\nOrigin: ";
+    const char*pieces[]={p,path,middle,host,suffix,review?review->token:"",len_header,module_origin,
+        module_origin[0]?"\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n":""};
     for(unsigned j=0;j<sizeof pieces/sizeof pieces[0];j++)
         for(u32 i=0;pieces[j][i];i++){
             if(at>=sizeof request){last_status="HTTPS: request too long";goto end;}
@@ -251,6 +254,9 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
             for(u32 j=0;j<rest;j++)result[j]=result[info.head+j];
             received=rest;result[received]=0;k_memset(&progress,0,sizeof progress);k_memset(&info,0,sizeof info);
         }
+        if(module_origin[0]&&info.head&&info.code==200&&!fh_module_allowed(&info,module_origin,module_same_origin)){
+            last_status="Falco module: JavaScript MIME or CORS denied";framing=FH_BAD;break;
+        }
         if(framing==FH_STATUS){
             static char status[64];char code[16];k_itoa(info.code,code,10);k_strcpy(status,"HTTPS: server returned HTTP ");k_strcat(status,code);
             last_status=status;break;
@@ -260,7 +266,9 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
             if(review){
                 if(info.code==401)last_status="Publish: expired or invalid submission code (401)";
                 else if(info.code==403||info.code==404)last_status="Publish: review service unavailable or denied (403/404)";
+                else if(info.code==409)last_status="Publish: package already submitted (409)";
                 else if(info.code==422)last_status="Publish: invalid submission (422)";
+                else if(info.code==502||info.code==503)last_status="Publish: review service unavailable; check existing review before retry";
                 else if(info.code==429)last_status="Publish: API rate limited (429)";
                 else last_status="Publish: API rejected request or invalid response";
             }else if(browser_mode&&info.error==FH_ERR_BODY)last_status="Falco: response length invalid or exceeds 8 MiB";
@@ -372,6 +380,15 @@ bool native_https_submit_review(const char*token,const char*body,u32 bytes,char*
 #define FALCON_PUBLISH_HOST "publish.falconos.tech"
 #endif
     return https_request(FALCON_PUBLISH_HOST,"/v1/reviews",response,capacity,NULL,443,false,false,&review);
+}
+/* Anonymous module GET: original document origin, no credentials or
+ * redirects. Check authenticated headers before dechunking strips them. */
+bool native_https_module_get(const char*document,const char*url,char*response,u32 capacity){
+    static char host[201],path[FH_PATH],origin[201],origin_path[FH_PATH];
+    if(module_origin[0]||stream_begin||!fh_split(document,origin,origin_path)||!fh_split(url,host,path))return false;
+    k_strcpy(module_origin,"https://");k_strcat(module_origin,origin);module_same_origin=!k_strcmp(host,origin);
+    bool ok=https_request(host,path,response,capacity,NULL,443,false,true,NULL);
+    module_origin[0]=0;module_same_origin=false;return ok;
 }
 bool native_https_browser_get(const char*host,const char*path,char*response,u32 capacity){
     effective_url[0]=0;return https_request(host,path,response,capacity,NULL,443,false,true,NULL);

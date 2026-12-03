@@ -72,6 +72,18 @@ static i32 headers_expected(const char*d,u32 n,fh_info*i,u32 expected,u32 max_ra
             if(te||!field(d+b,e-b,"chunked"))return FH_BAD;te=true;i->chunked=true;
         }else if(field(d+at,colon-at,"content-encoding")){
             if(ce)return FH_BAD;ce=true;i->identity=field(d+b,e-b,"identity");
+        }else if(browser&&field(d+at,colon-at,"content-type")){
+            if(i->mime_seen){i->js_mime=false;}
+            else{
+                u32 m=b;while(m<e&&d[m]!=';')m++;while(m>b&&(d[m-1]==' '||d[m-1]=='\t'))m--;
+                i->js_mime=field(d+b,m-b,"text/javascript")||field(d+b,m-b,"application/javascript")||
+                    field(d+b,m-b,"application/ecmascript")||field(d+b,m-b,"text/ecmascript")||
+                    field(d+b,m-b,"application/x-javascript");
+            }i->mime_seen=true;
+        }else if(browser&&field(d+at,colon-at,"access-control-allow-origin")){
+            if(i->cors_seen||b==e||e-b>=sizeof i->module_origin)i->cors_invalid=true;
+            else{for(u32 k=b;k<e;k++)i->module_origin[k-b]=d[k];i->module_origin[e-b]=0;}
+            i->cors_seen=true;
         }else if(field(d+at,colon-at,"location")){
             if(loc||b==e||e-b>=sizeof i->location)return FH_BAD;loc=true;
             for(u32 k=b;k<e;k++){if(!urlchar(d[k]))return FH_BAD;i->location[k-b]=d[k];}i->location[e-b]=0;
@@ -90,6 +102,10 @@ static i32 headers_expected(const char*d,u32 n,fh_info*i,u32 expected,u32 max_ra
 }
 i32 fh_headers(const char*d,u32 n,fh_info*i){return headers_expected(d,n,i,200,FH_RAW);}
 i32 fh_browser_headers(const char*d,u32 n,fh_info*i){return headers_expected(d,n,i,200,FH_BROWSER_RAW);}
+bool fh_module_allowed(const fh_info*i,const char*origin,bool same){
+    if(!i||!origin||i->code!=200||!i->head||!i->mime_seen||!i->js_mime)return false;
+    return same||(i->cors_seen&&!i->cors_invalid&&(!k_strcmp(i->module_origin,"*")||!k_strcmp(i->module_origin,origin)));
+}
 static i32 parse_limited(const char*d,u32 n,fh_info*i,u32 expected,u32 max_raw,u32 max_body){
     if(expected!=200&&expected!=201)return FH_BAD;
     i32 code=headers_expected(d,n,i,expected,max_raw);if(code!=FH_DONE)return code;
