@@ -1,4 +1,4 @@
-name: Falco Build 99 shared module and hydration preflight (no ISO)
+name: Falco Build 99 shared module and hydration preflight and QEMU ISO
 on:
   push:
     branches: [ci/build99-shared-module-hydration]
@@ -68,3 +68,9 @@ jobs:
             build/preflight-fixtures/
             build/visual-inputs/github/
           retention-days: 7
+  native-after-host:
+    needs: host
+    if: ${{ needs.host.result == 'success' }}
+    uses: ./.github/workflows/build-falconos-uefi-iso.yml
+    with:
+      with_intro: true
