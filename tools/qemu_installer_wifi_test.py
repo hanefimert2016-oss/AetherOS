@@ -123,15 +123,25 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False,media_test=Fa
             for ch in s:
                 send_key(monitor,{" ":"spc",".":"slash"}.get(ch,ch))
                 time.sleep(.12)
-        def check_colors(filename,targets):
-            capture(monitor,shot)
-            with Image.open(shot) as frame:
-                frame.save("dist/"+filename)
-                hist=frame.convert("RGB").resize((480,270),Image.Resampling.NEAREST).getcolors(480*270)
-                assert hist is not None
-                for target in targets:
-                    count=sum(n for n,c in hist if max(abs(c[i]-target[i]) for i in range(3))<=12)
-                    assert count>1000,(filename,target,count)
+        def check_colors(filename,targets,timeout=15):
+            # A guest "open" marker precedes its actual framebuffer commit.
+            # QEMU TCG may still expose the old terminal frame for several
+            # seconds. Poll the actual pixels, never lower the threshold.
+            deadline=time.monotonic()+timeout
+            counts=[]
+            while time.monotonic()<deadline:
+                if proc.poll() is not None:raise RuntimeError("QEMU exited before "+filename)
+                capture(monitor,shot)
+                with Image.open(shot) as frame:
+                    frame.save("dist/"+filename)
+                    hist=frame.convert("RGB").resize((480,270),Image.Resampling.NEAREST).getcolors(480*270)
+                    assert hist is not None
+                    counts=[sum(n for n,c in hist if max(abs(c[i]-target[i]) for i in range(3))<=12) for target in targets]
+                if all(n>1000 for n in counts):
+                    print("PASS framebuffer colors",filename,counts,flush=True)
+                    return
+                time.sleep(.12)
+            raise AssertionError((filename,targets,counts))
         send_key(monitor,"f2");time.sleep(.55)
         type_media("terminal");offset=len(debug.read_bytes());send_enter(monitor)
         wait_marker(b"zFn1",offset,timeout=30)
@@ -143,9 +153,9 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False,media_test=Fa
         send_key(monitor,"esc");time.sleep(.6)
         type_media("video mediatest.fvid");offset=len(debug.read_bytes());send_enter(monitor)
         wait_marker(b"MEDIA:FRAME 0\n",offset,timeout=30)
-        check_colors("FalconOS-Video-Frame-0.png",[(248,0,0)])
+        check_colors("FalconOS-Video-Frame-0.png",[(248,0,0)],timeout=4)
         wait_marker(b"MEDIA:FRAME 4\n",offset,timeout=25)
-        check_colors("FalconOS-Video-Frame-4.png",[(0,0,248)])
+        check_colors("FalconOS-Video-Frame-4.png",[(0,0,248)],timeout=4)
         send_key(monitor,"s");time.sleep(.2)
         send_key(monitor,"esc");time.sleep(.35);send_key(monitor,"esc");time.sleep(.35)
         print("PASS: real local PNG decoded and displayed, and FVID video rendered advancing distinct frames in QEMU")
