@@ -59,6 +59,8 @@ extern bool falco_aac_isolated(const faac_request*,const u8*,faac_result*);
 static i32 active_app = -1;
 #define CODEDIUM_APP_ID 18
 static void code_review_wipe(void);
+static bool code_designer;
+static i32 code_drag=-1;
 static void fapp_clear_contexts(void);
 static u32 open_at_ms = 0;     /* used for slide-in animation */
 static i32 minimized_app = -1; /* last app sent to dock by yellow light */
@@ -110,12 +112,12 @@ static void wm_store_top(void) {
 }
 static void wm_load_top(void) {
     if (wm_slot_count <= 0) {
-        active_app=-1; code_review_wipe();wm_dx=wm_dy=wm_dw=wm_dh=0; wm_max=false;
+        active_app=-1; code_review_wipe();code_drag=-1;wm_dx=wm_dy=wm_dw=wm_dh=0; wm_max=false;
         return;
     }
     const wm_slot_t *w=&wm_slots[wm_slot_count-1];
     active_app=w->minimized?-1:w->app;
-    if(active_app!=CODEDIUM_APP_ID)code_review_wipe();
+    if(active_app!=CODEDIUM_APP_ID){code_review_wipe();code_drag=-1;}
     wm_dx=w->dx; wm_dy=w->dy;
     wm_dw=w->dw; wm_dh=w->dh; wm_max=w->maximized;
 }
@@ -6643,6 +6645,81 @@ static void code_load_template(void){
     {const char*t="\nCODEDIUM:TEMPLATE-LOADED\n";while(*t)outb(0xe9,(u8)*t++);}
 #endif
 }
+/* Source-backed component designer: every change passes the package builder. */
+#define CODE_DESIGN_ITEMS (FUI_WIDGETS+FSDK_BUTTONS)
+typedef struct {i32 start,end;char label[65];} code_design_item;
+static bool code_design_scan(fui_spec*u,code_design_item*items,i32*count){
+    k_memset(u,0,sizeof *u);*count=0;
+    for(i32 at=0;at<code_len;){
+        i32 end=at;while(end<code_len&&code_text[end]!='\n')end++;
+        i32 n=end-at;u32 before=u->count;
+        if(fui_parse(u,code_text+at,(u32)n)<0)return false;
+        bool button=n>11&&!k_strncmp(code_text+at,"#ui:button=",11);
+        if(u->count!=before||button){
+            if(*count>=(i32)CODE_DESIGN_ITEMS)return false;
+            code_design_item*item=&items[(*count)++];item->start=at;item->end=end<code_len?end+1:end;
+            if(button){
+                i32 len=0;while(11+len<n&&code_text[at+11+len]!='|'&&len<64)len++;
+                k_memcpy(item->label,code_text+at+11,(u32)len);item->label[len]=0;
+            }else k_strcpy(item->label,u->widgets[before].label);
+        }at=end+1;
+    }return true;
+}
+static char design_candidate[CODE_CAP],design_package[SHFS_FBYTES];
+static bool code_design_commit(i32 n){
+    u32 bytes=0;
+    if(n<1||n>=(i32)sizeof design_candidate)return false;
+    design_candidate[n]=0;
+    if(!codedium_build_pkg(design_candidate,(u32)n,design_package,sizeof design_package,&bytes)){
+        code_status="Drop rejected: source, package or component limit";return false;
+    }
+    code_checkpoint();k_memcpy(code_text,design_candidate,(u32)n+1);
+    code_cursor=code_len=n;code_dirty=true;code_status="Design updated | F9 Preview | Ctrl+Z Undo";
+#ifdef FALCON_QEMU_BROWSER_TEST
+    {const char*t="\nCODEDIUM:DESIGN-UPDATED\n";while(*t)outb(0xe9,(u8)*t++);}
+#endif
+    return true;
+}
+static void code_design_add(i32 kind){
+    static const char*const palette[]={
+      "#ui:card=Value|0\n","#ui:progress=Progress|25|100\n",NULL,
+      "#ui:canvas=Drawing\n#ui:rect=100|100|350|650|#3478E6\n#ui:circle=720|500|200|#E87945\n#ui:line=50|900|950|900|#50D8B0\n",
+      "#ui:note=Your application note\n","#ui:button=Action|echo Action selected\n"};
+    if(kind<0||kind>=6)return;
+    fui_spec u;code_design_item items[CODE_DESIGN_ITEMS];i32 count;
+    if(!code_design_scan(&u,items,&count)){code_status="Fix existing UI directives in source";return;}
+    char field[80];const char*text=palette[kind];
+    if(kind==2){
+        if(u.input_count>=FSDK_TEXT_FIELDS){code_status="Four text fields maximum";return;}
+        bool found=false;
+        for(i32 num=1;num<=4;num++){
+            char name[]="field1";name[5]=(char)('0'+num);bool used=false;
+            for(u32 i=0;i<u.count;i++)if(u.widgets[i].kind==FUI_INPUT&&!k_strcmp(u.widgets[i].operand,name))used=true;
+            if(!used){k_strcpy(field,"#ui:input=Text input|");k_strcat(field,name);k_strcat(field,"\n");found=true;break;}
+        }
+        if(!found)return;text=field;
+    }
+    i32 n=code_len,add=k_strlen(text);
+    if(n+add+2>=(i32)CODE_CAP){code_status="Source capacity reached";return;}
+    k_memcpy(design_candidate,code_text,(u32)n);
+    if(n&&design_candidate[n-1]!='\n')design_candidate[n++]='\n';
+    k_memcpy(design_candidate+n,text,(u32)add);
+    (void)code_design_commit(n+add);
+}
+static void code_design_swap(i32 first,i32 second){
+    fui_spec u;code_design_item items[CODE_DESIGN_ITEMS];i32 count;
+    if(!code_design_scan(&u,items,&count)||first<0||second<0||first>=count||second>=count||first==second)return;
+    if(first>second){i32 tmp=first;first=second;second=tmp;}
+    code_design_item a=items[first],b=items[second];
+    if(code_text[a.end-1]!='\n'||code_text[b.end-1]!='\n'){code_status="Add newline before moving last component";return;}
+    i32 n=0;
+    k_memcpy(design_candidate+n,code_text,(u32)a.start);n+=a.start;
+    k_memcpy(design_candidate+n,code_text+b.start,(u32)(b.end-b.start));n+=b.end-b.start;
+    k_memcpy(design_candidate+n,code_text+a.end,(u32)(b.start-a.end));n+=b.start-a.end;
+    k_memcpy(design_candidate+n,code_text+a.start,(u32)(a.end-a.start));n+=a.end-a.start;
+    k_memcpy(design_candidate+n,code_text+b.end,(u32)(code_len-b.end));n+=code_len-b.end;
+    (void)code_design_commit(n);
+}
 static void code_input_key(i32 key)
 {
     code_init();
@@ -6681,6 +6758,8 @@ static void code_input_key(i32 key)
         }
         return;
     }
+    if(key==KEY_F12){code_designer=!code_designer;code_drag=-1;return;}
+    if(key==KEY_ESC&&code_designer){code_designer=false;code_drag=-1;return;}
     if (key == KEY_F5) { code_save(); return; }
     if (key == KEY_F6) { code_run(); return; }
     if (key == KEY_F7) { (void)code_export(); return; }
@@ -6721,6 +6800,7 @@ static void code_input_key(i32 key)
         if(key==KEY_HOME){code_cursor=0;return;}
         if(key==KEY_END){code_cursor=code_len;return;}
     }
+    if(code_designer){if(key>='1'&&key<='6')code_design_add(key-'1');return;}
     if (key == KEY_UP || key == KEY_DOWN) {
         i32 start = code_cursor;
         while (start > 0 && code_text[start - 1] != '\n') start--;
@@ -6774,11 +6854,61 @@ static void code_input_key(i32 key)
         code_text[code_cursor++] = c; code_len++; code_dirty=true;
     }
 }
+static void code_designer_render(i32 wx,i32 wy,i32 ww,i32 wh){
+    i32 left=wx+20,top=wy+90,bottom=wy+wh-44;
+    i32 pw=ww>=640?182:136,rx=left+pw+12,rw=ww-pw-52;
+    if(rw<120||bottom-top<160)return;
+    gfx_round_rect(left,top,pw,bottom-top,10,0x192531);
+    gfx_round_rect(rx,top,rw,bottom-top,10,0x101820);
+    gfx_text(left+12,top+10,"COMPONENTS",0xB4C4D5);
+    gfx_text(rx+12,top+10,"LAYOUT - drag to reorder",0xDCEBFA);
+    i32 mx,my;bool held;mouse_get(&mx,&my,&held);
+    bool interactive=!wm_passive_paint&&!wm_modal&&active_app==CODEDIUM_APP_ID;
+    bool click=interactive&&wm_click_enabled();
+    const char*const labels[]={"1 Card","2 Progress","3 Text input","4 Canvas","5 Note","6 Button"};
+    i32 row=(bottom-top-40)/6;if(row>40)row=40;
+    for(i32 i=0;i<6;i++){
+        i32 y=top+33+i*row;bool hover=mx>=left+8&&mx<left+pw-8&&my>=y&&my<y+row-4;
+        gfx_round_rect(left+8,y,pw-16,row-4,6,hover||code_drag==i?0x246A83:0x263846);
+        market_trim(left+15,y+6,labels[i],(pw-30)/8,0xFFFFFF);
+        if(click&&hover){(void)mouse_consume_click();click=false;code_drag=i;}
+    }
+    fui_spec u;code_design_item items[CODE_DESIGN_ITEMS];i32 count=0;
+    bool valid=code_design_scan(&u,items,&count);
+    i32 cols=rw>=420?2:1,cell=(rw-24-(cols-1)*8)/cols;
+    i32 rows=(count+cols-1)/cols;if(rows<1)rows=1;
+    i32 rh=(bottom-top-48)/rows;if(rh>48)rh=48;if(rh<20)rh=20;
+    i32 target=-1;
+    if(valid){
+        for(i32 i=0;i<count;i++){
+            i32 x=rx+12+(i%cols)*(cell+8),y=top+34+(i/cols)*rh;
+            if(y+rh>bottom-4)break;
+            bool hover=mx>=x&&mx<x+cell&&my>=y&&my<y+rh-4;
+            if(hover)target=i;
+            gfx_round_rect(x,y,cell,rh-4,6,hover||code_drag==100+i?0x24556C:0x243646);
+            market_trim(x+8,y+4,items[i].label,(cell-16)/8,0xF1F6FC);
+            if(click&&hover){(void)mouse_consume_click();click=false;code_drag=100+i;}
+        }
+        if(!count)gfx_text(rx+15,top+54,"Drop a component here",0xB4C4D5);
+    }else gfx_text(rx+15,top+54,"Fix UI syntax in source",0xE88C9A);
+    if(interactive&&code_drag>=0){
+        if(held){
+            if(mx>=rx&&mx<rx+rw&&my>=top&&my<bottom)gfx_round_outline(rx+3,top+3,rw-6,bottom-top-6,8,0x2DD4BF);
+        }else{
+            i32 drag=code_drag;code_drag=-1;
+            if(mx>=rx&&mx<rx+rw&&my>=top&&my<bottom){
+                if(drag<6)code_design_add(drag);
+                else if(target>=0)code_design_swap(drag-100,target);
+            }
+        }
+    }
+    market_trim(left,bottom+10,code_status,(ww-40)/8,PAL_TEXT_DIM);
+}
 static void render_codedium(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame)
 {
     (void)frame;
     code_init();
-    section(wx,wy,"Codedium Studio","SDK 1.3 | Live GUI designer | F9 Preview");
+    section(wx,wy,"Codedium Studio","SDK 1.4 | F12 Designer | F9 Preview");
     if(code_review_input&&!wm_passive_paint){
         i32 x=wx+24,y=wy+60,w=ww-48;
         gfx_round_rect(x,y,w,204,12,0x14243Bu);
@@ -6792,13 +6922,23 @@ static void render_codedium(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame)
         gfx_text(x+16,y+143,"Enter: submit  |  Esc: cancel",0xD5E7FFu);
         gfx_text(x+16,y+169,code_status,0xB9D1EAu);return;
     }
+    if(code_designer){
+        i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
+        gfx_round_rect(wx+20,wy+47,128,32,8,0x3478E6);gfx_text(wx+28,wy+56,"Source F12",0xFFFFFF);
+        gfx_round_rect(wx+160,wy+47,128,32,8,0x187DB6);gfx_text(wx+168,wy+56,"Preview F9",0xFFFFFF);
+        if(wm_click_enabled()&&my>=wy+47&&my<wy+79){
+            if(mx>=wx+20&&mx<wx+148){(void)mouse_consume_click();code_designer=false;code_drag=-1;return;}
+            if(mx>=wx+160&&mx<wx+288){(void)mouse_consume_click();code_drag=-1;code_preview_gui();return;}
+        }
+        code_designer_render(wx,wy,ww,wh);return;
+    }
     /* Toolbar performs real actions; not placeholder or static artwork. */
-    const char *names[]={"Save F5","Run F6","Export F7","Preview F9","Template F11","Review F10"};
-    const u32 tones[]={0x3478E6u,0x19A680u,0x8862D7u,0x187DB6u,0x7857B3u,0x167B54u};
+    const char *names[]={"Save F5","Run F6","Export F7","Preview F9","Template F11","Design F12","Review F10"};
+    const u32 tones[]={0x3478E6u,0x19A680u,0x8862D7u,0x187DB6u,0x7857B3u,0x246A83u,0x167B54u};
     i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
     bool clicked=wm_click_enabled();
-    i32 columns=ww>=760?6:3,cell=(ww-42)/columns;if(cell>136)cell=136;
-    for(i32 i=0;i<6;i++){
+    i32 columns=ww>=900?7:ww>=650?4:3,cell=(ww-42)/columns;if(cell>136)cell=136;
+    for(i32 i=0;i<7;i++){
         i32 x=wx+21+(i%columns)*cell, y=wy+47+(i/columns)*39;
         bool hover=mx>=x&&mx<x+cell-6&&my>=y&&my<y+34;
         gfx_round_rect_a(x,y,cell-6,34,8,hover?PAL_ACCENT:tones[i],255);
@@ -6811,10 +6951,11 @@ static void render_codedium(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame)
             else if(i==2)(void)code_export();
             else if(i==3)code_preview_gui();
             else if(i==4)code_load_template();
+            else if(i==5){code_designer=true;code_drag=-1;}
             else code_input_key(KEY_F10);
         }
     }
-    i32 offset=columns==6?0:39;
+    i32 offset=((7+columns-1)/columns-1)*39;
     i32 top=wy+91+offset;
     i32 area=wh-149-offset;if(area<40)area=40;
     gfx_round_rect(wx+18,top,ww-36,area,10,0x101A2Cu);
@@ -7485,7 +7626,7 @@ void apps_input_active(i32 key)
         else apps_window_snap(key==KEY_LEFT?-1:1);
         return;
     }
-    if(active_app==CODEDIUM_APP_ID&&code_review_input){code_input_key(key);return;}
+    if(active_app==CODEDIUM_APP_ID&&(code_review_input||(code_designer&&key==KEY_ESC))){code_input_key(key);return;}
     if(key==KEY_ESC&&(active_app>=builtin_app_count()||active_app==FAPP_RUNNER_APP_ID)){
         fapp_select_context(active_app);if(FAPP_CTX->input_focus){fapp_gui_input(key);return;}
     }
