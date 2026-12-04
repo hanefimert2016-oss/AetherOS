@@ -53,7 +53,7 @@ static bool valid_label(const char *s, u32 max)
 static bool write_str(char *out,u32 cap,u32 *at,const char *src)
 {
     for (u32 i=0;src[i];i++) {
-        if (*at>=4096u || *at>=cap-1) return false;
+        if (*at>=4095u || *at>=cap-1) return false;
         out[(*at)++]=src[i];
     }
     out[*at]=0;
@@ -64,6 +64,7 @@ bool codedium_build_pkg(const char *src,u32 length,char *out,u32 capacity,u32 *a
     if (!src||!out||!actual||!length||length>4095||capacity<4097)
         return false;
     manifest_t m;
+    bool has_command=false;
     k_memset(&m,0,sizeof m);
     for (u32 start=0;start<length;) {
         u32 end=start;
@@ -87,13 +88,14 @@ bool codedium_build_pkg(const char *src,u32 length,char *out,u32 capacity,u32 *a
             bit=8;valid=match_key(line,n,"# app-summary: ",m.summary,sizeof m.summary);
         } else if (n && line[0]!='#') {
             if (!market_line_allowed(line,(i32)n)) return false;
+            has_command=true;
         }
         if (!valid || (bit && (m.found&bit))) return false;
         m.found |= bit;
         start=end<length?end+1:end;
     }
     if (!fapp_ui_validate(src,length)) return false;
-    if (m.found!=15 || !valid_id(m.id) || !valid_label(m.name,40) ||
+    if (!has_command || m.found!=15 || !valid_id(m.id) || !valid_label(m.name,40) ||
         !valid_label(m.summary,75) || !market_version_valid(m.version))
         return false;
     u32 at=0;
@@ -108,11 +110,11 @@ bool codedium_build_pkg(const char *src,u32 length,char *out,u32 capacity,u32 *a
         !write_str(out,capacity,&at,"\n\n"))
         return false;
     for(u32 i=0;i<length;i++) {
-        if (at>=4096u || at>=capacity-1) return false;
+        if (at>=4095u || at>=capacity-1) return false;
         out[at++]=src[i];
     }
     if(src[length-1]!='\n') {
-        if(at>=4096u || at>=capacity-1) return false;
+        if(at>=4095u || at>=capacity-1) return false;
         out[at++]='\n';
     }
     out[at]=0;

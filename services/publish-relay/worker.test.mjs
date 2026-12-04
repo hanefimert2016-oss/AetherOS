@@ -32,3 +32,13 @@ test("single-use relay only sends server token to fixed repository",async()=>{
  assert.equal((await w.fetch(await make(),env)).status,201);
  assert.equal((await w.fetch(await make(),env)).status,401);assert.equal(calls,1);
 });
+
+test("CodeDium SDK 1.1 bounded commands and 12 GUI actions",()=>{
+ const body="let total 0\nrepeat 32 add total 1\nwhen @total ge 32 show @total\nlspci\nbatteryinfo\n";
+ const extended=pkg.replace("echo hello\n",Array.from({length:12},(_,i)=>"#ui:button=Button "+i+"|add total 1\n").join("")+body);
+ assert.equal(validPackage(extended).id,"demo-app");
+ for(const bad of ["repeat 33 add total 1","repeat 2 reboot","when 1 eq 1 update install","let total 2147483648","let x @","show @total; reboot","lspci -v","let _bad 1","vars extra"]){
+   assert.equal(validPackage(pkg.replace("echo hello",bad)),null,bad);
+ }
+ assert.equal(validPackage(extended.replace(body,"#ui:button=Extra|show @total\n"+body)),null);
+});

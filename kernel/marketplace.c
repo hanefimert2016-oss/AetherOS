@@ -83,28 +83,7 @@ static bool check_package(void) {
     sha256_hash((const u8 *)rx_data, rx_used, digest);
     hex_encode(digest, 32, hex);
     if (k_strcmp(hex, rx_digest) != 0) return false;
-    /* Strict metadata delimiter and bounded source commands. */
-    const char *body = NULL;
-    for (i32 i = 0; i + 1 < rx_used; i++) {
-        if (rx_data[i] == '\n' && rx_data[i+1] == '\n') {
-            body = rx_data + i + 2;
-            break;
-        }
-    }
-    if (!body) return false;
-    const char *line = body;
-    bool has_cmd = false;
-    for (const char *p = body; *p; p++) {
-        if (*p == '\r' || (u8)*p > 127) return false;
-        if (*p != '\n') continue;
-        i32 n = (i32)(p - line);
-        if (n > 0 && line[0] != '#') {
-            if (!market_line_allowed(line, n)) return false;
-            has_cmd = true;
-        }
-        line = p + 1;
-    }
-    return has_cmd && line[0] == 0;
+    return market_validate_app_pkg(rx_data,(u32)rx_used);
 }
 
 /* FalconOS .app.pkg executable document (FAPP/1), not host ELF/.exe.

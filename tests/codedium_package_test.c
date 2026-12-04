@@ -4,6 +4,7 @@
 #include <string.h>
 #include <stdlib.h>
 i32 k_strlen(const char *p){return (i32)strlen(p);}
+i32 k_strcmp(const char*a,const char*b){return strcmp(a,b);}
 i32 k_strncmp(const char*a,const char*b,i32 n){return strncmp(a,b,(size_t)n);}
 void k_memset(void*d,u8 v,u32 n){memset(d,v,n);}
 static void must(int cond,int code){
@@ -29,6 +30,21 @@ int main(void){
                     "# app-version: 01.0.0\n# app-summary: Sample test package\n"
                     "echo hi\n";
     must(!codedium_build_pkg(badver,(u32)strlen(badver),package,sizeof package,&result),6);
-    puts("PASS CodeDium native metadata and FAPP/1 app.pkg export");
+    const char *extended="# app-id: sdk-demo\n# app-name: SDK Demo\n# app-version: 1.1.0\n# app-summary: Integer SDK example\nlet total 0\nrepeat 32 add total 1\nwhen @total ge 32 show @total\nbatteryinfo\n";
+    must(codedium_build_pkg(extended,(u32)strlen(extended),package,sizeof package,&result),7);
+    char gui[4096];strcpy(gui,extended);
+    for(int i=0;i<12;i++){char line[80];snprintf(line,sizeof line,"#ui:button=Action %d|add total 1\n",i+1);strcat(gui,line);}
+    must(codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),8);
+    strcat(gui,"#ui:button=Thirteenth|show @total\n");
+    must(!codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),9);
+    strcpy(gui,extended);strcat(gui,"repeat 33 add total 1\n");
+    must(!codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),10);
+    strcpy(gui,extended);strcat(gui,"when 1 eq 1 update install\n");
+    must(!codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),11);
+    strcpy(gui,extended);while(strlen(gui)<3900)strcat(gui,"# 1234567890123456789012345678901234567890\n");
+    must(codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result)&&result<=4095,12);
+    while(strlen(gui)<4070)strcat(gui,"# x\n");
+    must(!codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),13);
+    puts("PASS CodeDium native metadata, 12 GUI actions, SDK grammar and consistent 4095-byte package boundary");
     return 0;
 }

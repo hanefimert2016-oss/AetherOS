@@ -23,6 +23,7 @@
 extern bool falcon_rtl8723be_detected(void);
 extern void falcon_wifi_boot_report(char*,u32);
 #include "shfs.h"
+#include "fapp_sdk.h"
 #include "falco_theme.h"
 #include "falco_html_text.h"
 #include "falco_miniweb.h"
@@ -55,6 +56,7 @@ extern bool falco_aac_isolated(const faac_request*,const u8*,faac_result*);
 static i32 active_app = -1;
 #define CODEDIUM_APP_ID 18
 static void code_review_wipe(void);
+static void fapp_clear_contexts(void);
 static u32 open_at_ms = 0;     /* used for slide-in animation */
 static i32 minimized_app = -1; /* last app sent to dock by yellow light */
 static void falco_set_query(const char *q);
@@ -238,6 +240,7 @@ void apps_close_all(void) {
     fpassword_lock();
     falco_tabs_clear();
     code_review_wipe();
+    fapp_clear_contexts();
     nc_wipe();
     wm_slot_count=0;wm_dx=wm_dy=wm_dw=wm_dh=0;
     active_app=-1;minimized_app=-1;wm_max=false;
@@ -502,7 +505,7 @@ static bool media_suffix(const char*,const char*);
 static void web_foreach_extra(void (*cb)(const char*,bool,u32,void*),void*);
 static char files_detail[128];
 #define FAPP_RUNNER_APP_ID 19  /* appended after original 19 builtin apps */
-#define FAPP_GUI_BUTTONS 4
+#define FAPP_GUI_BUTTONS FSDK_BUTTONS
 typedef struct {char caption[30];char command[181];} fapp_gui_button_t;
 typedef struct {
     char title[48],source[SHFS_PATH],output[12][80];
@@ -510,9 +513,11 @@ typedef struct {
     fapp_gui_button_t buttons[FAPP_GUI_BUTTONS];
     i32 button_count,button_selected;
     char heading[70],description[164];
+    fsdk_state sdk;
 } fapp_context_t;
 static fapp_context_t FAPP_CONTEXTS[49];
 static fapp_context_t *FAPP_CTX=&FAPP_CONTEXTS[0];
+static void fapp_clear_contexts(void){k_memset(FAPP_CONTEXTS,0,sizeof FAPP_CONTEXTS);FAPP_CTX=&FAPP_CONTEXTS[0];}
 static void fapp_select_context(i32 app){
     i32 idx=app>=builtin_app_count()?app-builtin_app_count()+1:0;
     if(idx<0||idx>=49)idx=0;
@@ -5806,6 +5811,7 @@ static void fapp_gui_reset(void){
     fapp_button_count=0;fapp_button_selected=0;fapp_gui_custom=false;
     fapp_gui_heading[0]=0;fapp_gui_description[0]=0;
     k_memset(fapp_buttons,0,sizeof fapp_buttons);
+    fsdk_reset(&FAPP_CTX->sdk);
 }
 static bool fapp_gui_field(const char *start,i32 length,char *dest,i32 capacity){
     if(length<=0||length>=capacity)return false;
@@ -5832,7 +5838,7 @@ static bool fapp_gui_directive(const char *line,i32 size){
         fapp_gui_custom=true;return true;
     }
     if(size>=11&&k_strncmp(line,button,11)==0){
-        if(fapp_button_count>=FAPP_GUI_BUTTONS)return false;
+        if(fapp_button_count>=(i32)FAPP_GUI_BUTTONS)return false;
         const char *value=line+11; i32 length=size-11,i=0;
         while(i<length&&value[i]!='|')i++;
         if(i<=0||i>=length-1)return false;
@@ -5861,17 +5867,24 @@ static bool fapp_gui_parse(const char *script){
     }
     return true;
 }
-/* No general shell pipelines, assignments or control flow. */
-static void fapp_command(const char*line){
+/* SDK arithmetic is interpreted before the limited shell allowlist.
+ * No variable can become a shell command or change the global shell state. */
+static bool fapp_command(const char*line,fsdk_state*state){
     i32 length=k_strlen(line);
-    if(!market_line_allowed(line,length)){term_push("FAPP: command blocked");return;}
-    char argv[8][64],out[256];i32 argc=sh_tokenise(line,argv,8);
-    if(argc>0&&k_strcmp(argv[0],"echo")==0){
-        const char*p=line+4;while(*p==' ')p++;term_push(p);return;
+    if(!market_line_allowed(line,length)){term_push("FAPP: command blocked");return false;}
+    i32 sdk=fsdk_exec(state,line,(u32)length,term_push);
+    if(sdk){
+        if(sdk<0)term_push("SDK error: unknown variable, quota, division by zero or overflow");
+        return sdk>0;
     }
-    if(!fapp_argv_allowed(argc,argv)){term_push("FAPP: arguments denied; use trusted system UI");return;}
-    out[0]=0;(void)sh_run_argv(argc,argv,out,sizeof out);
+    if(length>=4&&!k_strncmp(line,"echo",4)&&(length==4||line[4]==' ')){
+        const char*p=line+4;while(*p==' ')p++;term_push(p);return true;
+    }
+    char argv[8][64],out[2048];i32 argc=sh_tokenise(line,argv,8);
+    if(!fapp_argv_allowed(argc,argv)){term_push("FAPP: arguments denied; use trusted system UI");return false;}
+    out[0]=0;i32 status=sh_run_argv(argc,argv,out,sizeof out);
     const char*p=out;while(*p){char row[TERM_COLS];i32 n=0;while(*p&&*p!='\n'){if(n<TERM_COLS-1)row[n++]=*p;p++;}row[n]=0;if(n)term_push(row);if(*p)p++;}
+    return status==0;
 }
 static void fapp_gui_run_action(i32 index){
     if(index<0||index>=fapp_button_count)return;
@@ -5879,7 +5892,7 @@ static void fapp_gui_run_action(i32 index){
     if(!market_line_allowed(command,(i32)k_strlen(command)))return;
     term_init();
     term_push("FalconOS FAPP/1: user-initiated button");
-    fapp_command(command);
+    (void)fapp_command(command,&FAPP_CTX->sdk);
     for(i32 i=0;i<TERM_LINES;i++)
         k_strcpy(fapp_running_output[i],term_buf[i]);
     fapp_running_output_frozen=true;
@@ -5971,7 +5984,8 @@ static void files_launch_pkg_for(const char *path,i32 app){
     k_strcpy(fapp_running_source,path);
     fapp_running_valid=true;
     term_init();
-    term_push("FAPP/1: sandboxed FalconOS application launched");
+    term_push("FAPP/1: bounded FalconOS application launched");
+    bool completed=true;
     while(*script){
         char line[184];i32 used=0;
         while(script[used]&&script[used]!='\n'&&used<182)used++;
@@ -5980,7 +5994,7 @@ static void files_launch_pkg_for(const char *path,i32 app){
         }
         k_memcpy(line,script,(u32)used);line[used]=0;
         if(used&&line[0]!='#'){
-            fapp_command(line);
+            if(!fapp_command(line,&FAPP_CTX->sdk)){completed=false;break;}
         }
         script+=used;
         if(*script=='\n')script++;
@@ -5990,7 +6004,7 @@ static void files_launch_pkg_for(const char *path,i32 app){
     for(i32 row=0;row<TERM_LINES;row++)
         k_strcpy(fapp_running_output[row],term_buf[row]);
     fapp_running_output_frozen=true;
-    files_action_status="FAPP/1 launched in its own FalconOS window";
+    files_action_status=completed?"FAPP/1 launched in its own FalconOS window":"FAPP/1 stopped on runtime error";
 #ifdef FALCON_QEMU_UI_GALLERY
     outb(0xE9,'f');outb(0xE9,'R');
 #endif
@@ -6283,7 +6297,7 @@ static void code_history_apply(bool undo) {
     else{code_redo_valid=false;code_undo_valid=true;}
     code_dirty=true;
 }
-static const char *code_status = "F5 Save | F6 Run | F7 Export | Ctrl+Z/Y undo/redo";
+static const char *code_status = "F5 Save | F6 Run | F7 Export | F8 SDK Help | Ctrl+Z/Y";
 static void code_init(void)
 {
     if (code_ready) return;
@@ -6316,7 +6330,9 @@ static void code_save(void)
 }
 static void code_run(void)
 {
-    /* A later unsafe line cannot leave earlier commands already executed. */
+    /* Preview has its own variables; validate every line before executing. */
+    if(!fapp_ui_validate(code_text,(u32)code_len)){code_status="Invalid GUI directive";return;}
+    fsdk_state preview={0};
     for(i32 pass=0;pass<2;pass++){
         if(pass==1)term_init();
         for(i32 at=0;at<code_len;){
@@ -6330,7 +6346,7 @@ static void code_run(void)
                 if(pass==0 && !market_line_allowed(line,n)){
                     code_status="Unsafe command denied before execution";return;
                 }
-                if(pass==1)fapp_command(line);
+                if(pass==1&&!fapp_command(line,&preview)){code_status="SDK runtime error: execution stopped";apps_open(5);return;}
             }
             at+=n;
             if(at<code_len && code_text[at]=='\n')at++;
@@ -6406,6 +6422,7 @@ static void code_input_key(i32 key)
     if (key == KEY_F5) { code_save(); return; }
     if (key == KEY_F6) { code_run(); return; }
     if (key == KEY_F7) { (void)code_export(); return; }
+    if (key == KEY_F8) { fsdk_state help={0};term_init();(void)fsdk_exec(&help,"sdkhelp",7,term_push);apps_open(5);return; }
     if (key == KEY_F10) {
 #ifdef FALCON_NATIVE_MARKET
         code_review_wipe();code_review_input=true;code_status="Enter one-time fp_ code or 32 hex digits; Enter submits";
@@ -6497,7 +6514,7 @@ static void render_codedium(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame)
 {
     (void)frame;
     code_init();
-    section(wx,wy,"Codedium Studio","FAPP/1 editor  |  sandboxed commands only");
+    section(wx,wy,"Codedium Studio","SDK 1.1 | 16 variables | 12 buttons | F8 Help");
     if(code_review_input&&!wm_passive_paint){
         i32 x=wx+24,y=wy+60,w=ww-48;
         gfx_round_rect(x,y,w,204,12,0x14243Bu);
@@ -6546,29 +6563,23 @@ static void render_codedium(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame)
     i32 visible=(area-13)/19;
     if(visible<1)visible=1;
     i32 first=cursor_line>=visible?cursor_line-visible+1:0;
-    char buf[115];
-    i32 bi=0;
-    for(i32 pos=0;pos<=code_len;pos++){
-        char ch=code_text[pos];
-        i32 max_chars=(ww-102)/8;
-        if(max_chars>=(i32)sizeof buf)max_chars=(i32)sizeof buf-1;
-        if(ch!='\n'&&ch!=0&&bi<max_chars){
-            buf[bi++]=ch;continue;
-        }
-        buf[bi]=0;
+    char buf[184];
+    i32 max_chars=(ww-102)/8;if(max_chars<1)max_chars=1;
+    if(max_chars>=(i32)sizeof buf)max_chars=(i32)sizeof buf-1;
+    for(i32 start=0;start<=code_len;){
+        i32 end=start;while(end<code_len&&code_text[end]!='\n')end++;
         if(line>=first&&line<first+visible){
             i32 y=top+9+(line-first)*19;
-            if(line==cursor_line)
-                gfx_rect_a(wx+59,y-2,ww-80,19,0x306ABBu,58);
-            char num[12];k_itoa(line+1,num,10);
-            gfx_text(wx+27,y,num,PAL_TEXT_FAINT);
-            gfx_text(wx+66,y,buf,buf[0]=='#'?0x78B69Au:0xDDE7FFu);
-            if(line==cursor_line){
-                i32 x=wx+66+cursor_col*8;
-                if(x<wx+ww-27)gfx_rect(x,y+15,8,2,PAL_ACCENT);
-            }
+            i32 skip=line==cursor_line&&cursor_col>=max_chars?cursor_col-max_chars+1:0;
+            i32 n=end-start-skip;if(n<0)n=0;if(n>max_chars)n=max_chars;
+            if(n)k_memcpy(buf,code_text+start+skip,(u32)n);buf[n]=0;
+            if(line==cursor_line)gfx_rect_a(wx+59,y-2,ww-80,19,0x306ABBu,58);
+            char num[12];k_itoa(line+1,num,10);gfx_text(wx+27,y,num,PAL_TEXT_FAINT);
+            gfx_text(wx+66,y,buf,code_text[start]=='#'?0x78B69Au:0xDDE7FFu);
+            if(line==cursor_line){i32 x=wx+66+(cursor_col-skip)*8;if(x<wx+ww-27)gfx_rect(x,y+15,8,2,PAL_ACCENT);}
         }
-        bi=0;line++;
+        if(end==code_len)break;
+        start=end+1;line++;
     }
     /* Bottom status follows the real cursor and unsaved-project state. */
     i32 footer=wy+wh-43;
@@ -6598,7 +6609,7 @@ static void render_fapp_runner(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
     gfx_round_rect(ix+13,wy+26,48,48,15,0x1DAE82u);
     gfx_text_lg_centered(ix+37,wy+33,"A",0xFFFFFFu);
     market_trim(ix+78,wy+25,fapp_running_title,(iw-100)/16,aero_text());
-    gfx_text(ix+78,wy+59,"FAPP/1  /  REVIEWED COMMANDS",aero_dim());
+    gfx_text(ix+78,wy+59,"FAPP/1  /  SDK 1.1",aero_dim());
     i32 body_h=wh-169;
     if(body_h<122)body_h=122;
     aero_card(ix,wy+105,iw,body_h,15,false);
@@ -6615,9 +6626,12 @@ static void render_fapp_runner(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
         if(bw<80)bw=80;
         i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
         bool click=wm_click_enabled();
-        for(i32 i=0;i<fapp_button_count;i++){
-            const i32 bx=wx+38+(i%2)*(bw+18);
-            const i32 by=top+(i/2)*59;
+        i32 first_button=(fapp_button_selected/4)*4;
+        i32 shown=fapp_button_count-first_button;if(shown>4)shown=4;
+        for(i32 slot=0;slot<shown;slot++){
+            i32 i=first_button+slot;
+            const i32 bx=wx+38+(slot%2)*(bw+18);
+            const i32 by=top+(slot/2)*59;
             const bool active=i==fapp_button_selected;
             aero_card(bx,by,bw,45,12,active);
             gfx_round_rect(bx+10,by+11,23,23,8,
@@ -6631,7 +6645,23 @@ static void render_fapp_runner(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
                 fapp_gui_run_action(i);
             }
         }
-        output_top=top+((fapp_button_count+1)/2)*59+38;
+        output_top=top+((shown+1)/2)*59+38;
+        if(fapp_button_count>4){
+            i32 py=top+112,px=wx+38,pw=2*bw+18;
+            aero_card(px,py,50,27,8,false);
+            aero_card(px+pw-50,py,50,27,8,false);
+            gfx_text_centered(px+25,py+7,"Prev",aero_text());
+            gfx_text_centered(px+pw-25,py+7,"Next",aero_text());
+            char label[32]="Page ",num[12];
+            k_itoa(first_button/4+1,num,10);k_strcat(label,num);k_strcat(label," / ");
+            k_itoa((fapp_button_count+3)/4,num,10);k_strcat(label,num);
+            gfx_text_centered(px+pw/2,py+7,label,aero_dim());
+            if(click&&my>=py&&my<py+27){
+                if(mx>=px&&mx<px+50){(void)mouse_consume_click();fapp_button_selected=first_button?first_button-4:((fapp_button_count-1)/4)*4;}
+                else if(mx>=px+pw-50&&mx<px+pw){(void)mouse_consume_click();fapp_button_selected=first_button+4<fapp_button_count?first_button+4:0;}
+            }
+            output_top=top+173;
+        }
     }else{
         gfx_text(wx+38,wy+122,fapp_running_valid?
             "APP OUTPUT / VERIFIED FAPP/1":"No active application",

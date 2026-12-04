@@ -19,7 +19,7 @@ import tempfile
 from pathlib import Path
 
 API = "https://api.github.com/repos/hanefimert2016-oss/FalconOS-Marketplace/releases?per_page=100"
-ALLOWED = {"echo", "date", "uname", "uptime", "whoami", "pwd", "ls", "help", "cal", "hwinfo", "free", "df", "clear", "doctor", "isostudio", "storagecenter", "themecreator", "codedium", "update"}
+ALLOWED = {"echo", "date", "uname", "uptime", "whoami", "pwd", "ls", "help", "cal", "hwinfo", "free", "df", "clear", "doctor", "isostudio", "storagecenter", "themecreator", "codedium", "update", "ver", "version", "lscpu", "ssdinfo", "vmdinfo", "batteryinfo", "hdainfo", "audioinfo", "netcards", "lspci"}
 MAX_BYTES = 4096
 STATIC_ROOT = "https://raw.githubusercontent.com/hanefimert2016-oss/FalconOS-Marketplace/main/site/native/"
 APP_ID = re.compile(r"[a-z][a-z0-9-]{1,31}\Z")
@@ -43,8 +43,44 @@ def request_bytes(url):
         raise ValueError("package larger than 4096 bytes")
     return raw
 
+SDK_MUTATION = {"let", "add", "sub", "mul", "div", "mod"}
+SDK_COMPARE = {"eq", "ne", "lt", "le", "gt", "ge"}
+SDK_NAME = re.compile(r"[a-z][a-z0-9_]{0,15}\Z")
+
+def sdk_integer(value):
+    return bool(re.fullmatch(r"-?[0-9]+", value)) and -2147483648 <= int(value) <= 2147483647
+
+def sdk_operand(value):
+    return sdk_integer(value) or (value.startswith("@") and bool(SDK_NAME.fullmatch(value[1:])))
+
+def sdk_simple(words):
+    if not words:
+        return False
+    cmd = words[0]
+    if cmd in SDK_MUTATION:
+        return len(words) == 3 and bool(SDK_NAME.fullmatch(words[1])) and sdk_operand(words[2])
+    if cmd == "show":
+        return len(words) == 2 and sdk_operand(words[1])
+    return cmd in {"vars", "resetvars", "sdkhelp"} and len(words) == 1
+
+def command_allowed(line):
+    if not line or len(line) > 180 or any(ord(c) < 32 or ord(c) > 126 or c in ';|<>$\\\x60&' for c in line):
+        return False
+    words = re.split(r" +", line.rstrip(" "))
+    cmd = words[0]
+    if cmd == "repeat":
+        return len(words) == 5 and sdk_integer(words[1]) and 1 <= int(words[1]) <= 32 and words[2] in SDK_MUTATION and sdk_simple(words[2:])
+    if cmd == "when":
+        return len(words) >= 6 and sdk_operand(words[1]) and words[2] in SDK_COMPARE and sdk_operand(words[3]) and (words[4] in SDK_MUTATION or words[4] == "show") and sdk_simple(words[4:])
+    if cmd in ALLOWED:
+        return cmd == "echo" or len(words) == 1 or (cmd == "update" and words[1:] == ["status"])
+    return sdk_simple(words)
+
+def ui_field(value, limit):
+    return 0 < len(value) < limit and all(32 <= ord(c) <= 126 and c not in "|<>&$" for c in value)
+
 def validate_package(raw, app_id):
-    if len(raw) > MAX_BYTES or b"\x00" in raw or not raw.isascii():
+    if not 70 <= len(raw) <= 4095 or any(c != 10 and not 32 <= c <= 126 for c in raw):
         raise ValueError("invalid or oversized package")
     text = raw.decode("ascii")
     if not text.startswith("FAPP/1\n") or "\r" in text:
@@ -65,17 +101,36 @@ def validate_package(raw, app_id):
         raise ValueError("wrong app")
     if not APP_ID.fullmatch(vals["id"]) or not VERSION.fullmatch(vals["version"]):
         raise ValueError("invalid id/version")
-    if not NAME.fullmatch(vals["name"]) or not NAME.fullmatch(vals["summary"]):
+    semver_key(vals["version"])
+    if len(vals["name"]) > 40 or not NAME.fullmatch(vals["name"]) or not NAME.fullmatch(vals["summary"]):
         raise ValueError("invalid name/summary")
     if not script.endswith("\n"):
         raise ValueError("script must end with newline")
-    for number, line in enumerate(script.splitlines(), 1):
-        if not line or line.startswith("#"):
-            continue
-        if len(line) > 180 or line.split(maxsplit=1)[0] not in ALLOWED:
-            raise ValueError(f"invalid command on line {number}")
-        if any(x in line for x in (";", "&&", "||", "|", ">", "<", "$", chr(96), "\\", "&")):
-            raise ValueError(f"prohibited script operator on line {number}")
+    title = desc = buttons = commands = 0
+    for number, line in enumerate(script.split("\n")[:-1], 1):
+        if len(line) > 182:
+            raise ValueError(f"line too long: {number}")
+        if line.startswith("#ui:"):
+            if line.startswith("#ui:title="):
+                title += 1
+                valid = title == 1 and ui_field(line[10:], 70)
+            elif line.startswith("#ui:text="):
+                desc += 1
+                valid = desc == 1 and ui_field(line[9:], 164)
+            elif line.startswith("#ui:button="):
+                buttons += 1
+                caption, sep, action = line[11:].partition("|")
+                valid = buttons <= 12 and bool(sep) and ui_field(caption, 30) and command_allowed(action)
+            else:
+                valid = False
+            if not valid:
+                raise ValueError(f"invalid GUI directive on line {number}")
+        elif line and not line.startswith("#"):
+            if not command_allowed(line):
+                raise ValueError(f"invalid command on line {number}")
+            commands += 1
+    if not commands:
+        raise ValueError("package contains no commands")
     return vals
 
 def semver_key(version):

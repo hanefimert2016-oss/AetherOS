@@ -2,15 +2,28 @@
  * credential or arbitrary issue body. Submitted packages are never executed. */
 const REPO="hanefimert2016-oss/FalconOS-Marketplace";
 const CODE=/^fp_[0-9a-f]{32}$/;
-const COMMANDS=new Set(["echo","date","uname","uptime","whoami","pwd","ls","help","cal","hwinfo","free","df","clear","doctor","isostudio","storagecenter","themecreator","codedium","update"]);
+const COMMANDS=new Set(["echo","date","uname","uptime","whoami","pwd","ls","help","cal","hwinfo","free","df","clear","doctor","isostudio","storagecenter","themecreator","codedium","update","ver","version","lscpu","ssdinfo","vmdinfo","batteryinfo","hdainfo","audioinfo","netcards","lspci"]);
 const HEADERS={"cache-control":"no-store","x-content-type-options":"nosniff","referrer-policy":"no-referrer"};
 function json(status,body){return new Response(JSON.stringify(body),{status,headers:{...HEADERS,"content-type":"application/json; charset=utf-8"}});}
 function hex(bytes){return [...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,"0")).join("");}
 async function sha(data){return hex(await crypto.subtle.digest("SHA-256",typeof data==="string"?new TextEncoder().encode(data):data));}
+const SDK_MUTATION=new Set(["let","add","sub","mul","div","mod"]);
+const SDK_COMPARE=new Set(["eq","ne","lt","le","gt","ge"]);
+const SDK_NAME=/^[a-z][a-z0-9_]{0,15}$/;
+function sdkInteger(s){return typeof s==="string"&&/^-?[0-9]+$/.test(s)&&Number(s)>=-2147483648&&Number(s)<=2147483647;}
+function sdkOperand(s){return sdkInteger(s)||typeof s==="string"&&s.startsWith("@")&&SDK_NAME.test(s.slice(1));}
+function sdkSimple(w){
+  if(SDK_MUTATION.has(w[0]))return w.length===3&&SDK_NAME.test(w[1])&&sdkOperand(w[2]);
+  if(w[0]==="show")return w.length===2&&sdkOperand(w[1]);
+  return ["vars","resetvars","sdkhelp"].includes(w[0])&&w.length===1;
+}
 function allowed(line){
   if(!line||line.length>180||/[^\x20-\x7e]|[;|<>$\\\x60&]/.test(line))return false;
   const [cmd,...args]=line.trimEnd().split(/ +/);
-  return COMMANDS.has(cmd)&&(cmd==="echo"||cmd==="update"&&(args.length===0||args.length===1&&args[0]==="status")||args.length===0);
+  if(cmd==="repeat")return args.length===4&&sdkInteger(args[0])&&Number(args[0])>=1&&Number(args[0])<=32&&SDK_MUTATION.has(args[1])&&sdkSimple(args.slice(1));
+  if(cmd==="when")return args.length>=5&&sdkOperand(args[0])&&SDK_COMPARE.has(args[1])&&sdkOperand(args[2])&&(SDK_MUTATION.has(args[3])||args[3]==="show")&&sdkSimple(args.slice(3));
+  if(COMMANDS.has(cmd))return cmd==="echo"||cmd==="update"&&(args.length===0||args.length===1&&args[0]==="status")||args.length===0;
+  return sdkSimple([cmd,...args]);
 }
 function field(s,n){return s.length>0&&s.length<n&&!/[|<>&$]/.test(s);}
 export function validPackage(s){
@@ -27,7 +40,7 @@ export function validPackage(s){
     if(line.startsWith("#ui:")){
       if(line.startsWith("#ui:title=")){if(title++||!field(line.slice(10),70))return null;}
       else if(line.startsWith("#ui:text=")){if(desc++||!field(line.slice(9),164))return null;}
-      else if(line.startsWith("#ui:button=")){const i=line.indexOf("|",11);if(++buttons>4||i<0||!field(line.slice(11,i),30)||!allowed(line.slice(i+1)))return null;}
+      else if(line.startsWith("#ui:button=")){const i=line.indexOf("|",11);if(++buttons>12||i<0||!field(line.slice(11,i),30)||!allowed(line.slice(i+1)))return null;}
       else return null;
     }else if(line&&!line.startsWith("#")){if(!allowed(line))return null;commands++;}
   }

@@ -66,7 +66,7 @@ static bool valid_record(void)
             body = (i32)i + 2; break;
         }
     }
-    if (body < 0) return false;
+    if (body < 0 || n>4095u || !fapp_ui_validate(src+body,n-(u32)body)) return false;
     for (u32 start = body; start < n;) {
         u32 end = start;
         while (end < n && src[end] != '\n') end++;
