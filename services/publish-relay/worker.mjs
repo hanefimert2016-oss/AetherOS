@@ -115,6 +115,8 @@ function pairParams(params){
   if(["id","pkg","app"].some(k=>params.getAll(k).length!==1))return null;
   return {id,pkg,app};
 }
+// HTML form navigations must retain the same-origin Origin header.
+// no-referrer can cause browsers to send Origin: null for form POSTs.
 function page(env,code=null,pair=null,approved=false){
   const key=env.TURNSTILE_SITE_KEY||"";
   if(!/^[A-Za-z0-9_-]{10,100}$/.test(key))return json(503,{error:"not configured"});
@@ -122,7 +124,7 @@ function page(env,code=null,pair=null,approved=false){
   if(pair){
     form=approved?'<h2>Device approved</h2><p>Return to CodeDium and press Enter to submit <strong>'+pair.app+'</strong>. No code to type.</p><p>Approval expires in 10 minutes and is single use. Your package is not yet submitted.</p>':'<h2>Approve FalconOS device</h2><p>Application: <strong>'+pair.app+'</strong></p><p>Package SHA-256:</p><pre>'+pair.pkg+'</pre><p>Only approve a QR code displayed on your own computer. This permits one public review request for this exact package, not automatic publication.</p><form method="post" action="/pair"><input type="hidden" name="id" value="'+pair.id+'"><input type="hidden" name="pkg" value="'+pair.pkg+'"><input type="hidden" name="app" value="'+pair.app+'"><div class="cf-turnstile" data-sitekey="'+key+'" data-action="publish"></div><button>Approve this device and application</button></form><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>';
   }
-  return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>FalconOS Publish</title><style>body{font:17px system-ui;max-width:600px;margin:60px auto;padding:20px;color:#172538}button{padding:12px;margin-top:16px}pre{overflow-wrap:anywhere;white-space:pre-wrap;background:#eef2f8;padding:15px}</style><h1>FalconOS application review</h1>'+form+'</html>',{headers:{...HEADERS,"content-type":"text/html; charset=utf-8","content-security-policy":"default-src 'none'; script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"}});
+  return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>FalconOS Publish</title><style>body{font:17px system-ui;max-width:600px;margin:60px auto;padding:20px;color:#172538}button{padding:12px;margin-top:16px}pre{overflow-wrap:anywhere;white-space:pre-wrap;background:#eef2f8;padding:15px}</style><h1>FalconOS application review</h1>'+form+'</html>',{headers:{...HEADERS,"referrer-policy":"same-origin","content-type":"text/html; charset=utf-8","content-security-policy":"default-src 'none'; script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"}});
 }
 async function quota(db,key,limit,day){
   return !!await db.prepare("INSERT INTO quota(k,n,day) VALUES(?1,1,?2) ON CONFLICT(k) DO UPDATE SET n=n+1 WHERE n<?3 RETURNING n").bind(key,day,limit).first();

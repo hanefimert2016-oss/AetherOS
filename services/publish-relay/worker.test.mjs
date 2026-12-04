@@ -145,3 +145,27 @@ test("QR device approval binds a private verifier to exactly one package",async(
  assert.equal((await worker.fetch(await submit(),env)).status,201);
  assert.equal((await worker.fetch(await submit(),env)).status,401);assert.equal(upstream,1);
 });
+
+test("HTML form origin regression: same-origin policy and strict POST origin validation",async()=>{
+ const env={PUBLISH_HOST:"publish.falconos.tech",DB:{},GITHUB_TOKEN:"fixture",TURNSTILE_SECRET:"fixture",IP_HASH_SECRET:"fixture",TURNSTILE_SITE_KEY:"fixture_site_key"};
+ let calls=0;
+ const w=createWorker(async()=>{calls++;throw Error("verification must not be called");});
+ const base="https://publish.falconos.tech";
+ const params=new URLSearchParams({id:"a".repeat(64),pkg:"b".repeat(64),app:"demo-app"});
+ for(const route of ["/","/pair?"+params]){
+   const page=await w.fetch(new Request(base+route),env);
+   assert.equal(page.status,200);
+   assert.equal(page.headers.get("referrer-policy"),"same-origin");
+   assert.match(page.headers.get("content-security-policy"),/form-action 'self'/);
+ }
+ for(const route of ["/code","/pair"]){
+   for(const origin of [null,"null","https://example.invalid","http://publish.falconos.tech",base]){
+     const headers={"content-type":"application/x-www-form-urlencoded","CF-Connecting-IP":"192.0.2.1"};
+     if(origin!==null)headers.origin=origin;
+     const response=await w.fetch(new Request(base+route,{method:"POST",headers,body:params}),env);
+     assert.equal(response.status,origin===base?400:403);
+     assert.equal((await response.json()).error,origin===base?"verification required":"origin");
+   }
+ }
+ assert.equal(calls,0);
+});

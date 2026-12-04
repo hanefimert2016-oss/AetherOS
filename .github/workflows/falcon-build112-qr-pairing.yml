@@ -110,6 +110,37 @@ jobs:
           else
             npx --yes wrangler@4 deploy --config=wrangler.ci.toml
           fi
+      - name: Verify live HTML form policy and strict origin checks without submitting a review
+        run: |
+          python3 - <<'PY'
+          import json, time, urllib.request, urllib.error, urllib.parse
+          base="https://publish.falconos.tech"
+          params=urllib.parse.urlencode({"id":"a"*64,"pkg":"b"*64,"app":"demo-app"})
+          def request(path, origin=None, data=None):
+              headers={}
+              if origin is not None: headers["Origin"]=origin
+              if data is not None: headers["Content-Type"]="application/x-www-form-urlencoded"
+              req=urllib.request.Request(base+path,headers=headers,data=data)
+              try:
+                  with urllib.request.urlopen(req,timeout=15) as r:
+                      return r.status,r.headers,r.read()
+              except urllib.error.HTTPError as e:
+                  return e.code,e.headers,e.read()
+          for attempt in range(5):
+              try:
+                  for path in ("/","/pair?"+params):
+                      status,headers,_=request(path)
+                      assert status==200 and headers.get("Referrer-Policy")=="same-origin", "Live page policy mismatch"
+                  for path in ("/code","/pair"):
+                      for origin,expected,message in ((base,400,"verification required"),("null",403,"origin"),("https://example.invalid",403,"origin")):
+                          status,headers,body=request(path,origin,params.encode())
+                          assert status==expected and json.loads(body).get("error")==message, "Live form origin check mismatch"
+                  print("Live HTML policy and origin validation passed; no human-verification token or review submitted")
+                  break
+              except (AssertionError, ValueError, OSError):
+                  if attempt==4: raise SystemExit("Live form checks failed; inspect deployed route and response headers.")
+                  time.sleep(3)
+          PY
   iso:
     needs: [validate, deploy]
     if: ${{ always() && needs.validate.result == 'success' && !contains(github.event.head_commit.message || '', '[deploy-only]') }}
