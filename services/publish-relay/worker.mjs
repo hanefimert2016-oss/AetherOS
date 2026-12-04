@@ -7,7 +7,14 @@ const SHORT=/^[1-9a-hjkmnp-z]{10}$/;
 function shortCode(){return Array.from(crypto.getRandomValues(new Uint8Array(10)),x=>SHORT_ALPHABET[x&31]).join("");}
 async function codeHash(env,code){return sha(SHORT.test(code)?env.IP_HASH_SECRET+"\0short-code\0"+code:code);}
 const COMMANDS=new Set(["echo","date","uname","uptime","whoami","pwd","ls","help","cal","hwinfo","free","df","clear","doctor","isostudio","storagecenter","themecreator","codedium","update","ver","version","lscpu","ssdinfo","vmdinfo","batteryinfo","hdainfo","audioinfo","netcards","lspci"]);
-const HEADERS={"cache-control":"no-store","x-content-type-options":"nosniff","referrer-policy":"no-referrer","x-falcon-publish-revision":"siteverify-transport-v4"};
+// Daily limits are UTC-based and existing counters remain intact.
+const LIMITS=Object.freeze({verificationAttempts:300,approvals:100,approvalsGlobal:10000,reviewAttempts:300,shortAttemptsGlobal:10000,reviews:50,reviewsGlobal:5000});
+function limitResponse(error,scope,limit){
+  const next=new Date();
+  next.setUTCHours(24,0,0,0);
+  return json(429,{error,scope,limit,reset_at:next.toISOString()});
+}
+const HEADERS={"cache-control":"no-store","x-content-type-options":"nosniff","referrer-policy":"no-referrer","x-falcon-publish-revision":"publish-limits-v5"};
 function json(status,body){return new Response(JSON.stringify(body),{status,headers:{...HEADERS,"content-type":"application/json; charset=utf-8"}});}
 function hex(bytes){return [...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,"0")).join("");}
 async function sha(data){return hex(await crypto.subtle.digest("SHA-256",typeof data==="string"?new TextEncoder().encode(data):data));}
@@ -185,7 +192,7 @@ async function handle(request,env,fetcher,trace){
     const token=form.get("cf-turnstile-response");
     if(!token||token.length>2048||form.getAll("cf-turnstile-response").length!==1)return json(400,{error:"verification required"});
     trace.stage="verification-quota";
-    if(!await quota(env.DB,"code-attempt:"+day+":"+iphash,12,day))return json(429,{error:"limit"});
+    if(!await quota(env.DB,"code-attempt:"+day+":"+iphash,LIMITS.verificationAttempts,day))return limitResponse("limit","verification-attempts-per-ip",LIMITS.verificationAttempts);
     trace.stage="turnstile-request";
     // Cloudflare's documented JSON transport; manual redirects are supported
     // by older Workers runtimes as well. Never follow redirects with secrets.
@@ -202,7 +209,8 @@ async function handle(request,env,fetcher,trace){
     }
     if(check.hostname!==env.PUBLISH_HOST||check.action!=="publish")return json(403,{error:"verification failed"});
     trace.stage="approval-quota";
-    if(!await quota(env.DB,"codes:"+day+":"+iphash,3,day)||!await quota(env.DB,"codes-global:"+day,100,day))return json(429,{error:"limit"});
+    if(!await quota(env.DB,"codes:"+day+":"+iphash,LIMITS.approvals,day))return limitResponse("limit","approvals-per-ip",LIMITS.approvals);
+    if(!await quota(env.DB,"codes-global:"+day,LIMITS.approvalsGlobal,day))return limitResponse("limit","approvals-global",LIMITS.approvalsGlobal);
     if(pair){
       trace.stage="pairing-write";
       const now=Math.floor(Date.now()/1000);
@@ -220,8 +228,8 @@ async function handle(request,env,fetcher,trace){
   if(!CODE.test(code)&&!SHORT.test(code))return json(401,{error:"one-time code required"});
   if(!/^application\/json(?:;|$)/i.test(request.headers.get("content-type")||""))return json(415,{error:"type"});
   trace.stage="review-quota";
-  if(!await quota(env.DB,"review-attempt:"+day+":"+iphash,12,day))return json(429,{error:"limit"});
-  if(SHORT.test(code)&&!await quota(env.DB,"short-attempt-global:"+day,300,day))return json(429,{error:"short code attempt limit"});
+  if(!await quota(env.DB,"review-attempt:"+day+":"+iphash,LIMITS.reviewAttempts,day))return limitResponse("limit","review-attempts-per-ip",LIMITS.reviewAttempts);
+  if(SHORT.test(code)&&!await quota(env.DB,"short-attempt-global:"+day,LIMITS.shortAttemptsGlobal,day))return limitResponse("short code attempt limit","short-code-attempts-global",LIMITS.shortAttemptsGlobal);
   let item;try{item=await parseReview(await limitedBody(request,16384));}catch{return json(422,{error:"invalid package"});}
   trace.stage="review-authorization";
   const now=Math.floor(Date.now()/1000),hash=await codeHash(env,code);
@@ -231,7 +239,8 @@ async function handle(request,env,fetcher,trace){
   }
   if(!consumed)return json(401,{error:"invalid, unapproved, used or expired code"});
   trace.stage="submission-quota";
-  if(!await quota(env.DB,"reviews:"+day+":"+iphash,3,day)||!await quota(env.DB,"reviews-global:"+day,30,day))return json(429,{error:"daily limit"});
+  if(!await quota(env.DB,"reviews:"+day+":"+iphash,LIMITS.reviews,day))return limitResponse("daily limit","reviews-per-ip",LIMITS.reviews);
+  if(!await quota(env.DB,"reviews-global:"+day,LIMITS.reviewsGlobal,day))return limitResponse("daily limit","reviews-global",LIMITS.reviewsGlobal);
   // Unknown upstream outcome stays reserved to avoid duplicate issues.
   trace.stage="submission-reserve";
   const reserved=await env.DB.prepare("INSERT INTO submissions(digest,created) VALUES(?1,?2) ON CONFLICT(digest) DO NOTHING RETURNING digest").bind(item.digest,Math.floor(Date.now()/1000)).first();

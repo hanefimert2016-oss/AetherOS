@@ -108,7 +108,7 @@ test("short code requires genuine server verification, expires, and is single-us
  const another=/<pre>([1-9a-hjkmnp-z]{10})<\/pre>/.exec(await(await w.fetch(issue(),env)).text())[1];
  for(const key of codes.keys())codes.set(key,0);
  assert.equal((await w.fetch(await make(another),env)).status,401);assert.equal(reviews,1);
- const day=new Date().toISOString().slice(0,10);quotas.set("short-attempt-global:"+day,300);
+ const day=new Date().toISOString().slice(0,10);quotas.set("short-attempt-global:"+day,10000);
  assert.equal((await w.fetch(await make(another),env)).status,429);assert.equal(reviews,1);
 });
 
@@ -289,4 +289,55 @@ test("Siteverify transport uses canonical JSON and refuses redirects, invalid se
    const r=await w.fetch(new Request(base+"/code",{method:"POST",headers:{origin:base,"content-type":"application/x-www-form-urlencoded","CF-Connecting-IP":"192.0.2.1"},body:"cf-turnstile-response=invalid-fixture"}),env);
    const data=await r.json();assert.equal(r.status,status,JSON.stringify(data));assert.equal(data.kind??null,kind);assert.equal(calls,1);
  }
+});
+
+test("Raised Publish quotas preserve existing counters and enforce exact new boundaries",async()=>{
+ const counts=new Map(),seen=new Map();let verifies=0,posts=0;
+ const DB={prepare(sql){return {bind(...args){return {
+   async first(){
+     if(sql.startsWith("INSERT INTO quota")){
+       const [key,day,limit]=args,prefix=key.split(":")[0],n=counts.get(prefix)||0;
+       seen.set(prefix,limit);
+       if(n>=limit)return null;
+       counts.set(prefix,n+1);return {n:n+1};
+     }
+     if(sql.startsWith("DELETE FROM codes"))return {hash:"fixture"};
+     if(sql.startsWith("INSERT INTO submissions"))return {digest:"fixture"};
+     throw Error("unexpected SQL");
+   },async run(){return {};}
+ };}};}};
+ const base="https://publish.falconos.tech";
+ const env={PUBLISH_HOST:"publish.falconos.tech",DB,GITHUB_TOKEN:"fixture",TURNSTILE_SECRET:"fixture",IP_HASH_SECRET:"private-fixture",TURNSTILE_SITE_KEY:"fixture_site_key"};
+ const w=createWorker(async(url)=>{
+   if(url.endsWith("/siteverify")){verifies++;return Response.json({success:true,hostname:env.PUBLISH_HOST,action:"publish"});}
+   posts++;return Response.json({number:123},{status:201});
+ });
+ const issue=()=>new Request(base+"/code",{method:"POST",headers:{origin:base,"content-type":"application/x-www-form-urlencoded","CF-Connecting-IP":"192.0.2.1"},body:"cf-turnstile-response=fixture&short=1"});
+ const review=async()=>new Request(base+"/v1/reviews",{method:"POST",headers:{"authorization":"Bearer 123456789a","content-type":"application/json","CF-Connecting-IP":"192.0.2.1"},body:await payload()});
+ const denied=async(req,scope,limit)=>{
+   const r=await w.fetch(req,env);
+   assert.equal(r.status,429);
+   const body=await r.json();
+   assert.equal(body.scope,scope);assert.equal(body.limit,limit);
+   assert.match(body.reset_at,/T00:00:00\.000Z$/);
+ };
+ // Existing users who already exhausted the former limits can continue.
+ counts.set("code-attempt",12);counts.set("codes",3);counts.set("codes-global",100);
+ assert.equal((await w.fetch(issue(),env)).status,200);
+ assert.equal(counts.get("code-attempt"),13);assert.equal(counts.get("codes"),4);
+ assert.equal(seen.get("code-attempt"),300);assert.equal(seen.get("codes"),100);assert.equal(seen.get("codes-global"),10000);
+ counts.set("code-attempt",299);assert.equal((await w.fetch(issue(),env)).status,200);
+ const before=verifies;await denied(issue(),"verification-attempts-per-ip",300);assert.equal(verifies,before);
+ counts.set("code-attempt",0);counts.set("codes",99);assert.equal((await w.fetch(issue(),env)).status,200);
+ await denied(issue(),"approvals-per-ip",100);
+ counts.set("codes",0);counts.set("codes-global",10000);await denied(issue(),"approvals-global",10000);
+ counts.set("review-attempt",12);counts.set("short-attempt-global",300);counts.set("reviews",3);counts.set("reviews-global",30);
+ assert.equal((await w.fetch(await review(),env)).status,201);
+ assert.equal(seen.get("review-attempt"),300);assert.equal(seen.get("short-attempt-global"),10000);assert.equal(seen.get("reviews"),50);assert.equal(seen.get("reviews-global"),5000);
+ counts.set("review-attempt",300);await denied(await review(),"review-attempts-per-ip",300);
+ counts.set("review-attempt",0);counts.set("short-attempt-global",10000);await denied(await review(),"short-code-attempts-global",10000);
+ counts.set("short-attempt-global",0);counts.set("reviews",49);assert.equal((await w.fetch(await review(),env)).status,201);
+ await denied(await review(),"reviews-per-ip",50);
+ counts.set("reviews",0);counts.set("reviews-global",5000);await denied(await review(),"reviews-global",5000);
+ assert.equal(posts,2);
 });
