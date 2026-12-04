@@ -6758,7 +6758,7 @@ static void code_input_key(i32 key)
         }
         return;
     }
-    if(key==KEY_F12){code_designer=!code_designer;code_drag=-1;return;}
+    if((kbd_mod_state()&KMOD_CTRL)&&(key=='d'||key=='D')){code_designer=!code_designer;code_drag=-1;return;}
     if(key==KEY_ESC&&code_designer){code_designer=false;code_drag=-1;return;}
     if (key == KEY_F5) { code_save(); return; }
     if (key == KEY_F6) { code_run(); return; }
@@ -6908,7 +6908,7 @@ static void render_codedium(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame)
 {
     (void)frame;
     code_init();
-    section(wx,wy,"Codedium Studio","SDK 1.4 | F12 Designer | F9 Preview");
+    section(wx,wy,"Codedium Studio","SDK 1.4 | Ctrl+D Designer | F9 Preview");
     if(code_review_input&&!wm_passive_paint){
         i32 x=wx+24,y=wy+60,w=ww-48;
         gfx_round_rect(x,y,w,204,12,0x14243Bu);
@@ -6924,7 +6924,7 @@ static void render_codedium(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame)
     }
     if(code_designer){
         i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
-        gfx_round_rect(wx+20,wy+47,128,32,8,0x3478E6);gfx_text(wx+28,wy+56,"Source F12",0xFFFFFF);
+        gfx_round_rect(wx+20,wy+47,128,32,8,0x3478E6);gfx_text(wx+28,wy+56,"Source Ctrl+D",0xFFFFFF);
         gfx_round_rect(wx+160,wy+47,128,32,8,0x187DB6);gfx_text(wx+168,wy+56,"Preview F9",0xFFFFFF);
         if(wm_click_enabled()&&my>=wy+47&&my<wy+79){
             if(mx>=wx+20&&mx<wx+148){(void)mouse_consume_click();code_designer=false;code_drag=-1;return;}
@@ -6933,7 +6933,7 @@ static void render_codedium(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame)
         code_designer_render(wx,wy,ww,wh);return;
     }
     /* Toolbar performs real actions; not placeholder or static artwork. */
-    const char *names[]={"Save F5","Run F6","Export F7","Preview F9","Template F11","Design F12","Review F10"};
+    const char *names[]={"Save F5","Run F6","Export F7","Preview F9","Template F11","Design ^D","Review F10"};
     const u32 tones[]={0x3478E6u,0x19A680u,0x8862D7u,0x187DB6u,0x7857B3u,0x246A83u,0x167B54u};
     i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;
     bool clicked=wm_click_enabled();

@@ -186,7 +186,28 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False,media_test=Fa
         send_key(monitor,"esc");time.sleep(.5)
         # Restore editor text without saving/publishing the template.
         command(monitor,"send-key",{"keys":[{"type":"qcode","data":"ctrl"},{"type":"qcode","data":"z"}],"hold-time":80})
-        time.sleep(.35);send_key(monitor,"esc");time.sleep(.6)
+        time.sleep(.35)
+        # Exercise the designer's keyboard palette and the real guest editor.
+        command(monitor,"send-key",{"keys":[{"type":"qcode","data":"ctrl"},{"type":"qcode","data":"d"}],"hold-time":80})
+        time.sleep(.5)
+        for component in ("3","4"):
+            mark=len(debug.read_bytes());send_key(monitor,component)
+            wait_marker(b"CODEDIUM:DESIGN-UPDATED",mark)
+        capture(monitor,shot)
+        with Image.open(shot) as image:image.save("dist/FalconOS-CodeDium-Visual-Designer.png")
+        mark=len(debug.read_bytes());send_key(monitor,"f9")
+        wait_marker(b"PKG:FAPP-LAUNCHED\n",mark)
+        send_key(monitor,"f4")
+        for ch in "abc":
+            mark=len(debug.read_bytes());send_key(monitor,ch)
+            wait_marker(b"CODEDIUM:TEXT-EDITED\n",mark)
+        capture(monitor,shot)
+        with Image.open(shot) as image:image.save("dist/FalconOS-CodeDium-Text-Canvas.png")
+        send_enter(monitor);time.sleep(.2)
+        send_key(monitor,"esc");time.sleep(.4)
+        send_key(monitor,"esc");time.sleep(.3)
+        send_key(monitor,"esc");time.sleep(.6)
+        print("PASS: CodeDium SDK 1.4 designer palette and native text input")
         print("PASS: CodeDium SDK 1.3 GUI preview, native dashboard and user action changed rendered live progress")
     # QMP button events must traverse the guest PS/2 device. A real right
     # click on unused desktop (the pointer starts in the middle) opens menu.
@@ -404,7 +425,7 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False,media_test=Fa
                 keys.append({"type":"qcode","data":qcode})
                 command(monitor,"send-key",{"keys":keys,"hold-time":80});time.sleep(.10)
             offset=len(debug.read_bytes());send_enter(monitor)
-            deadline=time.monotonic()+300
+            deadline=time.monotonic()+480
             while time.monotonic()<deadline:
                 raw=debug.read_bytes()[offset:].decode("ascii",errors="replace")
                 match=re.search(r"FALCO:HEAVY nodes=(\d+) limits=(\d+) main=(\d+) node=(\d+) depth=(\d+) css=(\d+) script=(\d+) resource=(\d+) css_failed=(\d+) js_failed=(\d+) modules=(\d+) module_loaded=(\d+) module_dependencies=(\d+)",raw)
@@ -422,6 +443,7 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False,media_test=Fa
                     raise RuntimeError("Live GitHub navigation failed: "+raw[-1200:])
                 time.sleep(.3)
             else:
+                heavy["last_debug"]=raw[-4000:]
                 mark=len(debug.read_bytes());send_key(monitor,"esc")
                 wait_marker(b"FALCO:CANCELLED",mark,timeout=45)
                 raise TimeoutError("CI budget expired; guest Escape cancellation verified")
@@ -464,6 +486,13 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False,media_test=Fa
                 ev("ctrl",False);time.sleep(.4)
             # First clear any download overlay left over from earlier tests
             # by opening a new tab via the global browser shortcut.
+            baseline="live-github"
+            if heavy["status"]!="PASS":
+                baseline="native-fixture-after-live-failure"
+                mark=len(debug.read_bytes());send_key(monitor,"f8")
+                wait_marker(b"FALCO:MODERN-JS-PASS",mark,timeout=35)
+                wait_marker(b"FALCO:NATIVE-HEAP-96MIB-PASS",mark,timeout=35)
+                wait_marker(b"FALCO:HEAVY nodes=",mark,timeout=35)
             mark=len(debug.read_bytes());ctrl("t")
             wait_marker(b"FALCO:TAB cached=0 slot=1",mark,timeout=20)
             mark=len(debug.read_bytes());send_key(monitor,"f8")
@@ -479,7 +508,7 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False,media_test=Fa
             assert len(switches)==3 and all(s[0]=="1" for s in switches),raw
             assert switches[0][1]==switches[2][1]!=switches[1][1] and switches[0][2]==switches[2][2],raw
             assert "FALCO:NAVIGATION" not in raw,raw
-            cache_test={"status":"PASS","switches":switches,"network_navigation_count":0,"modern_module":"PASS","native_heap_96mib":"PASS"}
+            cache_test={"status":"PASS","baseline":baseline,"switches":switches,"network_navigation_count":0,"modern_module":"PASS","native_heap_96mib":"PASS"}
         except Exception as error:
             cache_test["error"]=str(error)
         finally:
