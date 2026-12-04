@@ -27,7 +27,7 @@ test("single-use relay only sends server token to fixed repository",async()=>{
  let consumed=false,reserved=false,calls=0;
  const DB={prepare(sql){return {bind(){return {async first(){if(sql.startsWith("DELETE FROM codes")){if(consumed)return null;consumed=true;return {hash:"fixture"};}if(sql.startsWith("UPDATE pairings"))return null;if(sql.startsWith("INSERT INTO submissions")){if(reserved)return null;reserved=true;return {digest:"fixture"};}return {n:1};},async run(){return {};}};}};}};
  const env={PUBLISH_HOST:"publish.falconos.tech",DB,GITHUB_TOKEN:"SERVER_ONLY",TURNSTILE_SECRET:"fixture",IP_HASH_SECRET:"fixture"};
- const w=createWorker(async(url,options)=>{calls++;assert.equal(url,"https://api.github.com/repos/hanefimert2016-oss/FalconOS-Marketplace/issues");assert.equal(options.redirect,"error");assert.equal(options.headers.authorization,"Bearer SERVER_ONLY");assert(!options.body.includes("fp_012345"));return new Response('{"number":12}',{status:201});});
+ const w=createWorker(async(url,options)=>{calls++;assert.equal(url,"https://api.github.com/repos/hanefimert2016-oss/FalconOS-Marketplace/issues");assert.equal(options.redirect,"manual");assert.equal(options.headers.authorization,"Bearer SERVER_ONLY");assert(!options.body.includes("fp_012345"));return new Response('{"number":12}',{status:201});});
  const make=async()=>new Request("https://publish.falconos.tech/v1/reviews",{method:"POST",headers:{"CF-Connecting-IP":"192.0.2.1","authorization":"Bearer fp_0123456789abcdef0123456789abcdef","content-type":"application/json"},body:await payload()});
  assert.equal((await w.fetch(await make(),env)).status,201);
  assert.equal((await w.fetch(await make(),env)).status,401);assert.equal(calls,1);
@@ -227,8 +227,9 @@ test("Actual SQLite schema executes quotas, pairing and one-use review; invalid 
    let approve=false,github=0;
    const w=createWorker(async(url,options)=>{
      if(url.endsWith("/siteverify")){
-       assert.equal(options.headers["content-type"],"application/x-www-form-urlencoded");
-       assert.equal(new URLSearchParams(options.body).get("response"),"fixture-token");
+       assert.equal(options.headers["content-type"],"application/json");
+       assert.equal(options.redirect,"manual");
+       assert.equal(JSON.parse(options.body).response,"fixture-token");
        return Response.json({success:approve,hostname:env.PUBLISH_HOST,action:"publish"});
      }
      github++;
@@ -263,4 +264,29 @@ test("Unexpected database or upstream failures expose only safe stage and catego
  assert.equal(result.kind,"database-schema");
  assert.match(result.reference,/^[0-9a-f-]{36}$/);
  assert(!JSON.stringify(result).includes("private-fixture"));
+});
+
+test("Siteverify transport uses canonical JSON and refuses redirects, invalid server credentials and invalid challenge",async()=>{
+ const env={PUBLISH_HOST:"publish.falconos.tech",DB:{prepare(sql){assert(sql.startsWith("INSERT INTO quota"));return {bind(){return {async first(){return {n:1};}};}};}},GITHUB_TOKEN:"fixture",TURNSTILE_SECRET:"fixture-secret",IP_HASH_SECRET:"private-fixture",TURNSTILE_SITE_KEY:"fixture_site_key"};
+ const base="https://publish.falconos.tech";
+ const cases=[
+   [()=>new Response(null,{status:302,headers:{location:"https://example.invalid/"}}),503,"unexpected-redirect"],
+   [()=>new Response("unavailable",{status:503}),503,"upstream-http"],
+   [()=>Response.json({success:false,"error-codes":["invalid-input-secret"]}),503,"verification-configuration"],
+   [()=>Response.json({success:false,"error-codes":["internal-error"]}),503,"upstream-internal"],
+   [()=>Response.json({success:false,"error-codes":["invalid-input-response"]}),403,null],
+   [()=>Response.json({success:true,hostname:"example.invalid",action:"publish"}),403,null],
+   [()=>Response.json({success:true,hostname:env.PUBLISH_HOST,action:"other"}),403,null]
+ ];
+ for(const [response,status,kind] of cases){
+   let calls=0;
+   const w=createWorker(async(url,opts)=>{
+     calls++;assert.equal(url,"https://challenges.cloudflare.com/turnstile/v0/siteverify");
+     assert.equal(opts.redirect,"manual");assert.equal(opts.headers["content-type"],"application/json");
+     assert.deepEqual(JSON.parse(opts.body),{secret:"fixture-secret",response:"invalid-fixture",remoteip:"192.0.2.1"});
+     return response();
+   });
+   const r=await w.fetch(new Request(base+"/code",{method:"POST",headers:{origin:base,"content-type":"application/x-www-form-urlencoded","CF-Connecting-IP":"192.0.2.1"},body:"cf-turnstile-response=invalid-fixture"}),env);
+   const data=await r.json();assert.equal(r.status,status,JSON.stringify(data));assert.equal(data.kind??null,kind);assert.equal(calls,1);
+ }
 });

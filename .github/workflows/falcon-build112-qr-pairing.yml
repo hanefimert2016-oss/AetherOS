@@ -116,7 +116,7 @@ jobs:
           import json, re, time, urllib.request, urllib.error, urllib.parse
           base="https://publish.falconos.tech"
           params={"id":"a"*64,"pkg":"b"*64,"app":"demo-app"}
-          revision="review-diagnostics-v3"
+          revision="siteverify-transport-v4"
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self, req, fp, code, msg, headers, newurl):
                   return None

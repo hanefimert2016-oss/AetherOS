@@ -7,7 +7,7 @@ const SHORT=/^[1-9a-hjkmnp-z]{10}$/;
 function shortCode(){return Array.from(crypto.getRandomValues(new Uint8Array(10)),x=>SHORT_ALPHABET[x&31]).join("");}
 async function codeHash(env,code){return sha(SHORT.test(code)?env.IP_HASH_SECRET+"\0short-code\0"+code:code);}
 const COMMANDS=new Set(["echo","date","uname","uptime","whoami","pwd","ls","help","cal","hwinfo","free","df","clear","doctor","isostudio","storagecenter","themecreator","codedium","update","ver","version","lscpu","ssdinfo","vmdinfo","batteryinfo","hdainfo","audioinfo","netcards","lspci"]);
-const HEADERS={"cache-control":"no-store","x-content-type-options":"nosniff","referrer-policy":"no-referrer","x-falcon-publish-revision":"review-diagnostics-v3"};
+const HEADERS={"cache-control":"no-store","x-content-type-options":"nosniff","referrer-policy":"no-referrer","x-falcon-publish-revision":"siteverify-transport-v4"};
 function json(status,body){return new Response(JSON.stringify(body),{status,headers:{...HEADERS,"content-type":"application/json; charset=utf-8"}});}
 function hex(bytes){return [...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,"0")).join("");}
 async function sha(data){return hex(await crypto.subtle.digest("SHA-256",typeof data==="string"?new TextEncoder().encode(data):data));}
@@ -187,13 +187,20 @@ async function handle(request,env,fetcher,trace){
     trace.stage="verification-quota";
     if(!await quota(env.DB,"code-attempt:"+day+":"+iphash,12,day))return json(429,{error:"limit"});
     trace.stage="turnstile-request";
-    // Use an explicit encoded body and call the runtime fetch through its
-    // global receiver. Node test doubles must not hide Worker runtime errors.
-    const verified=await fetcher("https://challenges.cloudflare.com/turnstile/v0/siteverify",{method:"POST",redirect:"error",headers:{"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({secret:env.TURNSTILE_SECRET,response:token,remoteip:ip}).toString()});
-    if(!verified.ok)return json(503,{error:"verification unavailable"});
+    // Cloudflare's documented JSON transport; manual redirects are supported
+    // by older Workers runtimes as well. Never follow redirects with secrets.
+    const verified=await fetcher("https://challenges.cloudflare.com/turnstile/v0/siteverify",{method:"POST",redirect:"manual",headers:{"content-type":"application/json","accept":"application/json"},body:JSON.stringify({secret:env.TURNSTILE_SECRET,response:token,remoteip:ip})});
+    if(verified.status>=300&&verified.status<400)return json(503,{error:"verification unavailable",stage:"turnstile-response",kind:"unexpected-redirect"});
+    if(!verified.ok)return json(503,{error:"verification unavailable",stage:"turnstile-response",kind:"upstream-http",upstream_status:verified.status});
     trace.stage="turnstile-response";
     const check=await verified.json();
-    if(check.success!==true||check.hostname!==env.PUBLISH_HOST||check.action!=="publish")return json(403,{error:"verification failed"});
+    if(check.success!==true){
+      const errors=Array.isArray(check["error-codes"])?check["error-codes"]:[];
+      if(errors.some(x=>x==="invalid-input-secret"||x==="missing-input-secret"))return json(503,{error:"verification unavailable",stage:"turnstile-response",kind:"verification-configuration"});
+      if(errors.includes("internal-error"))return json(503,{error:"verification unavailable",stage:"turnstile-response",kind:"upstream-internal"});
+      return json(403,{error:"verification failed"});
+    }
+    if(check.hostname!==env.PUBLISH_HOST||check.action!=="publish")return json(403,{error:"verification failed"});
     trace.stage="approval-quota";
     if(!await quota(env.DB,"codes:"+day+":"+iphash,3,day)||!await quota(env.DB,"codes-global:"+day,100,day))return json(429,{error:"limit"});
     if(pair){
@@ -230,7 +237,7 @@ async function handle(request,env,fetcher,trace){
   const reserved=await env.DB.prepare("INSERT INTO submissions(digest,created) VALUES(?1,?2) ON CONFLICT(digest) DO NOTHING RETURNING digest").bind(item.digest,Math.floor(Date.now()/1000)).first();
   if(!reserved)return json(409,{error:"package already submitted"});
   trace.stage="github-request";
-  const response=await fetcher("https://api.github.com/repos/"+REPO+"/issues",{method:"POST",redirect:"error",headers:{"authorization":"Bearer "+env.GITHUB_TOKEN,"accept":"application/vnd.github+json","content-type":"application/json","user-agent":"FalconOS-Publish-Relay","x-github-api-version":"2022-11-28"},body:JSON.stringify({title:"FalconOS FAPP review: "+item.meta.id,body:"FALCON-FAPP-REVIEW/1\nsha256="+item.digest+"\npackage_base64="+item.base64+"\n"})});
+  const response=await fetcher("https://api.github.com/repos/"+REPO+"/issues",{method:"POST",redirect:"manual",headers:{"authorization":"Bearer "+env.GITHUB_TOKEN,"accept":"application/vnd.github+json","content-type":"application/json","user-agent":"FalconOS-Publish-Relay","x-github-api-version":"2022-11-28"},body:JSON.stringify({title:"FalconOS FAPP review: "+item.meta.id,body:"FALCON-FAPP-REVIEW/1\nsha256="+item.digest+"\npackage_base64="+item.base64+"\n"})});
   if(response.status!==201)return json(502,{error:"review service rejected request"});
   trace.stage="github-response";
   const result=await response.json();
@@ -244,10 +251,13 @@ function errorKind(error){
   // cookies, token, query arguments, IP, package content or secret.
   const m=String(error?.message||"");
   if(/illegal invocation|incorrect this reference/i.test(m))return "runtime-invocation";
+  if(/redirect/i.test(m))return "redirect-policy";
+  if(/unsupported|invalid.*(option|argument)|not implemented/i.test(m))return "runtime-option";
   if(/no such (table|column)|has no column|on conflict clause does not match/i.test(m))return "database-schema";
   if(/D1_|SQLITE|database is locked|database is busy/i.test(m))return "database-error";
   if(/network|fetch failed|timeout|connection|socket/i.test(m))return "upstream-connection";
   if(error instanceof SyntaxError)return "response-format";
+  if(error instanceof TypeError)return "runtime-type-error";
   return "unexpected";
 }
 export function createWorker(fetcher=(input,init)=>globalThis.fetch(input,init)){return {
