@@ -102,12 +102,17 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False,media_test=Fa
     send_enter(monitor)
     wait_step("MORE")
     send_enter(monitor)
-    def wait_marker(marker,offset=0,timeout=30):
+    def wait_marker(marker,offset=0,timeout=30,reject=None):
         until=time.monotonic()+timeout
         while time.monotonic()<until:
             if proc.poll() is not None:
                 raise RuntimeError("QEMU exited before "+str(marker))
-            if marker in debug.read_bytes()[offset:]:
+            recent=debug.read_bytes()[offset:]
+            if reject is not None and reject in recent:
+                capture(monitor,shot)
+                with Image.open(shot) as image:image.save("dist/FalconOS-Market-Failure.png")
+                raise RuntimeError("Native operation explicitly failed: "+str(reject)+" log "+recent[-1200:].decode(errors="replace"))
+            if marker in recent:
                 time.sleep(.35)
                 return
             time.sleep(.15)
@@ -258,12 +263,18 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False,media_test=Fa
             send_key(monitor,ch);time.sleep(.14)
         offset=len(debug.read_bytes())
         send_enter(monitor)
-        wait_marker(b"MARKET:CATALOG-PASS\n",offset,timeout=100)
+        # Store can reuse a verified catalog already loaded by desktop or
+        # Settings. Wait for its actual window, then deliberately refresh
+        # via the normal F5 action. Never accept a stale PASS marker.
+        wait_marker(b"zCn",offset,timeout=100)
+        offset=len(debug.read_bytes())
+        send_key(monitor,"f5")
+        wait_marker(b"MARKET:CATALOG-PASS\n",offset,timeout=100,reject=b"MARKET:CATALOG-FAIL\n")
         capture(monitor,shot)
         with Image.open(shot) as image:image.save("dist/FalconOS-Discover-Live.png")
         offset=len(debug.read_bytes())
         send_enter(monitor)
-        wait_marker(b"MARKET:INSTALL-PASS\n",offset,timeout=100)
+        wait_marker(b"MARKET:INSTALL-PASS\n",offset,timeout=100,reject=b"MARKET:INSTALL-FAIL\n")
         offset=len(debug.read_bytes())
         send_enter(monitor)
         wait_marker(b"PKG:FAPP-LAUNCHED\n",offset,timeout=30)
