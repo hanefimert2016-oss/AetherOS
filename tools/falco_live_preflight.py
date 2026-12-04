@@ -41,7 +41,7 @@ class Input(C.Structure):
         ("fetches",Fetch*8),("fetch_pool",B*(512*1024)),("inline_styles",(S*384)*N),("rects",Rect*N),
         ("modules",Module*120),("pool",S*(8*1024*1024))]
 class Output(C.Structure):
-    _fields_=[("status",U),("failure",U),("fetch_pending",U),("missing",S*2048),("detail",S*768),("cookie",S*4096),("page",Page),("style_used",U),("style_off",U*N),("style_pool",S*(256*1024))]
+    _fields_=[("status",U),("failure",U),("fetch_pending",U),("missing",S*2048),("detail",S*768),("cookie",S*4096),("page",Page),("style_used",U),("style_off",U*N),("style_pool",S*(256*1024)),("media_video_size",U),("media_audio_size",U),("media_video",B*(48*1024)),("media_audio",B*(48*1024))]
 VOID=set("area base br col embed hr img input link meta param source track wbr".split())
 IGNORED={"head","html","body","title","style","script","template","noscript"}
 def fit(s,cap):
@@ -184,12 +184,15 @@ def group_scripts(scripts):
         else:groups.append([(i,src,text,module)])
     return groups
 
-def run(binary,url,fixtures):
-    origin=urlsplit(url).hostname;hosts={origin}
+def run(binary,url,fixtures,extra_hosts=(),allow_static=False):
+    origin=urlsplit(url).hostname;hosts={origin,*extra_hosts}
     if origin=="github.com":hosts.add("github.githubassets.com")
     _,_,body=request(url,hosts,4*1024*1024)
     doc=Snapshot();doc.feed(body.decode("utf-8","replace"));doc.close()
-    if doc.overflow or not doc.nodes or not doc.scripts:raise RuntimeError("Host snapshot incomplete")
+    if doc.overflow or not doc.nodes:raise RuntimeError("Host snapshot incomplete")
+    if not doc.scripts:
+        if allow_static:return {"url":url,"nodes":len(doc.nodes),"scripts":0,"status":"STATIC_ONLY","limitations":"HTML parsed; no JS or visual compatibility claimed"}
+        raise RuntimeError("Host snapshot has no scripts")
     print("PUBLIC PAGE",url,"nodes",len(doc.nodes),"scripts",len(doc.scripts),flush=True)
     failures=[];results=[]
     with tempfile.TemporaryDirectory() as tmp:
@@ -241,13 +244,26 @@ def run(binary,url,fixtures):
                 failures.append(failure)
             print(json.dumps((results[-1] if results and results[-1]["index"]==idx else failures[-1]),ensure_ascii=True),flush=True)
     return {"url":url,"nodes":len(doc.nodes),"scripts":len(doc.scripts),"results":results,"failures":failures,"status":"FAIL" if failures else "PASS","limitations":"Grouped initial module execution on host DOM approximation; no native CSS layout or QEMU"}
+# Fixed, anonymous public targets. A diagnostic result is not an ISO gate.
+DIAGNOSTIC_SITES={
+    "youtube":("https://www.youtube.com/",("www.gstatic.com","s.ytimg.com","i.ytimg.com","fonts.gstatic.com","yt3.ggpht.com")),
+    "wikipedia":("https://en.wikipedia.org/wiki/Computer",("upload.wikimedia.org","meta.wikimedia.org","wikimedia.org")),
+    "python":("https://www.python.org/",("www.python.org","ajax.googleapis.com","cdn.jsdelivr.net","use.fontawesome.com")),
+    "mozilla":("https://www.mozilla.org/en-US/",("www.mozilla.org","assets.mozilla.net","www.googletagmanager.com")),
+    "mdn":("https://developer.mozilla.org/en-US/",("developer.mozilla.org","interactive-examples.mdn.mozilla.net")),
+    "w3c":("https://www.w3.org/",("www.w3.org",)),
+    "hackernews":("https://news.ycombinator.com/",("news.ycombinator.com",)),
+    "rust":("https://www.rust-lang.org/",("www.rust-lang.org","static.rust-lang.org","rust-lang.github.io")),
+    "stackoverflow":("https://stackoverflow.com/",("cdn.sstatic.net","stacks.stackoverflow.com")),
+}
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("binary");p.add_argument("--report",default="build/falco-preflight.json");p.add_argument("--fixtures",type=Path,default=None);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument("binary");p.add_argument("--report",default="build/falco-preflight.json");p.add_argument("--fixtures",type=Path,default=None);p.add_argument("--diagnostic-site",choices=DIAGNOSTIC_SITES);a=p.parse_args()
     binary=str(Path(a.binary).resolve())
     if int(subprocess.check_output([binary,"--abi"],text=True))!=C.sizeof(Input):raise SystemExit("QuickJS ABI size mismatch")
     reports=[]
-    for url in ["https://falconos.tech/","https://github.com/"]:
-        try:reports.append(run(binary,url,a.fixtures))
+    targets=[DIAGNOSTIC_SITES[a.diagnostic_site]] if a.diagnostic_site else [("https://falconos.tech/",()),("https://github.com/",())]
+    for url,hosts in targets:
+        try:reports.append(run(binary,url,a.fixtures,hosts,bool(a.diagnostic_site)))
         except Exception as e:reports.append({"url":url,"status":"FAIL","error":str(e)})
     Path(a.report).write_text(json.dumps(reports,indent=2));print(json.dumps(reports,indent=2))
     raise SystemExit(0 if all(r["status"]=="PASS" for r in reports) else 1)

@@ -4,6 +4,14 @@
 #include "falco_http.h"
 static fj_input job;
 static fj_output result;
+static char media_origin[FJ_MODULE_URL];
+static u8 staged_video[FJ_MEDIA_TRACK],staged_audio[FJ_MEDIA_TRACK];
+static u32 staged_vn,staged_an;
+void fmw_quickjs_clear_media(void){staged_vn=staged_an=0;media_origin[0]=0;}
+bool fmw_quickjs_media(const char*url,const u8**v,u32*vn,const u8**a,u32*an){
+    if(!url||!v||!vn||!a||!an||!staged_vn||!staged_an||k_strcmp(url,media_origin))return false;
+    *v=staged_video;*vn=staged_vn;*a=staged_audio;*an=staged_an;return true;
+}
 static const char *doc_map,*doc_attrs,*doc_roots,*doc_meta;
 static u32 doc_map_size,doc_meta_count,doc_viewport,doc_data_count;
 static const char*const*doc_data;static const u32*doc_data_sizes,*doc_data_parents,*doc_data_before;static const char*doc_data_attrs;
@@ -13,6 +21,7 @@ static fmw_box_t snapshot_boxes[FMW_NODES];
 void fmw_quickjs_set_viewport_height(u32 height){doc_viewport_height=height;}
 void fmw_quickjs_set_data_scripts(const char*const*data,const u32*sizes,const char*attrs,const u32*parents,const u32*before,u32 count){doc_data=data;doc_data_sizes=sizes;doc_data_attrs=attrs;doc_data_parents=parents;doc_data_before=before;doc_data_count=count;}
 void fmw_quickjs_set_document(const char*map,u32 size,const char*attrs,const char*roots,const char*meta,u32 count,u32 viewport){
+    if(attrs)fmw_quickjs_clear_media();
     doc_map=map;doc_map_size=size;doc_attrs=attrs;doc_roots=roots;doc_meta=meta;doc_meta_count=count;doc_viewport=viewport;
     fmw_quickjs_set_data_scripts(0,0,0,0,0,0);doc_cookie[0]=0;
 }
@@ -91,7 +100,12 @@ static bool apply(fmw_page_t*p){
         if(style)fmw_render_update(p,i,n->id,n->klass,n->hidden!=0,style);
         p->js_mutations++;restyle=true;
     }
-    return !restyle||fmw_render_restyle(p);
+    if(restyle&&!fmw_render_restyle(p))return false;
+    if(result.media_video_size&&result.media_audio_size&&result.media_video_size<=FJ_MEDIA_TRACK&&result.media_audio_size<=FJ_MEDIA_TRACK){
+        k_memcpy(staged_video,result.media_video,result.media_video_size);k_memcpy(staged_audio,result.media_audio,result.media_audio_size);
+        staged_vn=result.media_video_size;staged_an=result.media_audio_size;bounded(media_origin,sizeof media_origin,job.document_url);
+    }
+    return true;
 }
 static bool run(fmw_page_t*p,const char*s,u32 n,bool module){
     return prepare(p,s,n,module)&&falco_quickjs_isolated(&job,&result)&&apply(p);

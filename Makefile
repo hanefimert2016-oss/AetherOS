@@ -256,7 +256,7 @@ $(BUILD)/quickjs-ng/quickjs.c:
 $(BUILD)/quickjs-ng/.falco-source-spans-v1: $(BUILD)/quickjs-ng/quickjs.c tools/patch_quickjs_sources.py
 	python3 tools/patch_quickjs_sources.py $(BUILD)/quickjs-ng
 	touch $@
-$(BUILD)/falco-js-worker.elf: workers/falco_quickjs_port.c workers/falco_js_libc.c workers/falco_js_abi.h workers/falco_js.ld $(BUILD)/quickjs-ng/quickjs.c $(BUILD)/quickjs-ng/.falco-source-spans-v1
+$(BUILD)/falco-js-worker.elf: workers/falco_quickjs_port.c workers/falco_mse_bootstrap.h workers/falco_js_libc.c workers/falco_js_abi.h workers/falco_js.ld $(BUILD)/quickjs-ng/quickjs.c $(BUILD)/quickjs-ng/.falco-source-spans-v1
 	musl-gcc -std=gnu11 -O2 -DNDEBUG -D_GNU_SOURCE -D__wasi__=1 -DFALCO_JS_NATIVE -fno-pie -fno-stack-protector -fno-builtin -ffunction-sections -fdata-sections -mno-red-zone -mno-avx -static -nostartfiles -Wl,--gc-sections,-T,workers/falco_js.ld,-z,noexecstack -I$(BUILD)/quickjs-ng -Iworkers workers/falco_quickjs_port.c workers/falco_js_libc.c $(BUILD)/quickjs-ng/quickjs.c $(BUILD)/quickjs-ng/dtoa.c $(BUILD)/quickjs-ng/libregexp.c $(BUILD)/quickjs-ng/libunicode.c -lm -o $@
 	nm -n $@ | grep -Eq '^0000000022000000 [Tt] falco_js_entry'
 $(BUILD)/falco-js-worker.bin: $(BUILD)/falco-js-worker.elf

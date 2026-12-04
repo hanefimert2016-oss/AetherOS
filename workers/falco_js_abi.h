@@ -54,6 +54,7 @@ static inline unsigned fj_native_heap_bytes(void){
 #define FJ_ATTR 384u
 #define FJ_INLINE_STYLE 384u
 #define FJ_STYLE_POOL (256u*1024u)
+#define FJ_MEDIA_TRACK (48u*1024u)
 #define FJ_ROOT_ATTR 512u
 #define FJ_HEAD_META 32u
 #define FJ_META_ATTR 384u
@@ -82,5 +83,5 @@ typedef struct {
     fj_module modules[FJ_MODULES];
     char pool[FJ_MODULE_POOL];
 } fj_input;
-typedef struct {unsigned status,failure,fetch_pending;char missing[FJ_MODULE_URL],detail[FJ_DETAIL],cookie[FJ_COOKIE];fj_page page;unsigned style_used,style_off[FJ_NODES];char style_pool[FJ_STYLE_POOL];} fj_output;
+typedef struct {unsigned status,failure,fetch_pending;char missing[FJ_MODULE_URL],detail[FJ_DETAIL],cookie[FJ_COOKIE];fj_page page;unsigned style_used,style_off[FJ_NODES];char style_pool[FJ_STYLE_POOL];unsigned media_video_size,media_audio_size;unsigned char media_video[FJ_MEDIA_TRACK],media_audio[FJ_MEDIA_TRACK];} fj_output;
 #endif

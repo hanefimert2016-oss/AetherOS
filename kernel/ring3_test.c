@@ -374,7 +374,7 @@ static bool read_js(const void*data,void*ctx){
         if(!n||n>=sizeof out->missing)return false;
         result->status=out->status;k_memcpy(result->missing,out->missing,n+1u);return true;
     }
-    if(out->status!=FJ_OK||out->page.count>FJ_NODES||out->style_used>FJ_STYLE_POOL)return false;
+    if(out->status!=FJ_OK||out->page.count>FJ_NODES||out->style_used>FJ_STYLE_POOL||out->media_video_size>FJ_MEDIA_TRACK||out->media_audio_size>FJ_MEDIA_TRACK||(!out->media_video_size!=!out->media_audio_size))return false;
     bool cookie_end=false;for(u32 i=0;i<sizeof out->cookie;i++){u8 c=(u8)out->cookie[i];if(!c){cookie_end=true;break;}if(c<32u||c>=127u)return false;}if(!cookie_end)return false;
     for(u32 i=0;i<out->page.count;i++){
         u32 off=out->style_off[i];if(off){if(off>out->style_used)return false;bool end=false;for(u32 k=off-1;k<out->style_used&&k-(off-1)<FJ_INLINE_STYLE;k++){if(!out->style_pool[k]){end=true;break;}}if(!end)return false;}

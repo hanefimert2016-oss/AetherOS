@@ -7,6 +7,8 @@
  */
 #include "falcon.h"
 #include "rtl8723be_pci.h"
+#include "pci_match.h"
+extern bool rtl8139_ready(void);
 static struct falcon_rtl8723be_pci rtl8723be_pci_info;
 static bool rtl8723be_seen;
 bool falcon_rtl8723be_detected(void){return rtl8723be_seen;}
@@ -22,13 +24,17 @@ static pci_capability_t nvme,usb3,gpu;
 static u32 found_nvme,found_usb3,found_gpu;
 /* Read-only PCI configuration space inventory. This is actual bus discovery,
  * not a declaration that arbitrary controllers have functional drivers. */
-#define PCI_INVENTORY_LIMIT 48u
+#define PCI_INVENTORY_LIMIT 256u
 typedef struct {
-    u32 id,cls,bdf,bar0,revision,caps;
+    u32 id,cls,bdf,bar0,revision,caps,subsystem,bar0_high,header_type;
 } pci_inventory_entry_t;
 static pci_inventory_entry_t inventory[PCI_INVENTORY_LIMIT];
-static u32 inventory_used;
+static u32 inventory_used,inventory_total;
 u32 pci_inventory_count(void){return inventory_used;}
+u32 pci_inventory_total(void){return inventory_total;}
+const char *pci_inventory_vendor(u32 index){return index<inventory_used?fpci_vendor(inventory[index].id):"Unknown";}
+const char *pci_inventory_family(u32 index){return index<inventory_used?fpci_family(inventory[index].cls):"Unknown";}
+const char *pci_inventory_profile(u32 index){return index<inventory_used?fpci_profile(inventory[index].id,inventory[index].cls):"Driver needed";}
 u32 pci_inventory_field(u32 index,u32 field){
     if(index>=inventory_used)return 0;
     const pci_inventory_entry_t *e=&inventory[index];
@@ -38,11 +44,16 @@ u32 pci_inventory_field(u32 index,u32 field){
     if(field==3)return e->bar0; /* read only, never enable bus mastering */
     if(field==4)return e->revision;
     if(field==5)return e->caps;
+    if(field==7)return e->subsystem;
+    if(field==8)return e->bar0_high;
+    if(field==9)return e->header_type;
     /* Running driver != detected PCI device. Do not claim NVMe/xHCI/
      * NVIDIA GPU drivers until actual I/O support is implemented. */
     if(field==6){
-        if((e->id&65535u)==0x10ECu&&(e->id>>16)==0x8139u)
-            return net_present()?2u:1u; /* ACTIVE : supported-not-active */
+        if(e->id==0x813910ecu&&e->cls==0x020000u){
+            for(u32 i=0;i<index;i++)if(inventory[i].id==e->id&&inventory[i].cls==e->cls)return 1u;
+            return rtl8139_ready()?2u:1u;
+        }
         return 0u; /* no bound native driver */
     }
     return 0;
@@ -115,7 +126,7 @@ void pci_extended_probe(void){
     k_memset(&usb3,0,sizeof usb3);
     k_memset(&gpu,0,sizeof gpu);
     found_nvme=found_usb3=found_gpu=0;
-    inventory_used=0;
+    inventory_used=inventory_total=0;
     rtl8723be_seen=false;
     for(u32 bus=0;bus<256;bus++)for(u32 dev=0;dev<32;dev++){
         u32 head=config(bus,dev,0,0x0C);
@@ -127,13 +138,17 @@ void pci_extended_probe(void){
             u32 category=cls>>8;
             if(!rtl8723be_seen && identity==0xb72310ecu)
                 rtl8723be_seen=falcon_rtl8723be_probe(config,bus,dev,fn,&rtl8723be_pci_info)!=0;
+            inventory_total++;
             if(inventory_used<PCI_INVENTORY_LIMIT){
                 pci_inventory_entry_t *entry=&inventory[inventory_used++];
                 entry->id=identity;
                 entry->cls=category;
                 entry->bdf=(bus<<16)|(dev<<8)|fn;
                 entry->revision=cls&255u;
-                entry->bar0=config(bus,dev,fn,0x10);
+                entry->header_type=(config(bus,dev,fn,0x0c)>>16)&0x7fu;
+                entry->bar0=entry->header_type<=1?config(bus,dev,fn,0x10):0;
+                entry->bar0_high=entry->bar0&&!(entry->bar0&1u)&&(entry->bar0&6u)==4u?config(bus,dev,fn,0x14):0;
+                entry->subsystem=entry->header_type==0?config(bus,dev,fn,0x2c):0;
                 entry->caps=cap_inventory(bus,dev,fn);
             }
             pci_capability_t *target=NULL;

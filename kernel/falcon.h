@@ -760,6 +760,10 @@ u32 pci_extended_count(u32 kind);
 bool pci_extended_mmio(u32 kind);
 u32 pci_extended_info(u32 kind,u32 field);
 u32 pci_inventory_count(void);
+u32 pci_inventory_total(void);
+const char *pci_inventory_vendor(u32);
+const char *pci_inventory_family(u32);
+const char *pci_inventory_profile(u32);
 u32 pci_inventory_field(u32 index,u32 field);
 
 /* JFS2 bounded dynamically allocated append-only transactional journal. */

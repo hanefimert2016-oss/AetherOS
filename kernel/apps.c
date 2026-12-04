@@ -494,6 +494,9 @@ static const char *files_action_status="Double click .app.pkg to review setup";
 static char setup_path[SHFS_PATH];
 static void files_prepare_pkg(const char*);
 static bool media_open_path(const char*,bool);
+#if defined(FALCON_IMAGE_WORKER) && defined(FALCON_QUICKJS_WORKER)
+static bool media_open_web_staged(void);
+#endif
 static void media_wallpaper_clear(void);
 static bool media_suffix(const char*,const char*);
 static void web_foreach_extra(void (*cb)(const char*,bool,u32,void*),void*);
@@ -2010,13 +2013,16 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
             sh_copy_bounded(out,cap,"lspci: output buffer too small");
             return 1;
         }
-        u32 total=pci_inventory_count(),limit=total;
-        if(limit>20u)limit=20u;
+        u32 total=pci_inventory_count(),start=0;
         bool verbose=argc>=2&&(k_strcmp(argv[1],"-v")==0||
                                k_strcmp(argv[1],"--drivers")==0);
+        if(argc>(verbose?2:1)){const char*q=argv[verbose?2:1];while(*q>='0'&&*q<='9'&&start<=256u){start=start*10u+(u32)(*q++-'0');}if(*q||start>total){sh_copy_bounded(out,cap,"Usage: lspci [-v] [offset]");return 1;}}
+        u32 limit=total;if(limit>start+20u)limit=start+20u;
+        u32 shown=start;
         k_strcpy(out,"PCI inventory: detected devices / active driver status\n");
-        for(u32 i=0;i<limit;i++){
+        for(u32 i=start;i<limit;i++){
             if(k_strlen(out)>cap-190)break;
+            shown=i+1u;
             u32 id=pci_inventory_field(i,0),cls=pci_inventory_field(i,1);
             u32 bdf=pci_inventory_field(i,2);
             char n[16];
@@ -2025,27 +2031,11 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
             k_itoa(bdf&7u,n,10);k_strcat(out,n);k_strcat(out," ");
             k_itoa(id&65535u,n,16);k_strcat(out,n);k_strcat(out,":");
             k_itoa(id>>16,n,16);k_strcat(out,n);k_strcat(out," ");
-            u32 group=cls>>16, vendor=id&65535u;
-            const char *class_name=cls==0x010802u?"NVMe (probe only)":
-                cls==0x010601u?"AHCI (probe only)":
-                cls==0x0C0330u?"xHCI (probe only)":
-                (cls>>8)==0x0403u?"HD Audio (experimental)":(cls>>8)==0x0401u?"AC97/multimedia audio (probe only)":
-                group==1?"Storage":group==2?"Network":
-                group==3?"Display/GPU (GOP only)":group==6?"Bridge":
-                group==12?"Bus/USB":"Other";
-            const char *maker=vendor==0x8086u?"Intel ":
-                vendor==0x10DEu?"NVIDIA ":
-                vendor==0x10ECu?"Realtek ":
-                vendor==0x1AF4u?"VirtIO ":
-                vendor==0x1234u?"QEMU ":"";
-            k_strcat(out,maker);
-            if(id==0xb72310ecu)k_strcat(out,"RTL8723BE ");
-            k_strcat(out,class_name);k_strcat(out," (class ");
-            k_itoa(cls,n,16);k_strcat(out,n);
+            k_strcat(out,pci_inventory_vendor(i));k_strcat(out," ");
+            k_strcat(out,pci_inventory_family(i));k_strcat(out," (class ");
+            k_itoa(cls,n,16);k_strcat(out,n);k_strcat(out,") [");
             u32 bound=pci_inventory_field(i,6);
-            k_strcat(out,bound==2?") [RTL8139 ACTIVE]":
-                             bound==1?") [RTL8139 pending]":
-                             id==0xb72310ecu?(native_net_is_wifi()?") [Wi-Fi associated]":") [RTL8723BE supported]"):") [probe only]");
+            k_strcat(out,bound==2?"RTL8139 active":pci_inventory_profile(i));k_strcat(out,"]");
             if(verbose){
                 u32 caps=pci_inventory_field(i,5);
                 if(caps){
@@ -2058,7 +2048,8 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
             }
             k_strcat(out,"\n");
         }
-        if(total>limit)k_strcat(out,"More devices detected; list truncated.\n");
+        if(total>shown&&k_strlen(out)<cap-64){char n[16];k_strcat(out,"More devices: lspci -v ");k_itoa(shown,n,10);k_strcat(out,n);k_strcat(out,"\n");}
+        if(pci_inventory_total()>total&&k_strlen(out)<cap-64)k_strcat(out,"PCI inventory capacity reached.\n");
         return 0;
     }
     if(k_strcmp(cmd,"wifiinfo")==0){
@@ -4710,6 +4701,9 @@ static bool browser_parse_work_poll(void){
 }
 static void browser_load(void){
     if(browser_busy)return;
+#ifdef FALCON_QUICKJS_WORKER
+    fmw_quickjs_clear_media();
+#endif
     /* Explicit large-file or reviewed FAPP installation must not inherit
      * the HTML browsing deadline. Existing download cancellation applies. */
     const char*u=browser_request[0]?browser_request:browser_address;
@@ -4765,8 +4759,14 @@ static void browser_load(void){
             outb(0xe9,'\n');}
 #endif
         char host[201],path[FH_PATH];
+#ifdef FALCON_QUICKJS_WORKER
+        const u8*v,*a;u32 vn,an;
+        if(fmw_quickjs_media(browser_base,&v,&vn,&a,&an))
+            k_strcpy(browser_status,"Web media staged; Ctrl+M validates and opens native player");
+        else
+#endif
         if(fh_split(browser_base,host,path)&&fh_youtube_host(host))
-            k_strcpy(browser_status,"YouTube page: interactive player / MSE not supported yet");
+            k_strcpy(browser_status,"YouTube page: continuous interactive playback not supported");
     }
 }
 /* Native text-web view is shared by Falco and the Browser, not simulated.
@@ -4868,6 +4868,9 @@ static i32 web_download_list(i32 wanted,char*name,u32*bytes,const char**where){
 }
 /* No navigation, TLS request, parsing or layout rebuild on tab switch. */
 static void web_tab_activate(void){
+#ifdef FALCON_QUICKJS_WORKER
+    fmw_quickjs_clear_media();
+#endif
     falco_image_select(web_order[web_tab]);
     (void)tab_state(web_order[web_tab]);
     browser_request[0]=0;browser_media_requested=0;browser_media_pending[0]=0;
@@ -4885,6 +4888,9 @@ static void web_tab_clear(u32 slot){
     falco_image_select(slot);falco_image_reset();
 }
 void falco_tabs_clear(void){
+#ifdef FALCON_QUICKJS_WORKER
+    fmw_quickjs_clear_media();
+#endif
     k_explicit_bzero(web_pages,sizeof web_pages);
     k_explicit_bzero(browser_result,sizeof browser_result);
     k_explicit_bzero(browser_request,sizeof browser_request);
@@ -4919,6 +4925,9 @@ static void browser_open_vault(void){
 }
 static void chrome_input_key(i32 key){
     if(kbd_mod_state()&KMOD_CTRL){
+#if defined(FALCON_IMAGE_WORKER) && defined(FALCON_QUICKJS_WORKER)
+        if(key=='m'||key=='M'){(void)media_open_web_staged();return;}
+#endif
         if(key=='t'||key=='T'){web_tab_action(100);return;}
         if(key=='w'||key=='W'){web_tab_action(101);return;}
         if(key>='1'&&key<='4'){web_tab_action(key-'1'+1);return;}
@@ -5330,7 +5339,7 @@ static void render_browser(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
         }
     }
     gfx_text(wx+margin,wy+wh-26,
-        "Ctrl+T New tab | Ctrl+J Downloads | Ctrl+P Fpassword | Ctrl+S Save",
+        "Ctrl+T Tab | Ctrl+J Downloads | Ctrl+P Vault | Ctrl+S Save | Ctrl+M Media",
         PAL_TEXT_FAINT);
 }
 
@@ -5419,6 +5428,39 @@ static bool mux_open(const char*p,u32 len){
  media_video=(fvid_info){mux_v.w,mux_v.h,0,mux_v.count,0};
  return true;
 }
+#ifdef FALCON_QUICKJS_WORKER
+/* Explicit user gesture only. The sandbox exports bytes, never decoder
+ * pointers or an instruction to autoplay. Parse both tracks in the
+ * existing bounded native SourceBuffer parser before starting playback. */
+static bool media_open_web_staged(void){
+ const u8*v,*a;u32 vn,an;
+ if(browser_busy||!browser_loaded||!browser_tls_verified||browser_host_gateway||
+    !fmw_quickjs_media(browser_base,&v,&vn,&a,&an)){
+    k_strcpy(browser_status,"No verified staged web media in this tab");return false;
+ }
+ if(audio_pcm_busy()){k_strcpy(browser_status,"Audio busy; try again after playback");return false;}
+ media_video_play=media_audio_play=media_background=media_mp4=media_muxed=mux_wait=false;
+ media_video_path[0]=media_audio_path[0]=0;
+ fms_init(&mux_v,mux_v_bytes,sizeof mux_v_bytes,FMS_VIDEO);
+ fms_init(&mux_a,mux_a_bytes,sizeof mux_a_bytes,FMS_AUDIO);
+ if(!fms_append(&mux_v,v,vn)||!fms_append(&mux_a,a,an)||!fms_end(&mux_v)||!fms_end(&mux_a)){
+    k_strcpy(browser_status,"MediaSource: malformed or unsupported fMP4");fmw_quickjs_clear_media();return false;
+ }
+ u64 vt=fms_us(&mux_v,mux_v.samples[0].pts),at=fms_us(&mux_a,mux_a.samples[0].pts);
+ u64 ve=fms_us(&mux_v,mux_v.end_ticks),ae=fms_us(&mux_a,mux_a.end_ticks);
+ if(vt>=ae||at>=ve||(vt>at?vt-at:at-vt)>250000u||!mux_frame(0)){
+    k_strcpy(browser_status,"MediaSource: incompatible timestamps or decode");fmw_quickjs_clear_media();return false;
+ }
+ media_muxed=true;mux_next=mux_pending=0;mux_anchor=mux_last=at;
+ media_video=(fvid_info){mux_v.w,mux_v.h,0,mux_v.count,0};
+ k_strcpy(media_video_path,"Web MediaSource (AVC/AAC)");
+ media_frame_id=0;media_video_play=true;media_owner=SET.active_user;
+ media_message="Web MediaSource | native synchronized AVC + AAC";
+ k_strcpy(browser_status,"Verified web media opened in Falcon Media");
+ fmw_quickjs_clear_media();apps_open(12);
+ return true;
+}
+#endif
 static void mux_tick(void){
  if(media_owner!=SET.active_user)return;
  (void)mux_time();
