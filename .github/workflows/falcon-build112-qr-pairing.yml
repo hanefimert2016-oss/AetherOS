@@ -34,39 +34,85 @@ jobs:
         working-directory: services/publish-relay
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-      FALCON_PUBLISH_D1_ID: ${{ vars.FALCON_PUBLISH_D1_ID }}
-      FALCON_TURNSTILE_SITE_KEY: ${{ vars.FALCON_TURNSTILE_SITE_KEY }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+      FALCON_PUBLISH_D1_ID: ${{ vars.FALCON_PUBLISH_D1_ID || secrets.FALCON_PUBLISH_D1_ID }}
+      FALCON_TURNSTILE_SITE_KEY: ${{ secrets.FALCON_TURNSTILE_SITE_KEY || secrets.TURNSTILE_SITE_KEY || secrets.TURNSTILE_SITEKEY || vars.FALCON_TURNSTILE_SITE_KEY }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Require existing production configuration
+      - name: Resolve production configuration without exposing secrets
+        env:
+          PRIVATE_TURNSTILE_SECRET: ${{ secrets.TURNSTILE_SECRET || secrets.TURNSTILE_SECRET_KEY || secrets.FALCON_TURNSTILE_SECRET }}
         run: |
           set -eu
           python3 - <<'PY'
-          import os, re
+          import json, os, re, urllib.request, urllib.parse, urllib.error
           from pathlib import Path
-          for key in ("CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID","FALCON_PUBLISH_D1_ID","FALCON_TURNSTILE_SITE_KEY"):
-              if not os.environ.get(key):
-                  raise SystemExit("Missing required configuration: "+key)
-          db=os.environ["FALCON_PUBLISH_D1_ID"]
-          site=os.environ["FALCON_TURNSTILE_SITE_KEY"]
-          account=os.environ["CLOUDFLARE_ACCOUNT_ID"]
-          if not re.fullmatch(r"[0-9a-fA-F]{32}",account) or not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",db) or not re.fullmatch(r"[A-Za-z0-9_-]{10,128}",site):
-              raise SystemExit("Invalid production account, D1 ID or site key")
+          token=os.environ.get("CLOUDFLARE_API_TOKEN","")
+          account=os.environ.get("CLOUDFLARE_ACCOUNT_ID","")
+          if not token or not re.fullmatch(r"[0-9a-fA-F]{32}",account):
+              raise SystemExit("Missing API token or invalid CLOUDFLARE_ACCOUNT_ID")
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def discover(endpoint, match, field, label, **query):
+              matches=[]
+              for page in range(1,21):
+                  params=urllib.parse.urlencode(dict(query,page=page,per_page=100))
+                  req=urllib.request.Request("https://api.cloudflare.com/client/v4/accounts/"+account+"/"+endpoint+"?"+params,headers={"Authorization":"Bearer "+token,"Accept":"application/json"})
+                  try:
+                      with opener.open(req,timeout=15) as response:
+                          obj=json.load(response)
+                  except (urllib.error.URLError, ValueError, TimeoutError):
+                      raise SystemExit("Cloudflare discovery unavailable for "+label+"; configure its GitHub variable or named secret.")
+                  if obj.get("success") is not True or not isinstance(obj.get("result"),list):
+                      raise SystemExit("Cloudflare discovery failed for "+label)
+                  rows=obj["result"]
+                  matches.extend(x.get(field) for x in rows if isinstance(x,dict) and match(x) and isinstance(x.get(field),str))
+                  info=obj.get("result_info") or {}
+                  total=info.get("total_count")
+                  per=info.get("per_page",100)
+                  if not rows or (isinstance(total,int) and page*per>=total) or len(rows)<per:
+                      break
+              else:
+                  raise SystemExit("Too many discovery pages for "+label)
+              if len(set(matches))!=1:
+                  raise SystemExit("No unique existing resource for "+label+"; configure explicitly.")
+              print("Resolved "+label+" from existing Cloudflare account")
+              return matches[0]
+          db=os.environ.get("FALCON_PUBLISH_D1_ID","") or discover("d1/database",lambda x:x.get("name")=="falconos-publish","uuid","FALCON_PUBLISH_D1_ID",name="falconos-publish")
+          site=os.environ.get("FALCON_TURNSTILE_SITE_KEY","") or discover("challenges/widgets",lambda x:"publish.falconos.tech" in (x.get("domains") or []),"sitekey","FALCON_TURNSTILE_SITE_KEY")
+          if not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",db):
+              raise SystemExit("Invalid D1 database UUID")
+          if not re.fullmatch(r"0x[A-Za-z0-9_-]{10,126}",site) or site==os.environ.get("PRIVATE_TURNSTILE_SECRET",""):
+              raise SystemExit("Invalid production Turnstile SITE KEY; do not use a private or test key")
           cfg=Path("wrangler.toml").read_text().replace("REPLACE_WITH_D1_DATABASE_ID",db).replace("REPLACE_WITH_PUBLIC_SITE_KEY",site)
           if "REPLACE_WITH_" in cfg: raise SystemExit("Unresolved configuration")
           Path("wrangler.ci.toml").write_text(cfg)
+          print("Production configuration resolved; credentials not printed")
           PY
       - name: Apply additive D1 schema
         run: npx --yes wrangler@4 d1 execute falconos-publish --remote --file=schema.sql --config=wrangler.ci.toml
-      - name: Deploy validated Worker
-        run: npx --yes wrangler@4 deploy --config=wrangler.ci.toml
+      - name: Deploy validated Worker with optional stored Turnstile secret
+        env:
+          PRIVATE_TURNSTILE_SECRET: ${{ secrets.TURNSTILE_SECRET || secrets.TURNSTILE_SECRET_KEY || secrets.FALCON_TURNSTILE_SECRET }}
+        run: |
+          set -eu
+          if [ -n "$PRIVATE_TURNSTILE_SECRET" ]; then
+            umask 077
+            secret_file="$(mktemp "$RUNNER_TEMP/falcon-publish-secrets.XXXXXX")"
+            trap 'rm -f "$secret_file"' EXIT
+            python3 -c 'import json,os,sys; json.dump({"TURNSTILE_SECRET":os.environ["PRIVATE_TURNSTILE_SECRET"]},open(sys.argv[1],"w"))' "$secret_file"
+            npx --yes wrangler@4 deploy --config=wrangler.ci.toml --secrets-file "$secret_file"
+          else
+            npx --yes wrangler@4 deploy --config=wrangler.ci.toml
+          fi
   iso:
     needs: [validate, deploy]
-    if: ${{ always() && needs.validate.result == 'success' }}
+    if: ${{ always() && needs.validate.result == 'success' && !contains(github.event.head_commit.message || '', '[deploy-only]') }}
     uses: ./.github/workflows/build-falconos-uefi-iso.yml
     with:
       with_intro: true
