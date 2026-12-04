@@ -89,6 +89,9 @@ def main():
                     offset+=size
                 if 0x0806 not in eth or 0x0800 not in eth:
                     raise RuntimeError("Kernel reported ICMP success without ARP + IPv4 frames: "+summary())
+                if args.nic.startswith("e1000"):
+                    expected=b"E1000E:READY STATUS " if args.nic=="e1000e" else b"E1000-82540:READY STATUS "
+                    if expected not in guest:raise RuntimeError("Guest did not initialize selected Intel NIC")
                 if not args.require_dns:
                     print("PASS guest NIC ACTIVE -> real ARP + IPv4 pcap -> ICMP echo reply")
                     return
@@ -104,7 +107,7 @@ def main():
                 if b"d" in guest:
                     raise RuntimeError("Native DNS query failed; debug "+repr(guest)+"; "+summary())
             if b"n?" in guest or b"v" in guest[:2]:
-                raise RuntimeError("Guest RTL8139 ping failed; debug "+repr(guest[-120:])+"; "+summary())
+                raise RuntimeError("Guest "+args.nic+" ping failed; debug "+repr(guest[-1200:])+"; "+summary())
             time.sleep(.2)
         raise TimeoutError("Guest network probe timed out; debug "+repr(debug.read_bytes() if debug.exists() else b"")+"; "+summary())
     finally:
