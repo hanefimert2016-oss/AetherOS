@@ -7,7 +7,7 @@ const SHORT=/^[1-9a-hjkmnp-z]{10}$/;
 function shortCode(){return Array.from(crypto.getRandomValues(new Uint8Array(10)),x=>SHORT_ALPHABET[x&31]).join("");}
 async function codeHash(env,code){return sha(SHORT.test(code)?env.IP_HASH_SECRET+"\0short-code\0"+code:code);}
 const COMMANDS=new Set(["echo","date","uname","uptime","whoami","pwd","ls","help","cal","hwinfo","free","df","clear","doctor","isostudio","storagecenter","themecreator","codedium","update","ver","version","lscpu","ssdinfo","vmdinfo","batteryinfo","hdainfo","audioinfo","netcards","lspci"]);
-const HEADERS={"cache-control":"no-store","x-content-type-options":"nosniff","referrer-policy":"no-referrer","x-falcon-publish-revision":"form-origin-v2"};
+const HEADERS={"cache-control":"no-store","x-content-type-options":"nosniff","referrer-policy":"no-referrer","x-falcon-publish-revision":"review-diagnostics-v3"};
 function json(status,body){return new Response(JSON.stringify(body),{status,headers:{...HEADERS,"content-type":"application/json; charset=utf-8"}});}
 function hex(bytes){return [...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,"0")).join("");}
 async function sha(data){return hex(await crypto.subtle.digest("SHA-256",typeof data==="string"?new TextEncoder().encode(data):data));}
@@ -155,7 +155,8 @@ function page(env,code=null,pair=null,approved=false,session=null){
 async function quota(db,key,limit,day){
   return !!await db.prepare("INSERT INTO quota(k,n,day) VALUES(?1,1,?2) ON CONFLICT(k) DO UPDATE SET n=n+1 WHERE n<?3 RETURNING n").bind(key,day,limit).first();
 }
-async function handle(request,env,fetcher){
+async function handle(request,env,fetcher,trace){
+  trace.stage="request";
   const url=new URL(request.url);
   if(url.hostname!==env.PUBLISH_HOST)return json(404,{error:"unknown host"});
   if(!env.DB||!env.GITHUB_TOKEN||!env.TURNSTILE_SECRET||!env.IP_HASH_SECRET)return json(503,{error:"not configured"});
@@ -168,6 +169,7 @@ async function handle(request,env,fetcher){
   const ip=request.headers.get("CF-Connecting-IP");
   if(!ip)return json(403,{error:"missing edge identity"});
   const day=new Date().toISOString().slice(0,10);
+  trace.stage="request-identity";
   const iphash=await sha(env.IP_HASH_SECRET+"\0"+ip);
   if(url.pathname==="/code"||url.pathname==="/pair"){
     const origin=request.headers.get("origin"),site=request.headers.get("sec-fetch-site");
@@ -177,22 +179,31 @@ async function handle(request,env,fetcher){
     if(!/^application\/x-www-form-urlencoded(?:;|$)/i.test(request.headers.get("content-type")||""))return json(415,{error:"type"});
     let form;try{form=new URLSearchParams(await limitedBody(request,4096));}catch{return json(400,{error:"body"});}
     const pair=url.pathname==="/pair"?pairParams(form):null;
+    trace.stage="form-session";
     if(origin!==url.origin&&((url.pathname==="/pair"&&!pair)||!await validFormSession(request,env,form,pair)))return json(403,{error:"origin"});
     if(url.pathname==="/pair"&&!pair)return json(400,{error:"invalid pairing"});
     const token=form.get("cf-turnstile-response");
     if(!token||token.length>2048||form.getAll("cf-turnstile-response").length!==1)return json(400,{error:"verification required"});
+    trace.stage="verification-quota";
     if(!await quota(env.DB,"code-attempt:"+day+":"+iphash,12,day))return json(429,{error:"limit"});
-    const verified=await fetcher("https://challenges.cloudflare.com/turnstile/v0/siteverify",{method:"POST",redirect:"error",body:new URLSearchParams({secret:env.TURNSTILE_SECRET,response:token,remoteip:ip})});
+    trace.stage="turnstile-request";
+    // Use an explicit encoded body and call the runtime fetch through its
+    // global receiver. Node test doubles must not hide Worker runtime errors.
+    const verified=await fetcher("https://challenges.cloudflare.com/turnstile/v0/siteverify",{method:"POST",redirect:"error",headers:{"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({secret:env.TURNSTILE_SECRET,response:token,remoteip:ip}).toString()});
     if(!verified.ok)return json(503,{error:"verification unavailable"});
+    trace.stage="turnstile-response";
     const check=await verified.json();
     if(check.success!==true||check.hostname!==env.PUBLISH_HOST||check.action!=="publish")return json(403,{error:"verification failed"});
+    trace.stage="approval-quota";
     if(!await quota(env.DB,"codes:"+day+":"+iphash,3,day)||!await quota(env.DB,"codes-global:"+day,100,day))return json(429,{error:"limit"});
     if(pair){
+      trace.stage="pairing-write";
       const now=Math.floor(Date.now()/1000);
       const admitted=await env.DB.prepare("INSERT INTO pairings(hash,digest,app,expires,used) VALUES(?1,?2,?3,?4,0) ON CONFLICT(hash) DO NOTHING RETURNING hash").bind(pair.id,pair.pkg,pair.app,now+600).first();
       if(!admitted)return json(409,{error:"pairing already authorized or used; generate a new QR"});
       return page(env,null,pair,true);
     }
+    trace.stage="code-write";
     const code=form.get("short")==="1"?shortCode():"fp_"+hex(crypto.getRandomValues(new Uint8Array(16)));
     await env.DB.prepare("INSERT INTO codes(hash,expires) VALUES(?1,?2)").bind(await codeHash(env,code),Math.floor(Date.now()/1000)+600).run();
     return page(env,code);
@@ -201,28 +212,54 @@ async function handle(request,env,fetcher){
   const auth=request.headers.get("authorization")||"",code=auth.startsWith("Bearer ")?auth.slice(7):"";
   if(!CODE.test(code)&&!SHORT.test(code))return json(401,{error:"one-time code required"});
   if(!/^application\/json(?:;|$)/i.test(request.headers.get("content-type")||""))return json(415,{error:"type"});
+  trace.stage="review-quota";
   if(!await quota(env.DB,"review-attempt:"+day+":"+iphash,12,day))return json(429,{error:"limit"});
   if(SHORT.test(code)&&!await quota(env.DB,"short-attempt-global:"+day,300,day))return json(429,{error:"short code attempt limit"});
   let item;try{item=await parseReview(await limitedBody(request,16384));}catch{return json(422,{error:"invalid package"});}
+  trace.stage="review-authorization";
   const now=Math.floor(Date.now()/1000),hash=await codeHash(env,code);
   let consumed=await env.DB.prepare("DELETE FROM codes WHERE hash=?1 AND expires>=?2 RETURNING hash").bind(hash,now).first();
   if(!consumed&&CODE.test(code)){
     consumed=await env.DB.prepare("UPDATE pairings SET used=1 WHERE hash=?1 AND digest=?2 AND app=?3 AND used=0 AND expires>=?4 RETURNING hash").bind(hash,item.digest,item.meta.id,now).first();
   }
   if(!consumed)return json(401,{error:"invalid, unapproved, used or expired code"});
+  trace.stage="submission-quota";
   if(!await quota(env.DB,"reviews:"+day+":"+iphash,3,day)||!await quota(env.DB,"reviews-global:"+day,30,day))return json(429,{error:"daily limit"});
   // Unknown upstream outcome stays reserved to avoid duplicate issues.
+  trace.stage="submission-reserve";
   const reserved=await env.DB.prepare("INSERT INTO submissions(digest,created) VALUES(?1,?2) ON CONFLICT(digest) DO NOTHING RETURNING digest").bind(item.digest,Math.floor(Date.now()/1000)).first();
   if(!reserved)return json(409,{error:"package already submitted"});
+  trace.stage="github-request";
   const response=await fetcher("https://api.github.com/repos/"+REPO+"/issues",{method:"POST",redirect:"error",headers:{"authorization":"Bearer "+env.GITHUB_TOKEN,"accept":"application/vnd.github+json","content-type":"application/json","user-agent":"FalconOS-Publish-Relay","x-github-api-version":"2022-11-28"},body:JSON.stringify({title:"FalconOS FAPP review: "+item.meta.id,body:"FALCON-FAPP-REVIEW/1\nsha256="+item.digest+"\npackage_base64="+item.base64+"\n"})});
   if(response.status!==201)return json(502,{error:"review service rejected request"});
+  trace.stage="github-response";
   const result=await response.json();
   if(!Number.isSafeInteger(result.number)||result.number<1)return json(502,{error:"review response"});
+  trace.stage="submission-record";
   await env.DB.prepare("UPDATE submissions SET issue=?2 WHERE digest=?1").bind(item.digest,result.number).run();
   return json(201,{status:"review-created",issue:result.number});
 }
-export function createWorker(fetcher=fetch){return {
-  async fetch(request,env){try{return await handle(request,env,fetcher);}catch{return json(503,{error:"review service unavailable"});}},
+function errorKind(error){
+  // Only log an allowlisted category, never the exception message, URL,
+  // cookies, token, query arguments, IP, package content or secret.
+  const m=String(error?.message||"");
+  if(/illegal invocation|incorrect this reference/i.test(m))return "runtime-invocation";
+  if(/no such (table|column)|has no column|on conflict clause does not match/i.test(m))return "database-schema";
+  if(/D1_|SQLITE|database is locked|database is busy/i.test(m))return "database-error";
+  if(/network|fetch failed|timeout|connection|socket/i.test(m))return "upstream-connection";
+  if(error instanceof SyntaxError)return "response-format";
+  return "unexpected";
+}
+export function createWorker(fetcher=(input,init)=>globalThis.fetch(input,init)){return {
+  async fetch(request,env){
+    const trace={stage:"request"};
+    try{return await handle(request,env,fetcher,trace);}
+    catch(error){
+      const kind=errorKind(error),reference=crypto.randomUUID();
+      console.error(JSON.stringify({event:"publish-error",reference,stage:trace.stage,kind}));
+      return json(503,{error:"review service unavailable",stage:trace.stage,kind,reference});
+    }
+  },
   async scheduled(_event,env){if(!env.DB)return;await env.DB.batch([env.DB.prepare("DELETE FROM codes WHERE expires<?1").bind(Math.floor(Date.now()/1000)),env.DB.prepare("DELETE FROM pairings WHERE expires<?1").bind(Math.floor(Date.now()/1000)-86400),env.DB.prepare("DELETE FROM quota WHERE day<?1").bind(new Date(Date.now()-2*86400000).toISOString().slice(0,10))]);}
 };}
 export default createWorker();

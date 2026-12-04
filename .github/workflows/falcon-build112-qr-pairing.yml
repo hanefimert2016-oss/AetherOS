@@ -116,7 +116,7 @@ jobs:
           import json, re, time, urllib.request, urllib.error, urllib.parse
           base="https://publish.falconos.tech"
           params={"id":"a"*64,"pkg":"b"*64,"app":"demo-app"}
-          revision="form-origin-v2"
+          revision="review-diagnostics-v3"
           class NoRedirect(urllib.request.HTTPRedirectHandler):
               def redirect_request(self, req, fp, code, msg, headers, newurl):
                   return None
@@ -137,7 +137,7 @@ jobs:
               try:
                   obj=json.loads(body)
                   value=obj.get("error") if isinstance(obj,dict) else None
-                  if value in ("origin","verification required","missing edge identity","not configured","unknown host","method","type","invalid pairing","review service unavailable"):
+                  if value in ("origin","verification required","missing edge identity","not configured","unknown host","method","type","invalid pairing","review service unavailable","verification failed","verification unavailable","limit"):
                       error=value
               except (ValueError, UnicodeError):
                   pass
@@ -166,6 +166,17 @@ jobs:
                   print(f"Live check attempt {attempt+1}: {type(e).__name__}: {str(e)[:180]}",flush=True)
                   if attempt==2: raise SystemExit("Live form checks failed; inspect HTTP diagnostics above.")
                   time.sleep(3)
+          # Exercise actual production D1 quota and real Turnstile Siteverify once,
+          # with a deliberately invalid token. No approval, package, or review is created.
+          status,h,body,error=request("/code",base,urllib.parse.urlencode({"cf-turnstile-response":"falcon-ci-invalid-token"}).encode())
+          if status!=403 or error!="verification failed":
+              try:
+                  report=json.loads(body)
+                  print("Safe diagnostic:",{k:report[k] for k in ("stage","kind","reference") if k in report},flush=True)
+              except (ValueError,TypeError):
+                  pass
+              raise SystemExit("Live D1/Siteverify invalid-token rejection did not pass")
+          print("Live D1 and Siteverify rejected invalid token correctly; no approval or review created",flush=True)
           PY
   iso:
     needs: [validate, deploy]

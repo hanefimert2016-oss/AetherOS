@@ -209,3 +209,58 @@ test("Privacy browser null or absent Origin needs signed host-only form cookie, 
  }
  assert.equal(verifies,2);
 });
+
+test("Actual SQLite schema executes quotas, pairing and one-use review; invalid verification never grants approval",async()=>{
+ const {DatabaseSync}=await import("node:sqlite");
+ const {readFileSync}=await import("node:fs");
+ const db=new DatabaseSync(":memory:");
+ try{
+   db.exec(readFileSync(new URL("./schema.sql",import.meta.url),"utf8"));
+   const DB={prepare(sql){return {bind(...args){
+     const parameters=[];
+     const query=sql.replace(/\?([0-9]+)/g,(_,n)=>{parameters.push(args[Number(n)-1]);return "?";});
+     const stmt=db.prepare(query);
+     return {async first(){return stmt.get(...parameters)||null;},async run(){return stmt.run(...parameters);}};
+   }};}};
+   const env={PUBLISH_HOST:"publish.falconos.tech",DB,GITHUB_TOKEN:"fixture",TURNSTILE_SECRET:"fixture",IP_HASH_SECRET:"private-fixture",TURNSTILE_SITE_KEY:"fixture_site_key"};
+   const base="https://publish.falconos.tech";
+   let approve=false,github=0;
+   const w=createWorker(async(url,options)=>{
+     if(url.endsWith("/siteverify")){
+       assert.equal(options.headers["content-type"],"application/x-www-form-urlencoded");
+       assert.equal(new URLSearchParams(options.body).get("response"),"fixture-token");
+       return Response.json({success:approve,hostname:env.PUBLISH_HOST,action:"publish"});
+     }
+     github++;
+     return Response.json({number:123},{status:201});
+   });
+   const code="fp_"+"a".repeat(32);
+   const id=Buffer.from(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(code))).toString("hex");
+   const p=await payload(),digest=(await parseReview(p)).digest;
+   const params=new URLSearchParams({id,pkg:digest,app:"demo-app","cf-turnstile-response":"fixture-token"});
+   const pair=()=>new Request(base+"/pair",{method:"POST",headers:{origin:base,"content-type":"application/x-www-form-urlencoded","CF-Connecting-IP":"192.0.2.1"},body:params});
+   const review=()=>new Request(base+"/v1/reviews",{method:"POST",headers:{authorization:"Bearer "+code,"content-type":"application/json","CF-Connecting-IP":"192.0.2.2"},body:p});
+   assert.equal((await w.fetch(pair(),env)).status,403);
+   assert.equal(db.prepare("SELECT count(*) AS n FROM pairings").get().n,0);
+   assert.equal((await w.fetch(review(),env)).status,401);
+   approve=true;
+   const accepted=await w.fetch(pair(),env);
+   assert.equal(accepted.status,200,await accepted.text());
+   assert.equal((await w.fetch(review(),env)).status,201);
+   assert.equal((await w.fetch(review(),env)).status,401);
+   assert.equal(github,1);
+   assert.equal(db.prepare("SELECT used FROM pairings").get().used,1);
+   assert.equal(db.prepare("SELECT issue FROM submissions").get().issue,123);
+ }finally{db.close();}
+});
+test("Unexpected database or upstream failures expose only safe stage and category",async()=>{
+ const env={PUBLISH_HOST:"publish.falconos.tech",DB:{prepare(){throw Error("D1_ERROR: no such column: private-fixture");}},GITHUB_TOKEN:"fixture",TURNSTILE_SECRET:"fixture",IP_HASH_SECRET:"private-fixture",TURNSTILE_SITE_KEY:"fixture_site_key"};
+ const w=createWorker(async()=>{throw Error("unexpected");});
+ const res=await w.fetch(new Request("https://publish.falconos.tech/code",{method:"POST",headers:{origin:"https://publish.falconos.tech","content-type":"application/x-www-form-urlencoded","CF-Connecting-IP":"192.0.2.1"},body:"cf-turnstile-response=fixture"}),env);
+ assert.equal(res.status,503);
+ const result=await res.json();
+ assert.equal(result.stage,"verification-quota");
+ assert.equal(result.kind,"database-schema");
+ assert.match(result.reference,/^[0-9a-f-]{36}$/);
+ assert(!JSON.stringify(result).includes("private-fixture"));
+});
