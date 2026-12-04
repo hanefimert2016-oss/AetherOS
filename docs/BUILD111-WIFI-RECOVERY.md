@@ -1,0 +1,5 @@
+# Build 111: Wi-Fi resilience and lease refresh
+
+The Build 110 user reported a delayed real-hardware disconnect. This cannot identify its exact radio cause without device diagnostics. Build 111 extends the link inactivity timeout from five to twenty seconds; it still requires a valid AP beacon or authenticated received data and closes the controlled port on timeout. It records the DHCP lease duration (option 51) and schedules a bounded fresh acquisition on the same link before expiry; this is not full RFC DHCP T1/T2 renewal. A failed acquisition retains a still-valid prior route and retries after five seconds; lease expiry clears the old route. IP changes reset stale TCP connections. The Network Center also remembers the bound station identity to detach it even if a failed driver no longer exposes a station.
+
+Radio model and Network Center tests cover short RX stalls, timeout, lease refresh/failure and lost station. Real RF, WPA2 group rekey, and physical long-duration reliability remain unverified. No DMA safety guard is removed.

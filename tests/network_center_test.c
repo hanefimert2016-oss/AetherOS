@@ -6,7 +6,9 @@
 #include <string.h>
 static struct falcon_wifi_station station;
 static u32 now,scans,connects,dhcps,last_index;
-static bool bound,leased,admitted=true,wire,dhcp_ok=true,scan_ok=true,connect_ok=true;
+static bool bound,leased,admitted=true,wire,dhcp_ok=true,scan_ok=true,connect_ok=true,station_visible=true;
+static u32 lease_seconds=600;
+u32 native_dhcp_lease_seconds(void){return lease_seconds;}
 static int ready(void*unused){(void)unused;return 1;}
 u32 pit_ms(void){return now;}
 void pit_sleep(u32 n){now+=n;}
@@ -15,7 +17,7 @@ void k_memcpy(void*d,const void*s,u32 n){memcpy(d,s,n);}
 i32 k_strcmp(const char*a,const char*b){return strcmp(a,b);}
 int falcon_rtl_native_admitted(void){return admitted;}
 const char*falcon_rtl_native_status(void){return "Radio model";}
-struct falcon_wifi_station*falcon_rtl_native_station(void){return &station;}
+struct falcon_wifi_station*falcon_rtl_native_station(void){return station_visible?&station:0;
 int falcon_rtl_native_scan(void){scans++;if(!scan_ok)return 0;station.state=FWS_SCAN;station.count=0;return 1;}
 int falcon_rtl_native_connect_pmk(falcon_size i,const falcon_u8 p[32]){
     connects++;last_index=(u32)i;for(u32 j=0;j<32;j++)assert(p[j]==0x5a);
@@ -36,7 +38,7 @@ bool net_init(void){return true;}
 bool native_net_wired_link(void){return wire;}
 bool native_net_ready(void){return bound?station.state==FWS_UP:wire;}
 bool net_connected(void){return leased&&native_net_ready();}
-bool net_dhcp(void){dhcps++;return leased=dhcp_ok&&native_net_ready();}
+bool net_dhcp(void){dhcps++;if(!dhcp_ok||!native_net_ready())return false;leased=true;return true;}
 static void ap(u32 i,const char*name,i32 signal){
     struct falcon_station_ap*a=&station.aps[i];memset(a,0,sizeof *a);
     a->ap.ssid_len=(u8)strlen(name);memcpy(a->ap.ssid,name,a->ap.ssid_len);
@@ -79,5 +81,15 @@ int main(void){
     assert(network_center_can_select()&&station.state==FWS_SCAN_DONE&&station.count==1&&scans==retry_scans&&!bound);
     assert(network_center_connect(0,(const u8*)"password",8));
     online();
-    puts("PASS Network Center: manual join, lost route, same SSID strongest AP, missing AP retry, cancel, bad auth, wired replug/DHCP");return 0;
+    u32 before_dhcp=dhcps;
+    now+=299999u;network_center_tick();assert(dhcps==before_dhcp&&bound&&leased);
+    now++;network_center_tick();assert(dhcps==before_dhcp+1&&bound&&leased);
+    /* A failed refresh keeps the prior valid route, then retries. */
+    now+=300000u;dhcp_ok=false;network_center_tick();assert(bound&&leased&&network_center_has_lease());
+    dhcp_ok=true;now+=5000u;network_center_tick();assert(bound&&leased);
+    /* A station no longer exposed by the driver must still be unbound. */
+    station_visible=false;station.state=FWS_ERROR;network_center_tick();assert(!bound&&!leased&&network_center_busy());
+    station_visible=true;now+=3000u;network_center_tick();ap(0,"Second",-30);finish_scan();online();
+    network_center_disconnect();
+    puts("PASS Network Center: manual join, lost route, same SSID strongest AP, missing AP retry, cancel, bad auth, wired replug/DHCP, lease refresh and missing-radio detach");return 0;
 }

@@ -6892,7 +6892,7 @@ static void code_input_key(i32 key)
         if(key==KEY_BACKSPACE){if(code_review_len)code_review_token[--code_review_len]=0;return;}
         if(key==KEY_ENTER){
             if(!code_review_normalize()){
-                code_status="Enter a valid fp_ code or its 32 hexadecimal digits";
+                code_status="Enter a 10-character code or a legacy fp_ code";
 #ifdef FALCON_QEMU_BROWSER_TEST
                 {const char*tag="\nCODEDIUM:CODE-INVALID\n";while(*tag)outb(0xe9,(u8)*tag++);}
 #endif
@@ -6931,7 +6931,7 @@ static void code_input_key(i32 key)
     if (key == KEY_F8) { fsdk_state help={0};term_init();(void)fsdk_exec(&help,"sdkhelp",7,term_push);apps_open(5);return; }
     if (key == KEY_F10) {
 #ifdef FALCON_NATIVE_MARKET
-        code_review_wipe();code_review_input=true;code_status="Type or Ctrl+V one-time code; Enter submits";
+        code_review_wipe();code_review_input=true;code_status="Type or Ctrl+V 10-character code; Enter submits";
 #ifdef FALCON_QEMU_BROWSER_TEST
         {const char*tag="\nCODEDIUM:REVIEW-FORM\n";while(*tag)outb(0xe9,(u8)*tag++);}
 #endif
@@ -7095,7 +7095,7 @@ static void render_codedium(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame)
         gfx_round_rect(x,y,w,204,12,0x14243Bu);
         gfx_text_lg(x+16,y+12,"Submit application for review",0xFFFFFFu);
         gfx_text(x+16,y+47,"PUBLIC source on FalconOS-Marketplace.",0xD5E7FFu);
-        gfx_text(x+16,y+68,"Get code: publish.falconos.tech (modern browser).",0xB9D1EAu);
+        gfx_text(x+16,y+68,"Phone: publish.falconos.tech | choose short code.",0xB9D1EAu);
         gfx_round_rect(x+16,y+94,w-32,34,7,0x253C59u);
         char masked[49];u32 n=code_review_len>48?48:code_review_len;
         for(u32 i=0;i<n;i++)masked[i]='*';masked[n]=0;

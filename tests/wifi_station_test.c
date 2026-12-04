@@ -76,6 +76,12 @@ int main(void){
  m.tx_fail=1;assert(!falcon_station_connect(&s,0,(const falcon_u8*)"password",8));
  assert(s.state==FWS_ERROR&&s.error==FWS_E_TX&&s.failed_from==FWS_CONNECT&&s.failed_link==FALCON_LINK_AUTH);
  m.tx_fail=0;assert(falcon_station_scan(&s)&&s.error==FWS_E_NONE&&s.count==0);
+ /* A brief RX stall is not a disconnect, while a real idle timeout
+  * still closes the controlled port. Model state only; no RF claim. */
+ s.state=FWS_UP;s.last_beacon=m.now;s.link.state=FALCON_LINK_UP;
+ m.now+=6000;falcon_station_poll(&s,0,0);assert(s.state==FWS_UP);
+ m.now+=FALCON_LINK_IDLE_MS-6000u;falcon_station_poll(&s,0,0);
+ assert(s.state==FWS_ERROR&&s.error==FWS_E_TIMEOUT&&s.link.wpa.state==FALCON_WPA_EMPTY);
  falcon_station_disconnect(&s);m.ready=0;assert(!falcon_station_scan(&s));
  puts("PASS: passive scan, actual parsed SSID, channel dwell, auth/association, closed controlled port and timeout (radio model)");
  return 0;

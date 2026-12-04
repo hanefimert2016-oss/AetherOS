@@ -79,3 +79,35 @@ test("publish explains supported-browser fallback without removing verification"
  const rejected=await w.fetch(new Request("https://publish.falconos.tech/code",{method:"POST",headers:{"origin":"https://publish.falconos.tech","content-type":"application/x-www-form-urlencoded","CF-Connecting-IP":"192.0.2.1"},body:"no-token=1"}),env);
  assert.equal(rejected.status,400);
 });
+
+
+test("short code requires genuine server verification, expires, and is single-use",async()=>{
+ const codes=new Map(),quotas=new Map();let reviews=0,verified=false;
+ const DB={prepare(sql){return {bind(...args){return {
+   async first(){
+     if(sql.startsWith("INSERT INTO quota")){const [key,day,limit]=args;const n=quotas.get(key)||0;if(n>=limit)return null;quotas.set(key,n+1);return {n:n+1};}
+     if(sql.startsWith("DELETE FROM codes")){const [hash,now]=args;if(!codes.has(hash)||codes.get(hash)<now)return null;codes.delete(hash);return {hash};}
+     if(sql.startsWith("INSERT INTO submissions"))return {digest:args[0]};
+     throw Error("unexpected SQL");
+   },
+   async run(){if(sql.startsWith("INSERT INTO codes"))codes.set(args[0],args[1]);return {};}
+ };}};}};
+ const env={PUBLISH_HOST:"publish.falconos.tech",DB,GITHUB_TOKEN:"SERVER_ONLY",TURNSTILE_SECRET:"fixture",IP_HASH_SECRET:"test-private-salt",TURNSTILE_SITE_KEY:"fixture_site_key"};
+ const w=createWorker(async(url,options)=>{
+   if(url.endsWith("/siteverify"))return Response.json({success:verified,hostname:"publish.falconos.tech",action:"publish"});
+   reviews++;assert.equal(options.headers.authorization,"Bearer SERVER_ONLY");return new Response('{"number":12}',{status:201});
+ });
+ const issue=()=>new Request("https://publish.falconos.tech/code",{method:"POST",headers:{origin:"https://publish.falconos.tech","content-type":"application/x-www-form-urlencoded","CF-Connecting-IP":"192.0.2.1"},body:"cf-turnstile-response=fixture&short=1"});
+ assert.equal((await w.fetch(issue(),env)).status,403);assert.equal(codes.size,0);
+ verified=true;const page=await w.fetch(issue(),env);assert.equal(page.status,200);
+ const code=/<pre>([1-9a-hjkmnp-z]{10})<\/pre>/.exec(await page.text())[1];
+ assert.equal(codes.size,1);assert.notEqual([...codes.keys()][0],code);
+ const make=async(token)=>new Request("https://publish.falconos.tech/v1/reviews",{method:"POST",headers:{"CF-Connecting-IP":"192.0.2.2",authorization:"Bearer "+token,"content-type":"application/json"},body:await payload()});
+ assert.equal((await w.fetch(await make(code),env)).status,201);
+ assert.equal((await w.fetch(await make(code),env)).status,401);assert.equal(reviews,1);
+ const another=/<pre>([1-9a-hjkmnp-z]{10})<\/pre>/.exec(await(await w.fetch(issue(),env)).text())[1];
+ for(const key of codes.keys())codes.set(key,0);
+ assert.equal((await w.fetch(await make(another),env)).status,401);assert.equal(reviews,1);
+ const day=new Date().toISOString().slice(0,10);quotas.set("short-attempt-global:"+day,300);
+ assert.equal((await w.fetch(await make(another),env)).status,429);assert.equal(reviews,1);
+});

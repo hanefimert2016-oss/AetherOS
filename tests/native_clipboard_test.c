@@ -19,6 +19,12 @@ int main(void){
     assert(n==11&&!strcmp(buf,"hello\nworld"));
     assert(fc_clip_set(&c,"fp_0123456789abcdef0123456789abcdef",35,1));
     assert(c.sensitive&&fc_review_code(c.text,c.len));
+    assert(fc_review_code("123abCxyz9",10));
+    assert(fc_short_review_code("123abcxyz9",10,0));
+    assert(!fc_short_review_code("123abCxyz9",10,0));
+    assert(!fc_review_code("123ab0xyz9",10));
+    assert(!fc_review_code("123abiXYZ9",10));
+    assert(!fc_review_code("123abcxyz",9));
     assert(fc_review_code(c.text+3,32));assert(!fc_review_code(c.text,34));
     assert(!fc_review_code("fp_0123456789abcdef0123456789abcdeg",35));
     assert(!fc_clip_set(&c,"x\0y",3,0));assert(c.sensitive);

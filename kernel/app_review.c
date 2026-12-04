@@ -1,10 +1,14 @@
 /* Review relay: native device sends a short-lived, single-use submission
  * code. GitHub credentials never enter FalconOS. Public review only. */
 #include "falcon.h"
+#include "native_clipboard.h"
 static const char*status="No review submitted";
 const char*market_review_status(void){return status;}
 bool falcon_review_token_valid(const char*t){
-    if(!t||k_strncmp(t,"fp_",3)!=0)return false;
+    if(!t)return false;
+    u32 len=0;while(len<36&&t[len])len++;
+    if(fc_short_review_code(t,(int)len,0))return true;
+    if(len!=35||k_strncmp(t,"fp_",3)!=0)return false;
     u32 i=3;for(;i<35&&t[i];i++){char x=t[i];if(!((x>='0'&&x<='9')||(x>='a'&&x<='f')))return false;}
     return i==35&&!t[i];
 }
@@ -12,7 +16,7 @@ static void wipe(void*p,u32 n){volatile u8*q=p;while(n--)*q++=0;}
 bool market_review_submit(const char*pkg,u32 bytes,const char*token){
     static char json[16384],response[32768];
     if(!pkg||bytes<70||bytes>FAPP_MAX_BYTES||!market_validate_app_pkg(pkg,bytes)){status="Publish: invalid FAPP/1 package";return false;}
-    if(!falcon_review_token_valid(token)){status="Publish: one-time fp_ submission code required";return false;}
+    if(!falcon_review_token_valid(token)){status="Publish: valid one-time submission code required";return false;}
     if(!net_connected()){status="Publish: connect to the internet first";return false;}
     char id[33],digest_hex[65];u8 digest[32];u32 n=0;
     for(const char*p=pkg+10;*p&&*p!='\n'&&n<32;p++)id[n++]=*p;id[n]=0;

@@ -150,7 +150,7 @@ void falcon_station_poll(struct falcon_wifi_station*s,falcon_wifi_ethernet_rx co
   if(s->link.state==FALCON_LINK_AUTH&&s->auth_attempts<FALCON_AUTH_ATTEMPTS)auth_retry(s);
   else fail(s,FWS_E_TIMEOUT);
  }
- if(s->state==FWS_UP&&expired(now,s->last_beacon+5000u))fail(s,FWS_E_TIMEOUT);
+ if(s->state==FWS_UP&&expired(now,s->last_beacon+FALCON_LINK_IDLE_MS))fail(s,FWS_E_TIMEOUT);
  if(s->state==FWS_SCAN&&expired(now,s->deadline))(void)next_channel(s);
  falcon_wifi_secret_clear(frame,sizeof frame);s->polling=0;
 }

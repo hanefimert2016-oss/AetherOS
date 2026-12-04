@@ -29,6 +29,8 @@ struct falcon_station_ap {
 #define FALCON_SCAN_RETRY_DWELL_MS 900u
 #define FALCON_AUTH_RETRY_MS 2000u
 #define FALCON_AUTH_ATTEMPTS 3u
+/* Survive short RX stalls without falsely reporting a lost association. */
+#define FALCON_LINK_IDLE_MS 20000u
 struct falcon_wifi_station {
  struct falcon_wifi_radio radio;
  struct falcon_wifi_link link;

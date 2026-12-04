@@ -3,8 +3,8 @@
  * transaction ID, MAC, server ID and requested address. Replaces the fake
  * DHCP "success" of the former virtio placeholder, no bridge involved.
  *
- * No lease renewal / persistence yet. A lease is not a production DHCP
- * implementation until T1/T2 timers and link changes are handled.
+ * Expose ACK lease duration to the Network Center, which performs a
+ * bounded fresh acquisition before expiry. Full RFC T1/T2 renewal is not yet implemented.
  */
 #include "falcon.h"
 static native_wait_hook_t wait_hook;
@@ -23,6 +23,8 @@ static u8 received_type;
 static u8 server_id[4],offered_ip[4];
 static u8 offer_mask[4],offer_router[4],offer_dns[4];
 static bool in_progress;
+static u32 offered_lease,last_lease;
+u32 native_dhcp_lease_seconds(void){return last_lease;}
 
 static u32 be32(const u8 *p){
     return ((u32)p[0]<<24)|((u32)p[1]<<16)|((u32)p[2]<<8)|p[3];
@@ -74,7 +76,7 @@ void native_dhcp_receive(const u8 *payload,u32 length){
        !eq(payload+28,native_net_mac(),6) ||
        be32(payload+236)!=DHCP_MAGIC ||
        !valid_ip(payload+16))return;
-    u8 type=0,srv[4]={0},mask[4]={0},router[4]={0},dns[4]={0};
+    u8 type=0,srv[4]={0},mask[4]={0},router[4]={0},dns[4]={0};u32 lease=0;bool lease_seen=false;
     for(u32 pos=BOOTP_FIXED;pos<length;){
         u8 key=payload[pos++];
         if(key==255)break;
@@ -82,6 +84,7 @@ void native_dhcp_receive(const u8 *payload,u32 length){
         if(pos>=length)return;
         u32 n=payload[pos++];
         if(n>length-pos)return;
+        if(key==51){if(n!=4||lease_seen)return;lease_seen=true;lease=be32(payload+pos);if(!lease)return;}
         if(key==53 && n==1)type=payload[pos];
         if(key==54 && n==4)k_memcpy(srv,payload+pos,4);
         if(key==1 && n==4)k_memcpy(mask,payload+pos,4);
@@ -97,6 +100,7 @@ void native_dhcp_receive(const u8 *payload,u32 length){
         k_memcpy(offer_mask,mask,4);
         k_memcpy(offer_router,router,4);
         k_memcpy(offer_dns,dns,4);
+        offered_lease=lease;
         received_type=2;
     }else if(type==5 && received_type==3 &&
               eq(srv,server_id,4) &&
@@ -105,6 +109,7 @@ void native_dhcp_receive(const u8 *payload,u32 length){
         if(nonzero(mask))k_memcpy(offer_mask,mask,4);
         if(nonzero(router))k_memcpy(offer_router,router,4);
         if(nonzero(dns))k_memcpy(offer_dns,dns,4);
+        if(lease_seen)offered_lease=lease;
         received_type=5;
     }else if(type==6){
         received_type=6; /* NAK */
@@ -114,7 +119,7 @@ bool native_dhcp_acquire(u8 ip[4],u8 mask[4],u8 router[4],u8 dns[4]){
     if(in_progress || !ip||!mask||!router||!dns||!native_net_ready())return false;
     tx_id=(u32)rdtsc()^g_ticks^0xF41C0C01u;
     if(!tx_id)tx_id=1;
-    received_type=0;in_progress=true;
+    received_type=0;offered_lease=0;in_progress=true;
     bool done=false;
     for(u32 attempt=0;attempt<3 && native_net_ready() && wait_ok() && received_type==0;attempt++){
         send_message(1); /* DHCP DISCOVER */
@@ -135,7 +140,7 @@ bool native_dhcp_acquire(u8 ip[4],u8 mask[4],u8 router[4],u8 dns[4]){
             k_memcpy(dns,offer_dns,4);
             native_net_config(ip,mask,router);
             native_net_dns_server(dns);
-            done=true;
+            last_lease=offered_lease;done=true;
         }
     }
     in_progress=false;

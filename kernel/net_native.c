@@ -213,6 +213,7 @@ void native_net_poll(void){
     if(up!=wifi_was_up){native_net_clear_route();wifi_was_up=up;net_backend_changed();}
 }
 void native_net_config(u8 ip[4],u8 mask[4],u8 gw[4]){
+    if(!equal(guest_ip,ip,4)||!equal(guest_mask,mask,4)||!equal(gateway_ip,gw,4))native_tcp_reset_all();
     k_memcpy(guest_ip,ip,4);k_memcpy(guest_mask,mask,4);k_memcpy(gateway_ip,gw,4);
     peer_known=false;
 }

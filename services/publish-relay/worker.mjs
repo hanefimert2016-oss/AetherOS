@@ -2,6 +2,10 @@
  * credential or arbitrary issue body. Submitted packages are never executed. */
 const REPO="hanefimert2016-oss/FalconOS-Marketplace";
 const CODE=/^fp_[0-9a-f]{32}$/;
+const SHORT_ALPHABET="123456789abcdefghjkmnpqrstuvwxyz";
+const SHORT=/^[1-9a-hjkmnp-z]{10}$/;
+function shortCode(){return Array.from(crypto.getRandomValues(new Uint8Array(10)),x=>SHORT_ALPHABET[x&31]).join("");}
+async function codeHash(env,code){return sha(SHORT.test(code)?env.IP_HASH_SECRET+"\0short-code\0"+code:code);}
 const COMMANDS=new Set(["echo","date","uname","uptime","whoami","pwd","ls","help","cal","hwinfo","free","df","clear","doctor","isostudio","storagecenter","themecreator","codedium","update","ver","version","lscpu","ssdinfo","vmdinfo","batteryinfo","hdainfo","audioinfo","netcards","lspci"]);
 const HEADERS={"cache-control":"no-store","x-content-type-options":"nosniff","referrer-policy":"no-referrer"};
 function json(status,body){return new Response(JSON.stringify(body),{status,headers:{...HEADERS,"content-type":"application/json; charset=utf-8"}});}
@@ -108,7 +112,7 @@ export async function parseReview(text){
 function page(env,code=null){
   const key=env.TURNSTILE_SITE_KEY||"";
   if(!/^[A-Za-z0-9_-]{10,100}$/.test(key))return json(503,{error:"not configured"});
-  const form=code?'<h2>Single-use code</h2><p>Select and copy this code. Open Codedium F10, press Ctrl+V or type it, then Enter within 10 minutes:</p><pre>'+code+'</pre><p>Do not share it. It authorizes one public review submission, not GitHub access.</p>':'<p>Complete verification to request a one-use code. Then enter it in Codedium. Your package will be public and requires maintainer approval.</p><p>If verification does not load in Falco, open this page in an up-to-date supported browser on another device. Verification remains required; type the resulting code in Codedium F10.</p><noscript><p>JavaScript is required for human verification. Use a supported browser.</p></noscript><form method="post" action="/code"><div class="cf-turnstile" data-sitekey="'+key+'" data-action="publish"></div><button>Get submission code</button></form><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>';
+  const form=code?'<h2>Single-use code</h2><p>Select and copy this code. Open Codedium F10, press Ctrl+V or type it, then Enter within 10 minutes:</p><pre>'+code+'</pre><p>Do not share it. It authorizes one public review submission, not GitHub access.</p>':'<p>Complete verification to request a one-use code. Then enter it in Codedium. Your package will be public and requires maintainer approval.</p><p>If verification does not load in Falco, open this page in an up-to-date supported browser on another device. Verification remains required; type the resulting code in Codedium F10.</p><noscript><p>JavaScript is required for human verification. Use a supported browser.</p></noscript><form method="post" action="/code"><div class="cf-turnstile" data-sitekey="'+key+'" data-action="publish"></div><p><label><input type="checkbox" name="short" value="1"> 10-character code (FalconOS Build 111 or newer)</label></p><button>Get submission code</button></form><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>';
   return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>FalconOS Publish</title><style>body{font:17px system-ui;max-width:600px;margin:60px auto;padding:20px;color:#172538}button{padding:12px;margin-top:16px}pre{overflow-wrap:anywhere;white-space:pre-wrap;background:#eef2f8;padding:15px}</style><h1>FalconOS application review</h1>'+form+'</html>',{headers:{...HEADERS,"content-type":"text/html; charset=utf-8","content-security-policy":"default-src 'none'; script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"}});
 }
 async function quota(db,key,limit,day){
@@ -136,17 +140,18 @@ async function handle(request,env,fetcher){
     const check=await verified.json();
     if(check.success!==true||check.hostname!==env.PUBLISH_HOST||check.action!=="publish")return json(403,{error:"verification failed"});
     if(!await quota(env.DB,"codes:"+day+":"+iphash,3,day)||!await quota(env.DB,"codes-global:"+day,100,day))return json(429,{error:"limit"});
-    const code="fp_"+hex(crypto.getRandomValues(new Uint8Array(16)));
-    await env.DB.prepare("INSERT INTO codes(hash,expires) VALUES(?1,?2)").bind(await sha(code),Math.floor(Date.now()/1000)+600).run();
+    const code=form.get("short")==="1"?shortCode():"fp_"+hex(crypto.getRandomValues(new Uint8Array(16)));
+    await env.DB.prepare("INSERT INTO codes(hash,expires) VALUES(?1,?2)").bind(await codeHash(env,code),Math.floor(Date.now()/1000)+600).run();
     return page(env,code);
   }
   if(url.pathname!=="/v1/reviews")return json(404,{error:"route"});
   const auth=request.headers.get("authorization")||"",code=auth.startsWith("Bearer ")?auth.slice(7):"";
-  if(!CODE.test(code))return json(401,{error:"one-time code required"});
+  if(!CODE.test(code)&&!SHORT.test(code))return json(401,{error:"one-time code required"});
   if(!/^application\/json(?:;|$)/i.test(request.headers.get("content-type")||""))return json(415,{error:"type"});
   if(!await quota(env.DB,"review-attempt:"+day+":"+iphash,12,day))return json(429,{error:"limit"});
+  if(SHORT.test(code)&&!await quota(env.DB,"short-attempt-global:"+day,300,day))return json(429,{error:"short code attempt limit"});
   let item;try{item=await parseReview(await limitedBody(request,16384));}catch{return json(422,{error:"invalid package"});}
-  const consumed=await env.DB.prepare("DELETE FROM codes WHERE hash=?1 AND expires>=?2 RETURNING hash").bind(await sha(code),Math.floor(Date.now()/1000)).first();
+  const consumed=await env.DB.prepare("DELETE FROM codes WHERE hash=?1 AND expires>=?2 RETURNING hash").bind(await codeHash(env,code),Math.floor(Date.now()/1000)).first();
   if(!consumed)return json(401,{error:"invalid or expired code"});
   if(!await quota(env.DB,"reviews:"+day+":"+iphash,3,day)||!await quota(env.DB,"reviews-global:"+day,30,day))return json(429,{error:"daily limit"});
   // Unknown upstream outcome stays reserved to avoid duplicate issues.

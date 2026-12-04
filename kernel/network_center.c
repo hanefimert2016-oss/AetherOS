@@ -9,7 +9,9 @@
 enum {NC_IDLE,NC_SCAN,NC_RESULTS,NC_CONNECT,NC_ONLINE,NC_WAIT,NC_WIRED,NC_WIRED_WAIT};
 static u8 pmk[32],ssid[32],ssid_len;
 static bool verified,pending,automatic;
-static u32 delay_ms,next_ms;
+static u32 delay_ms,next_ms,lease_retry,lease_end;
+static struct falcon_wifi_station *bound_station;
+extern u32 native_dhcp_lease_seconds(void);
 static i32 state;
 static const char*status="Wi-Fi: press F5 to scan, or choose wired Ethernet";
 static bool due(u32 t){return (i32)(pit_ms()-t)>=0;}
@@ -24,8 +26,32 @@ void network_center_forget(void){
 }
 static void detach(void){
     struct falcon_wifi_station*s=falcon_rtl_native_station();
-    if(s){if(native_net_wifi_bound(s))native_net_unbind_wifi(s);falcon_station_disconnect(s);}
-    net_clear_route();
+    /* The driver's public station may disappear after a failed radio
+     * stop. Unbind the saved identity without dereferencing it. */
+    if(bound_station){native_net_unbind_wifi(bound_station);bound_station=0;}
+    else if(s&&native_net_wifi_bound(s))native_net_unbind_wifi(s);
+    if(s)falcon_station_disconnect(s);
+    lease_retry=lease_end=0;net_clear_route();
+}
+static void lease_schedule(void){
+    u32 seconds=native_dhcp_lease_seconds();
+    /* Unknown duration: periodically reacquire rather than use forever.
+     * Cap the scheduling horizon to avoid wrap ambiguity. */
+    if(!seconds)seconds=600u;
+    if(seconds>86400u)seconds=86400u;
+    u32 now=pit_ms(),ms=seconds*1000u;
+    lease_end=now+ms;lease_retry=now+ms/2u;
+}
+static bool lease_maintain(void){
+    if(!net_connected())return false;
+    if(!due(lease_retry))return true;
+    if(due(lease_end)){net_clear_route();return false;}
+    if(net_dhcp()&&net_connected()){lease_schedule();return true;}
+    if(!native_net_ready()||due(lease_end)){net_clear_route();return false;}
+    /* A failed refresh does not immediately tear down a valid lease. */
+    lease_retry=pit_ms()+5000u;
+    if((i32)(lease_retry-lease_end)>0)lease_retry=lease_end;
+    return true;
 }
 static bool scan(bool retry){
     detach();automatic=retry;
@@ -82,7 +108,7 @@ static bool wired_dhcp(void){
     net_clear_route();
     if(!native_net_wired_link()){wired_wait("Ethernet cable unplugged; waiting for link");return false;}
     if(!net_dhcp()||!net_connected()){wired_wait("Ethernet DHCP failed; will retry");return false;}
-    state=NC_WIRED;status="Ethernet connected; DHCP lease acquired";return true;
+    state=NC_WIRED;lease_schedule();status="Ethernet connected; DHCP lease acquired";return true;
 }
 bool network_center_wired(void){
     network_center_disconnect();
@@ -94,7 +120,7 @@ bool network_center_wired(void){
 }
 void network_center_tick(void){
     struct falcon_wifi_station*s=falcon_rtl_native_station();
-    if(state==NC_WIRED){if(!native_net_wired_link()){net_clear_route();wired_wait("Ethernet cable unplugged; waiting for link");}return;}
+    if(state==NC_WIRED){if(!native_net_wired_link()){net_clear_route();wired_wait("Ethernet cable unplugged; waiting for link");}else if(!lease_maintain())wired_wait("Ethernet IP lease expired; reacquiring");return;}
     if(state==NC_WIRED_WAIT){if(due(next_ms)){if(native_net_wired_link())(void)wired_dhcp();else next_ms=pit_ms()+5000u;}return;}
     if(state==NC_WAIT){if(due(next_ms)&&!scan(true))backoff();return;}
     if(state==NC_IDLE||state==NC_RESULTS){
@@ -134,8 +160,14 @@ void network_center_tick(void){
     if(s->state==FWS_UP){
         if(pending){verified=true;pending=false;}
         if(!native_net_wifi_bound(s)&&!native_net_bind_wifi(s)){backoff();return;}
+        bound_station=s;
         if(state!=NC_ONLINE){
-            if(net_dhcp()&&native_net_ready()&&net_connected()){state=NC_ONLINE;delay_ms=0;status="Wi-Fi connected; DHCP lease acquired";return;}
+            if(net_dhcp()&&native_net_ready()&&net_connected()){state=NC_ONLINE;delay_ms=0;lease_schedule();status="Wi-Fi connected; DHCP lease acquired";return;}
+            backoff();return;
+        }
+        if(!lease_maintain()){
+            /* Preserve WPA2 association if only the IP lease was lost. */
+            if(native_net_ready()&&net_dhcp()&&net_connected()){lease_schedule();status="Wi-Fi connected; IP lease reacquired";return;}
             backoff();return;
         }
     }else if(state==NC_ONLINE){backoff();}

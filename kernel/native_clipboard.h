@@ -37,7 +37,19 @@ static inline int fc_edit_replace(char *dst,int *len,int cap,int first,int last,
     for(int i=0;i<n;i++)dst[first+i]=src[i];
     *len+=delta;dst[*len]=0;return 1;
 }
+/* 32 unambiguous symbols, ten positions = 50 random bits.
+ * Legacy long tokens remain supported. */
+static inline int fc_short_review_code(const char *s,int n,int uppercase) {
+    if(!s||n!=10)return 0;
+    for(int i=0;i<n;i++){
+        char c=s[i];
+        if(uppercase&&c>='A'&&c<='Z')c=(char)(c+32);
+        if(!((c>='1'&&c<='9')||(c>='a'&&c<='z'&&c!='i'&&c!='l'&&c!='o')))return 0;
+    }
+    return 1;
+}
 static inline int fc_review_code(const char *s,int n) {
+    if(fc_short_review_code(s,n,1))return 1;
     if(!s||(n!=32&&n!=35))return 0;
     int at=0;
     if(n==35){if(s[0]!='f'||s[1]!='p'||s[2]!='_')return 0;at=3;}
