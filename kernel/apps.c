@@ -56,6 +56,9 @@ extern bool falco_aac_isolated(const faac_request*,const u8*,faac_result*);
 #include "calendar_math.h"
 #include "aeroflow.h"
 #include "native_clipboard.h"
+#define FALCON_QR_KERNEL
+#include "qrcodegen.h"
+#undef FALCON_QR_KERNEL
 
 static fc_clipboard os_clip;
 /* Whole-field shortcuts for simple append-only text inputs. No multiline
@@ -6620,7 +6623,15 @@ static bool code_ready,code_dirty,code_publish_armed,code_template_armed;
 static bool code_review_input;
 static char code_review_token[256];
 static u32 code_review_len;
-static void code_review_wipe(void){k_explicit_bzero(code_review_token,sizeof code_review_token);code_review_len=0;code_review_input=false;}
+static bool code_pair_active;
+static u32 code_pair_started;
+static u8 code_pair_qr[qrcodegen_BUFFER_LEN_FOR_VERSION(12)];
+static char code_pair_app[33],code_pair_digest[65];
+static void code_review_wipe(void){
+    k_explicit_bzero(code_review_token,sizeof code_review_token);code_review_len=0;code_review_input=false;
+    code_pair_active=false;code_pair_started=0;k_memset(code_pair_qr,0,sizeof code_pair_qr);
+    k_memset(code_pair_app,0,sizeof code_pair_app);k_memset(code_pair_digest,0,sizeof code_pair_digest);
+}
 /* Accept the 32-hex suffix as well as the canonical fp_ token. This
  * avoids the need to type an underscore on unusual keyboard layouts. */
 static bool code_review_normalize(void){
@@ -6742,6 +6753,28 @@ static bool code_export(void)
 #ifdef FALCON_QEMU_UI_GALLERY
     outb(0xE9,'E'); /* package actually built and written */
 #endif
+    return true;
+}
+/* Generate a device-only 128-bit verifier. QR contains only its hash and
+ * the exact exported public package identity. No credential travels to phone. */
+static bool code_pair_start(void){
+    code_review_wipe();code_review_input=true;
+    if(!code_export())return false;
+    shfs_ent_t*f=shfs_lookup("/home/falcon/Desktop/code.app.pkg");
+    if(!f||f->is_dir||!market_validate_app_pkg(f->data,f->len)){code_status="Invalid application package";return false;}
+    u8 entropy[16],hash[32];char id[65],url[256];static u8 temp[qrcodegen_BUFFER_LEN_FOR_VERSION(12)];
+    if(!fp_entropy(entropy,sizeof entropy)){code_status="Secure random unavailable; use manual code";return false;}
+    k_strcpy(code_review_token,"fp_");hex_encode(entropy,sizeof entropy,code_review_token+3);
+    k_explicit_bzero(entropy,sizeof entropy);code_review_len=35;
+    sha256_hash((const u8*)code_review_token,35,hash);hex_encode(hash,32,id);
+    sha256_hash((const u8*)f->data,f->len,hash);hex_encode(hash,32,code_pair_digest);
+    k_explicit_bzero(hash,sizeof hash);
+    u32 n=0;for(const char*p=f->data+10;*p&&*p!='\n'&&n<32;p++)code_pair_app[n++]=*p;code_pair_app[n]=0;
+    k_strcpy(url,"https://publish.falconos.tech/pair?id=");k_strcat(url,id);k_strcat(url,"&pkg=");k_strcat(url,code_pair_digest);k_strcat(url,"&app=");k_strcat(url,code_pair_app);
+    if(!qrcodegen_encodeText(url,temp,code_pair_qr,qrcodegen_Ecc_MEDIUM,1,12,qrcodegen_Mask_AUTO,false)){
+        code_review_wipe();code_review_input=true;code_status="QR encoding failed; use manual code";return false;
+    }
+    code_pair_active=true;code_pair_started=pit_ms();code_status="Scan QR, approve on phone, then press Enter.";
     return true;
 }
 static const char code_dashboard_template[]=
@@ -6873,6 +6906,12 @@ static void code_input_key(i32 key)
     code_init();
     if(key!=KEY_F11)code_template_armed=false;
     if(code_review_input){
+        if(key==KEY_F4){(void)code_pair_start();return;}
+        if(code_pair_active&&key==KEY_ESC){code_review_wipe();code_status="Review cancelled";return;}
+        if(code_pair_active&&key!=KEY_ENTER)return;
+        if(code_pair_active&&(u32)(pit_ms()-code_pair_started)>=600000u){
+            code_review_wipe();code_review_input=true;code_status="QR expired. Press F4 for a new QR.";return;
+        }
         if(kbd_mod_state()&KMOD_CTRL){
             if(key=='v'||key=='V'){
                 if(!fc_review_code(os_clip.text,os_clip.len)){
@@ -6905,6 +6944,7 @@ static void code_input_key(i32 key)
                     gfx_present();
                     bool sent=market_review_submit(file->data,file->len,code_review_token);
                     code_status=market_review_status();
+                    if(code_pair_active&&!sent){code_status="Not submitted. Approve on phone and retry Enter, or Esc.";return;}
 #ifdef FALCON_QEMU_BROWSER_TEST
                     /* Only a result marker. Never log code, request or response. */
                     const char*tag=sent?"\nCODEDIUM:REVIEW-CREATED\n":"\nCODEDIUM:REVIEW-FAILED\n";while(*tag)outb(0xe9,(u8)*tag++);
@@ -6931,7 +6971,7 @@ static void code_input_key(i32 key)
     if (key == KEY_F8) { fsdk_state help={0};term_init();(void)fsdk_exec(&help,"sdkhelp",7,term_push);apps_open(5);return; }
     if (key == KEY_F10) {
 #ifdef FALCON_NATIVE_MARKET
-        code_review_wipe();code_review_input=true;code_status="Type or Ctrl+V 10-character code; Enter submits";
+        code_review_wipe();code_review_input=true;code_status="F4: phone QR pairing | or enter a manual code";
 #ifdef FALCON_QEMU_BROWSER_TEST
         {const char*tag="\nCODEDIUM:REVIEW-FORM\n";while(*tag)outb(0xe9,(u8)*tag++);}
 #endif
@@ -7092,10 +7132,27 @@ static void render_codedium(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame)
     section(wx,wy,"Codedium Studio","SDK 1.4 | Ctrl+A/C/X/V | Ctrl+D Designer | F9 Preview");
     if(code_review_input&&!wm_passive_paint){
         i32 x=wx+24,y=wy+60,w=ww-48;
+        if(code_pair_active){
+            i32 available=wh-150;if(available<100)available=100;
+            i32 size=qrcodegen_getSize(code_pair_qr),scale=available/(size+8);
+            if(scale>5)scale=5;if(scale<1)scale=1;
+            if((size+8)*scale>w-32)scale=(w-32)/(size+8);
+            if(scale<1)scale=1;
+            i32 side=(size+8)*scale,qx=x+(w-side)/2,qy=y+70;
+            gfx_round_rect(x,y,w,wh-75,12,0x14243Bu);
+            gfx_text_lg(x+16,y+10,"Scan to approve on phone",0xFFFFFFu);
+            gfx_text(x+16,y+39,code_pair_app,0xD5E7FFu);
+            gfx_rect(qx,qy,side,side,0xFFFFFFu);
+            for(i32 yy=0;yy<size;yy++)for(i32 xx=0;xx<size;xx++)if(qrcodegen_getModule(code_pair_qr,xx,yy))
+                gfx_rect(qx+(xx+4)*scale,qy+(yy+4)*scale,scale,scale,0);
+            gfx_text(x+16,qy+side+8,"After phone approval: Enter submits | Esc cancels",0xD5E7FFu);
+            gfx_text(x+16,qy+side+28,code_status,0xB9D1EAu);
+            return;
+        }
         gfx_round_rect(x,y,w,204,12,0x14243Bu);
         gfx_text_lg(x+16,y+12,"Submit application for review",0xFFFFFFu);
         gfx_text(x+16,y+47,"PUBLIC source on FalconOS-Marketplace.",0xD5E7FFu);
-        gfx_text(x+16,y+68,"Phone: publish.falconos.tech | choose short code.",0xB9D1EAu);
+        gfx_text(x+16,y+68,"F4: scan phone QR | Manual: publish.falconos.tech",0xB9D1EAu);
         gfx_round_rect(x+16,y+94,w-32,34,7,0x253C59u);
         char masked[49];u32 n=code_review_len>48?48:code_review_len;
         for(u32 i=0;i<n;i++)masked[i]='*';masked[n]=0;

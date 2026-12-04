@@ -5,6 +5,9 @@ on:
     branches: [ci/build94-cssom-dom-render]
   workflow_call:
     inputs:
+      fast_iso:
+        type: boolean
+        default: false
       with_intro:
         type: boolean
         default: true
@@ -41,6 +44,7 @@ jobs:
     timeout-minutes: 40
     env:
       WITH_INTRO: ${{ github.event_name == 'push' && '1' || (inputs.with_intro && '1' || '0') }}
+      FAST_ISO: ${{ inputs.fast_iso && '1' || '0' }}
       OVERLAY_URL: ${{ inputs.overlay_url || '' }}
       OVERLAY_SHA256: ${{ inputs.overlay_sha256 || '' }}
     steps:
@@ -124,6 +128,7 @@ jobs:
           python3 "$overlay" "$PWD"
 
       - name: Test experimental Wi-Fi protocols
+        if: ${{ !inputs.fast_iso }}
         run: |
           set -Eeuo pipefail
           . .falcon-ci-venv/bin/activate
@@ -208,7 +213,8 @@ jobs:
           mkdir -p build
           find /usr/share/ca-certificates/mozilla -type f -name '*.crt' -print0 | sort -z | xargs -0 cat > build/mozilla-roots.pem
           test -s build/mozilla-roots.pem
-          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=1 ENABLE_NATIVE_MARKET=1 ENABLE_FALCO_IMAGE=1 ENABLE_FALCO_JS=1 EXTRA_CFLAGS="-DFALCON_BUILD111 -DFALCON_QEMU_BROWSER_TEST" TLS_CA_BUNDLE="$PWD/build/mozilla-roots.pem" 2>&1 | tee actions-compile.log
+          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=1 ENABLE_NATIVE_MARKET=1 ENABLE_FALCO_IMAGE=1 ENABLE_FALCO_JS=1 EXTRA_CFLAGS="-DFALCON_BUILD112 -DFALCON_QEMU_BROWSER_TEST" TLS_CA_BUNDLE="$PWD/build/mozilla-roots.pem" 2>&1 | tee actions-compile.log
+          if [[ "$FAST_ISO" != 1 ]]; then
           python3 tools/patch_quickjs_sources.py build/quickjs-ng
           cc -std=gnu11 -O2 -DNDEBUG -D_GNU_SOURCE -Ibuild/quickjs-ng workers/falco_quickjs_port.c build/quickjs-ng/quickjs.c build/quickjs-ng/dtoa.c build/quickjs-ng/libregexp.c build/quickjs-ng/libunicode.c -lm -pthread -o /tmp/falco-quickjs-reference
           timeout 30 /tmp/falco-quickjs-reference
@@ -216,6 +222,7 @@ jobs:
           /tmp/falco-http-test
           cc -std=gnu11 -O2 -Ikernel tests/falco_miniweb_test.c kernel/falco_miniweb.c kernel/falco_js.c kernel/falco_layout.c -o /tmp/falco-css-test
           /tmp/falco-css-test
+          fi
           python3 -c 'import subprocess; a=dict((row[2],int(row[0],16)) for line in subprocess.check_output(["nm","build/falcon.elf"],text=True).splitlines() if len(row:=line.split())==3); size=a["__falcon_kernel_end"]-a["__falcon_kernel_base"]; print("KERNEL RESERVED BYTES",size,"FREE BYTES",192*1024*1024-size); assert size<=192*1024*1024'
           test -s build/tls_roots.o
           nm build/falcon.elf | grep -E ' [Tt] native_https_get_preview$' > build/native-https-symbol.txt
@@ -235,16 +242,19 @@ jobs:
           cp build/FalconOS.iso dist/FalconOS-UEFI-x86_64.iso
           cp build/BOOTX64.EFI dist/BOOTX64.EFI
           printf 'commit=%s\nintro=%s\nbearssl=1\nnative_market=1\n' "$GITHUB_SHA" "$WITH_INTRO" > dist/BUILDINFO.txt
+          printf 'fast_iso=%s\n' "$FAST_ISO" >> dist/BUILDINFO.txt
           sha256sum build/mozilla-roots.pem >> dist/BUILDINFO.txt
           sha256sum dist/FalconOS-UEFI-x86_64.iso dist/BOOTX64.EFI > dist/SHA256SUMS.txt
 
       - name: Boot installed EFI from disposable GPT NVMe and AHCI disks
+        if: ${{ !inputs.fast_iso }}
         shell: bash
         run: |
           set -Eeuo pipefail
           python3 tools/qemu_ssd_boot_test.py | tee dist/ssd-boot-test.txt
 
       - name: Test native HDA PCM on virtual Intel controller
+        if: ${{ !inputs.fast_iso }}
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -260,6 +270,7 @@ jobs:
         run: node tools/live_review_fixture.mjs mint
 
       - name: Boot-test ISO with UEFI firmware and capture real screenshot
+        if: ${{ !inputs.fast_iso }}
         id: boot_gui
         env:
           FALCON_REVIEW_FIXTURE: ${{ runner.temp }}/falcon-review-private.json

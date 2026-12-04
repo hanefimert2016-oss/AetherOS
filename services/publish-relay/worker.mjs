@@ -109,10 +109,19 @@ export async function parseReview(text){
   if(digest!==m[1])throw Error("digest");
   return {meta,digest,base64:m[2]};
 }
-function page(env,code=null){
+function pairParams(params){
+  const id=params.get("id"),pkg=params.get("pkg"),app=params.get("app");
+  if(!/^[0-9a-f]{64}$/.test(id||"")||!/^[0-9a-f]{64}$/.test(pkg||"")||!/^[a-z][a-z0-9-]{1,31}$/.test(app||""))return null;
+  if(["id","pkg","app"].some(k=>params.getAll(k).length!==1))return null;
+  return {id,pkg,app};
+}
+function page(env,code=null,pair=null,approved=false){
   const key=env.TURNSTILE_SITE_KEY||"";
   if(!/^[A-Za-z0-9_-]{10,100}$/.test(key))return json(503,{error:"not configured"});
-  const form=code?'<h2>Single-use code</h2><p>Select and copy this code. Open Codedium F10, press Ctrl+V or type it, then Enter within 10 minutes:</p><pre>'+code+'</pre><p>Do not share it. It authorizes one public review submission, not GitHub access.</p>':'<p>Complete verification to request a one-use code. Then enter it in Codedium. Your package will be public and requires maintainer approval.</p><p>If verification does not load in Falco, open this page in an up-to-date supported browser on another device. Verification remains required; type the resulting code in Codedium F10.</p><noscript><p>JavaScript is required for human verification. Use a supported browser.</p></noscript><form method="post" action="/code"><div class="cf-turnstile" data-sitekey="'+key+'" data-action="publish"></div><p><label><input type="checkbox" name="short" value="1"> 10-character code (FalconOS Build 111 or newer)</label></p><button>Get submission code</button></form><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>';
+  let form=code?'<h2>Single-use code</h2><p>Select and copy this code. Open Codedium F10, press Ctrl+V or type it, then Enter within 10 minutes:</p><pre>'+code+'</pre><p>Do not share it. It authorizes one public review submission, not GitHub access.</p>':'<p>Complete verification to request a one-use code. Then enter it in Codedium. Your package will be public and requires maintainer approval.</p><p>If verification does not load in Falco, open this page in an up-to-date supported browser on another device. Verification remains required; type the resulting code in Codedium F10.</p><noscript><p>JavaScript is required for human verification. Use a supported browser.</p></noscript><form method="post" action="/code"><div class="cf-turnstile" data-sitekey="'+key+'" data-action="publish"></div><p><label><input type="checkbox" name="short" value="1"> 10-character code (FalconOS Build 111 or newer)</label></p><button>Get submission code</button></form><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>';
+  if(pair){
+    form=approved?'<h2>Device approved</h2><p>Return to CodeDium and press Enter to submit <strong>'+pair.app+'</strong>. No code to type.</p><p>Approval expires in 10 minutes and is single use. Your package is not yet submitted.</p>':'<h2>Approve FalconOS device</h2><p>Application: <strong>'+pair.app+'</strong></p><p>Package SHA-256:</p><pre>'+pair.pkg+'</pre><p>Only approve a QR code displayed on your own computer. This permits one public review request for this exact package, not automatic publication.</p><form method="post" action="/pair"><input type="hidden" name="id" value="'+pair.id+'"><input type="hidden" name="pkg" value="'+pair.pkg+'"><input type="hidden" name="app" value="'+pair.app+'"><div class="cf-turnstile" data-sitekey="'+key+'" data-action="publish"></div><button>Approve this device and application</button></form><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>';
+  }
   return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>FalconOS Publish</title><style>body{font:17px system-ui;max-width:600px;margin:60px auto;padding:20px;color:#172538}button{padding:12px;margin-top:16px}pre{overflow-wrap:anywhere;white-space:pre-wrap;background:#eef2f8;padding:15px}</style><h1>FalconOS application review</h1>'+form+'</html>',{headers:{...HEADERS,"content-type":"text/html; charset=utf-8","content-security-policy":"default-src 'none'; script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"}});
 }
 async function quota(db,key,limit,day){
@@ -123,15 +132,21 @@ async function handle(request,env,fetcher){
   if(url.hostname!==env.PUBLISH_HOST)return json(404,{error:"unknown host"});
   if(!env.DB||!env.GITHUB_TOKEN||!env.TURNSTILE_SECRET||!env.IP_HASH_SECRET)return json(503,{error:"not configured"});
   if(request.method==="GET"&&url.pathname==="/")return page(env);
+  if(request.method==="GET"&&url.pathname==="/pair"){
+    const pair=pairParams(url.searchParams);
+    return pair?page(env,null,pair):json(400,{error:"invalid pairing"});
+  }
   if(request.method!=="POST")return json(405,{error:"method"});
   const ip=request.headers.get("CF-Connecting-IP");
   if(!ip)return json(403,{error:"missing edge identity"});
   const day=new Date().toISOString().slice(0,10);
   const iphash=await sha(env.IP_HASH_SECRET+"\0"+ip);
-  if(url.pathname==="/code"){
+  if(url.pathname==="/code"||url.pathname==="/pair"){
     if(request.headers.get("origin")!==url.origin)return json(403,{error:"origin"});
     if(!/^application\/x-www-form-urlencoded(?:;|$)/i.test(request.headers.get("content-type")||""))return json(415,{error:"type"});
     let form;try{form=new URLSearchParams(await limitedBody(request,4096));}catch{return json(400,{error:"body"});}
+    const pair=url.pathname==="/pair"?pairParams(form):null;
+    if(url.pathname==="/pair"&&!pair)return json(400,{error:"invalid pairing"});
     const token=form.get("cf-turnstile-response");
     if(!token||token.length>2048||form.getAll("cf-turnstile-response").length!==1)return json(400,{error:"verification required"});
     if(!await quota(env.DB,"code-attempt:"+day+":"+iphash,12,day))return json(429,{error:"limit"});
@@ -140,6 +155,12 @@ async function handle(request,env,fetcher){
     const check=await verified.json();
     if(check.success!==true||check.hostname!==env.PUBLISH_HOST||check.action!=="publish")return json(403,{error:"verification failed"});
     if(!await quota(env.DB,"codes:"+day+":"+iphash,3,day)||!await quota(env.DB,"codes-global:"+day,100,day))return json(429,{error:"limit"});
+    if(pair){
+      const now=Math.floor(Date.now()/1000);
+      const admitted=await env.DB.prepare("INSERT INTO pairings(hash,digest,app,expires,used) VALUES(?1,?2,?3,?4,0) ON CONFLICT(hash) DO NOTHING RETURNING hash").bind(pair.id,pair.pkg,pair.app,now+600).first();
+      if(!admitted)return json(409,{error:"pairing already authorized or used; generate a new QR"});
+      return page(env,null,pair,true);
+    }
     const code=form.get("short")==="1"?shortCode():"fp_"+hex(crypto.getRandomValues(new Uint8Array(16)));
     await env.DB.prepare("INSERT INTO codes(hash,expires) VALUES(?1,?2)").bind(await codeHash(env,code),Math.floor(Date.now()/1000)+600).run();
     return page(env,code);
@@ -151,8 +172,12 @@ async function handle(request,env,fetcher){
   if(!await quota(env.DB,"review-attempt:"+day+":"+iphash,12,day))return json(429,{error:"limit"});
   if(SHORT.test(code)&&!await quota(env.DB,"short-attempt-global:"+day,300,day))return json(429,{error:"short code attempt limit"});
   let item;try{item=await parseReview(await limitedBody(request,16384));}catch{return json(422,{error:"invalid package"});}
-  const consumed=await env.DB.prepare("DELETE FROM codes WHERE hash=?1 AND expires>=?2 RETURNING hash").bind(await codeHash(env,code),Math.floor(Date.now()/1000)).first();
-  if(!consumed)return json(401,{error:"invalid or expired code"});
+  const now=Math.floor(Date.now()/1000),hash=await codeHash(env,code);
+  let consumed=await env.DB.prepare("DELETE FROM codes WHERE hash=?1 AND expires>=?2 RETURNING hash").bind(hash,now).first();
+  if(!consumed&&CODE.test(code)){
+    consumed=await env.DB.prepare("UPDATE pairings SET used=1 WHERE hash=?1 AND digest=?2 AND app=?3 AND used=0 AND expires>=?4 RETURNING hash").bind(hash,item.digest,item.meta.id,now).first();
+  }
+  if(!consumed)return json(401,{error:"invalid, unapproved, used or expired code"});
   if(!await quota(env.DB,"reviews:"+day+":"+iphash,3,day)||!await quota(env.DB,"reviews-global:"+day,30,day))return json(429,{error:"daily limit"});
   // Unknown upstream outcome stays reserved to avoid duplicate issues.
   const reserved=await env.DB.prepare("INSERT INTO submissions(digest,created) VALUES(?1,?2) ON CONFLICT(digest) DO NOTHING RETURNING digest").bind(item.digest,Math.floor(Date.now()/1000)).first();
@@ -166,6 +191,6 @@ async function handle(request,env,fetcher){
 }
 export function createWorker(fetcher=fetch){return {
   async fetch(request,env){try{return await handle(request,env,fetcher);}catch{return json(503,{error:"review service unavailable"});}},
-  async scheduled(_event,env){if(!env.DB)return;await env.DB.batch([env.DB.prepare("DELETE FROM codes WHERE expires<?1").bind(Math.floor(Date.now()/1000)),env.DB.prepare("DELETE FROM quota WHERE day<?1").bind(new Date(Date.now()-2*86400000).toISOString().slice(0,10))]);}
+  async scheduled(_event,env){if(!env.DB)return;await env.DB.batch([env.DB.prepare("DELETE FROM codes WHERE expires<?1").bind(Math.floor(Date.now()/1000)),env.DB.prepare("DELETE FROM pairings WHERE expires<?1").bind(Math.floor(Date.now()/1000)-86400),env.DB.prepare("DELETE FROM quota WHERE day<?1").bind(new Date(Date.now()-2*86400000).toISOString().slice(0,10))]);}
 };}
 export default createWorker();

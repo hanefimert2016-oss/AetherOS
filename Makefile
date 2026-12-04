@@ -165,6 +165,7 @@ RUN_DISK_DRIVE := file=$(BUILD)/falcon-safe.raw,format=raw,if=ide,index=0
 kernel/contour_font_data.c: tools/gen_contour_font.py
 	python3 tools/gen_contour_font.py
 
+$(BUILD)/kernel/qrcodegen.o: CFLAGS += -DFALCON_QR_KERNEL
 $(BUILD)/kernel/%.o: kernel/%.c kernel/falcon.h | $(BUILD)/kernel
 	$(CC) $(CFLAGS) -c $< -o $@
 

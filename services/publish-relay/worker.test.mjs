@@ -25,7 +25,7 @@ test("unconfigured or arbitrary routes never call GitHub",async()=>{
 });
 test("single-use relay only sends server token to fixed repository",async()=>{
  let consumed=false,reserved=false,calls=0;
- const DB={prepare(sql){return {bind(){return {async first(){if(sql.startsWith("DELETE FROM codes")){if(consumed)return null;consumed=true;return {hash:"fixture"};}if(sql.startsWith("INSERT INTO submissions")){if(reserved)return null;reserved=true;return {digest:"fixture"};}return {n:1};},async run(){return {};}};}};}};
+ const DB={prepare(sql){return {bind(){return {async first(){if(sql.startsWith("DELETE FROM codes")){if(consumed)return null;consumed=true;return {hash:"fixture"};}if(sql.startsWith("UPDATE pairings"))return null;if(sql.startsWith("INSERT INTO submissions")){if(reserved)return null;reserved=true;return {digest:"fixture"};}return {n:1};},async run(){return {};}};}};}};
  const env={PUBLISH_HOST:"publish.falconos.tech",DB,GITHUB_TOKEN:"SERVER_ONLY",TURNSTILE_SECRET:"fixture",IP_HASH_SECRET:"fixture"};
  const w=createWorker(async(url,options)=>{calls++;assert.equal(url,"https://api.github.com/repos/hanefimert2016-oss/FalconOS-Marketplace/issues");assert.equal(options.redirect,"error");assert.equal(options.headers.authorization,"Bearer SERVER_ONLY");assert(!options.body.includes("fp_012345"));return new Response('{"number":12}',{status:201});});
  const make=async()=>new Request("https://publish.falconos.tech/v1/reviews",{method:"POST",headers:{"CF-Connecting-IP":"192.0.2.1","authorization":"Bearer fp_0123456789abcdef0123456789abcdef","content-type":"application/json"},body:await payload()});
@@ -110,4 +110,38 @@ test("short code requires genuine server verification, expires, and is single-us
  assert.equal((await w.fetch(await make(another),env)).status,401);assert.equal(reviews,1);
  const day=new Date().toISOString().slice(0,10);quotas.set("short-attempt-global:"+day,300);
  assert.equal((await w.fetch(await make(another),env)).status,429);assert.equal(reviews,1);
+});
+
+
+test("QR device approval binds a private verifier to exactly one package",async()=>{
+ const pairs=new Map();let verified=false,upstream=0;
+ const DB={prepare(sql){return {bind(...args){return {
+   async first(){
+     if(sql.startsWith("INSERT INTO quota"))return {n:1};
+     if(sql.startsWith("DELETE FROM codes"))return null;
+     if(sql.startsWith("INSERT INTO pairings")){const [id,digest,app,expires]=args;if(pairs.has(id))return null;pairs.set(id,{digest,app,expires,used:false});return {hash:id};}
+     if(sql.startsWith("UPDATE pairings")){const [id,digest,app,now]=args,p=pairs.get(id);if(!p||p.used||p.expires<now||p.digest!==digest||p.app!==app)return null;p.used=true;return {hash:id};}
+     if(sql.startsWith("INSERT INTO submissions"))return {digest:args[0]};
+     throw Error("unexpected SQL "+sql);
+   },async run(){return {};}
+ };}};}};
+ const env={PUBLISH_HOST:"publish.falconos.tech",DB,GITHUB_TOKEN:"SERVER_ONLY",TURNSTILE_SECRET:"fixture",IP_HASH_SECRET:"private",TURNSTILE_SITE_KEY:"fixture_site_key"};
+ const worker=createWorker(async(url)=>{if(url.endsWith("/siteverify"))return Response.json({success:verified,hostname:env.PUBLISH_HOST,action:"publish"});upstream++;return Response.json({number:12},{status:201});});
+ const privateCode="fp_123456789abcdef0123456789abcdef0";
+ const id=Buffer.from(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(privateCode))).toString("hex");
+ const digest=(await parseReview(await payload())).digest;
+ const params=new URLSearchParams({id,pkg:digest,app:"demo-app"});
+ const url="https://publish.falconos.tech/pair?"+params;
+ const page=await worker.fetch(new Request(url),env);assert.equal(page.status,200);const html=await page.text();assert(html.includes("cf-turnstile"));assert(!html.includes(privateCode));
+ const approval=()=>new Request("https://publish.falconos.tech/pair",{method:"POST",headers:{origin:"https://publish.falconos.tech","content-type":"application/x-www-form-urlencoded","CF-Connecting-IP":"192.0.2.1"},body:params+"&cf-turnstile-response=fixture"});
+ const submit=async(token=privateCode,body=null)=>new Request("https://publish.falconos.tech/v1/reviews",{method:"POST",headers:{"CF-Connecting-IP":"192.0.2.2",authorization:"Bearer "+token,"content-type":"application/json"},body:body??await payload()});
+ assert.equal((await worker.fetch(await submit(),env)).status,401);
+ assert.equal((await worker.fetch(approval(),env)).status,403);
+ verified=true;assert.equal((await worker.fetch(approval(),env)).status,200);
+ assert.equal((await worker.fetch(approval(),env)).status,409);
+ assert.equal((await worker.fetch(await submit("fp_"+id.slice(0,32)),env)).status,401);
+ assert.equal((await worker.fetch(await submit(privateCode,await payload(pkg.replace("echo hello","echo other"))),env)).status,401);
+ assert.equal(upstream,0);
+ assert.equal((await worker.fetch(await submit(),env)).status,201);
+ assert.equal((await worker.fetch(await submit(),env)).status,401);assert.equal(upstream,1);
 });

@@ -17,7 +17,7 @@ void k_memcpy(void*d,const void*s,u32 n){memcpy(d,s,n);}
 i32 k_strcmp(const char*a,const char*b){return strcmp(a,b);}
 int falcon_rtl_native_admitted(void){return admitted;}
 const char*falcon_rtl_native_status(void){return "Radio model";}
-struct falcon_wifi_station*falcon_rtl_native_station(void){return station_visible?&station:0;
+struct falcon_wifi_station*falcon_rtl_native_station(void){return station_visible?&station:0;}
 int falcon_rtl_native_scan(void){scans++;if(!scan_ok)return 0;station.state=FWS_SCAN;station.count=0;return 1;}
 int falcon_rtl_native_connect_pmk(falcon_size i,const falcon_u8 p[32]){
     connects++;last_index=(u32)i;for(u32 j=0;j<32;j++)assert(p[j]==0x5a);
