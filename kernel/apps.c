@@ -55,7 +55,26 @@ extern bool falco_aac_isolated(const faac_request*,const u8*,faac_result*);
 #include "version.h"
 #include "calendar_math.h"
 #include "aeroflow.h"
+#include "native_clipboard.h"
 
+static fc_clipboard os_clip;
+/* Whole-field shortcuts for simple append-only text inputs. No multiline
+ * paste into the command prompt or URL bar; pasted text never submits. */
+static bool clip_field(char *text,i32 *len,i32 cap,i32 key,bool multiline){
+    if(!(kbd_mod_state()&KMOD_CTRL))return false;
+    if(key=='c'||key=='C'||key=='x'||key=='X'){
+        if(*len>0&&fc_clip_set(&os_clip,text,*len,0)&&(key=='x'||key=='X')){
+            text[0]=0;*len=0;
+        }
+        return true;
+    }
+    if(key=='v'||key=='V'){
+        if(os_clip.len&&!os_clip.sensitive)
+            (void)fc_edit_replace(text,len,cap,*len,*len,os_clip.text,os_clip.len,multiline,0);
+        return true;
+    }
+    return false;
+}
 static i32 active_app = -1;
 #define CODEDIUM_APP_ID 18
 static void code_review_wipe(void);
@@ -242,6 +261,7 @@ bool apps_close_id(i32 id){
 i32 apps_active(void) {return active_app;}
 i32 apps_minimized(void) {return minimized_app;}
 void apps_close_all(void) {
+    fc_clip_clear(&os_clip);
     fpassword_lock();
     falco_tabs_clear();
     code_review_wipe();
@@ -3034,6 +3054,7 @@ static void render_term(i32 wx, i32 wy, i32 ww, i32 wh, u32 frame)
 static void term_input_key(i32 key)
 {
     term_init();
+    if(clip_field(term_input,&term_input_len,TERM_COLS,key,false))return;
     if (key == KEY_ENTER) {
         char prompt[TERM_COLS];
         k_strcpy(prompt, "$ ");
@@ -3561,6 +3582,7 @@ static void notes_save(void){
 static void notes_input_key(i32 key)
 {
     notes_init_once();
+    if(clip_field(notes_buf,&notes_len,NOTES_MAX,key,true)){notes_save();return;}
     if (key == KEY_BACKSPACE) {
         sh_buf_pop_utf8(notes_buf, &notes_len);
     } else if (key == KEY_ENTER) {
@@ -3930,6 +3952,7 @@ static void falco_input_key(i32 key){
         if(key==KEY_F3){falco_web_view=false;return;}
         chrome_input_key(key);return;
     }
+    if(clip_field(falco_query,&falco_query_len,sizeof falco_query,key,false))return;
     if(key==KEY_F6){falco_open_site("https://falconos.tech/");return;}
     if(key==KEY_F7){falco_open_site_host("https://falconos.tech/");return;}
     if(key==KEY_F4){
@@ -4954,8 +4977,32 @@ static void browser_open_vault(void){
     else fpassword_site(0);
     apps_open(22);
 }
+/* Explicit Ctrl+C on a verified Publish result page copies exactly one
+ * displayed one-time code, never arbitrary HTML, cookies or form secrets. */
+static void browser_copy_review_code(void){
+    char host[201],path[FH_PATH];
+    if(!browser_loaded||browser_busy||!browser_tls_verified||browser_host_gateway||
+       !browser_miniweb||!fh_split(browser_base,host,path)||
+       k_strcmp(host,"publish.falconos.tech")||k_strcmp(path,"/code"))return;
+    const char *code=0;
+    for(u32 i=0;i<browser_dom.count;i++){
+        fmw_node_t *n=&browser_dom.nodes[i];
+        if(!k_strcmp(n->tag,"pre")&&browser_boxes[i].valid&&falcon_review_token_valid(n->text)){
+            if(code)return;code=n->text;
+        }
+    }
+    if(code&&fc_clip_set(&os_clip,code,k_strlen(code),1))
+        k_strcpy(browser_status,"Review code copied. Codedium F10, Ctrl+V.");
+}
 static void chrome_input_key(i32 key){
     if(kbd_mod_state()&KMOD_CTRL){
+        if(!web_downloads&&browser_address_focus&&clip_field(browser_address,&browser_address_len,sizeof browser_address,key,false)){
+            if(key=='v'||key=='V'||key=='x'||key=='X')browser_tls_verified=false;
+            return;
+        }
+        if(!web_downloads&&!browser_address_focus&&(key=='c'||key=='C')){
+            browser_copy_review_code();return;
+        }
 #if defined(FALCON_IMAGE_WORKER) && defined(FALCON_QUICKJS_WORKER)
         if(key=='m'||key=='M'){(void)media_open_web_staged();return;}
 #endif
@@ -6477,7 +6524,7 @@ static void render_market(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame)
 /* ---- Codedium: native editable FAPP/1 source, file save and script preview --- */
 #define CODE_CAP (FAPP_MAX_BYTES+1u)
 static char code_text[CODE_CAP];
-static i32 code_len, code_cursor;
+static i32 code_len, code_cursor,code_anchor=-1;
 static bool code_ready,code_dirty,code_publish_armed,code_template_armed;
 static bool code_review_input;
 static char code_review_token[256];
@@ -6511,7 +6558,7 @@ static void code_history_apply(bool undo) {
     i32 *dl=undo?&code_redo_len:&code_undo_len;
     i32 *dc=undo?&code_redo_cursor:&code_undo_cursor;
     k_memcpy(dst,code_text,code_len+1);*dl=code_len;*dc=code_cursor;
-    k_memcpy(code_text,src,*sl+1);code_len=*sl;code_cursor=*sc;
+    k_memcpy(code_text,src,*sl+1);code_len=*sl;code_cursor=*sc;code_anchor=-1;
     if(undo){code_undo_valid=false;code_redo_valid=true;}
     else{code_redo_valid=false;code_undo_valid=true;}
     code_dirty=true;
@@ -6639,7 +6686,7 @@ static void code_load_template(void){
     if(!code_template_armed){code_template_armed=true;code_status="F11 again replaces editor text; Ctrl+Z restores it";return;}
     code_template_armed=false;code_checkpoint();
     k_memcpy(code_text,code_dashboard_template,sizeof code_dashboard_template);
-    code_cursor=code_len=(i32)sizeof code_dashboard_template-1;code_dirty=true;
+    code_cursor=code_len=(i32)sizeof code_dashboard_template-1;code_anchor=-1;code_dirty=true;
     code_status="Dashboard template loaded | F9 opens native preview";
 #ifdef FALCON_QEMU_BROWSER_TEST
     {const char*t="\nCODEDIUM:TEMPLATE-LOADED\n";while(*t)outb(0xe9,(u8)*t++);}
@@ -6674,7 +6721,7 @@ static bool code_design_commit(i32 n){
         code_status="Drop rejected: source, package or component limit";return false;
     }
     code_checkpoint();k_memcpy(code_text,design_candidate,(u32)n+1);
-    code_cursor=code_len=n;code_dirty=true;code_status="Design updated | F9 Preview | Ctrl+Z Undo";
+    code_cursor=code_len=n;code_anchor=-1;code_dirty=true;code_status="Design updated | F9 Preview | Ctrl+Z Undo";
 #ifdef FALCON_QEMU_BROWSER_TEST
     {const char*t="\nCODEDIUM:DESIGN-UPDATED\n";while(*t)outb(0xe9,(u8)*t++);}
 #endif
@@ -6720,11 +6767,36 @@ static void code_design_swap(i32 first,i32 second){
     k_memcpy(design_candidate+n,code_text+b.end,(u32)(code_len-b.end));n+=code_len-b.end;
     (void)code_design_commit(n);
 }
+static void code_range(i32 *first,i32 *last){
+    i32 a=code_anchor>=0&&code_anchor<=code_len?code_anchor:code_cursor;
+    *first=a<code_cursor?a:code_cursor;*last=a>code_cursor?a:code_cursor;
+}
+static bool code_replace(i32 first,i32 last,const char *src,i32 n){
+    if(!fc_edit_fits(code_len,CODE_CAP,first,last,src,n,1,1))return false;
+    code_checkpoint();
+    if(!fc_edit_replace(code_text,&code_len,CODE_CAP,first,last,src,n,1,1))return false;
+    code_cursor=first+n;code_anchor=-1;code_dirty=true;return true;
+}
 static void code_input_key(i32 key)
 {
     code_init();
     if(key!=KEY_F11)code_template_armed=false;
     if(code_review_input){
+        if(kbd_mod_state()&KMOD_CTRL){
+            if(key=='v'||key=='V'){
+                if(!fc_review_code(os_clip.text,os_clip.len)){
+                    code_status="Clipboard does not contain a valid review code";return;
+                }
+                k_explicit_bzero(code_review_token,sizeof code_review_token);
+                k_memcpy(code_review_token,os_clip.text,(u32)os_clip.len);
+                code_review_len=(u32)os_clip.len;code_review_token[code_review_len]=0;
+                fc_clip_clear(&os_clip);
+                code_status="Code pasted. Press Enter to submit.";
+            }else if(key=='a'||key=='A'){
+                k_explicit_bzero(code_review_token,sizeof code_review_token);code_review_len=0;
+            }
+            return; /* Never copy or log the masked token. */
+        }
         if(key==KEY_ESC){code_review_wipe();code_status="Review cancelled";return;}
         if(key==KEY_BACKSPACE){if(code_review_len)code_review_token[--code_review_len]=0;return;}
         if(key==KEY_ENTER){
@@ -6768,7 +6840,7 @@ static void code_input_key(i32 key)
     if (key == KEY_F8) { fsdk_state help={0};term_init();(void)fsdk_exec(&help,"sdkhelp",7,term_push);apps_open(5);return; }
     if (key == KEY_F10) {
 #ifdef FALCON_NATIVE_MARKET
-        code_review_wipe();code_review_input=true;code_status="Enter one-time fp_ code or 32 hex digits; Enter submits";
+        code_review_wipe();code_review_input=true;code_status="Type or Ctrl+V one-time code; Enter submits";
 #ifdef FALCON_QEMU_BROWSER_TEST
         {const char*tag="\nCODEDIUM:REVIEW-FORM\n";while(*tag)outb(0xe9,(u8)*tag++);}
 #endif
@@ -6793,7 +6865,27 @@ static void code_input_key(i32 key)
         code_publish_armed=false;
         code_status="GitHub publish cancelled.";return;
     }
-    if(kbd_mod_state() & KMOD_CTRL) {
+    u32 mods=kbd_mod_state();
+    if(!code_designer&&(mods&KMOD_CTRL)){
+        i32 first,last;code_range(&first,&last);
+        if(key=='a'||key=='A'){code_anchor=0;code_cursor=code_len;return;}
+        if(key=='c'||key=='C'||key=='x'||key=='X'){
+            if(last>first&&fc_clip_set(&os_clip,code_text+first,last-first,0)){
+                if(key=='x'||key=='X')(void)code_replace(first,last,"",0);
+                code_status=(key=='x'||key=='X')?"Selection cut":"Selection copied";
+            }else code_status="Select text with Shift+arrows or Ctrl+A";
+            return;
+        }
+        if(key=='v'||key=='V'){
+            if(os_clip.len&&!os_clip.sensitive&&code_replace(first,last,os_clip.text,os_clip.len))
+                code_status="Clipboard pasted";
+            else code_status="Clipboard empty, protected, invalid or too large";
+            return;
+        }
+    }
+    bool move=key==KEY_UP||key==KEY_DOWN||key==KEY_LEFT||key==KEY_RIGHT||key==KEY_HOME||key==KEY_END;
+    if(move){if(mods&KMOD_SHIFT){if(code_anchor<0)code_anchor=code_cursor;}else code_anchor=-1;}
+    if(mods & KMOD_CTRL) {
         if(key=='z'||key=='Z'){code_history_apply(true);return;}
         if(key=='y'||key=='Y'){code_history_apply(false);return;}
         if(key=='s'||key=='S'){code_save();return;}
@@ -6834,25 +6926,23 @@ static void code_input_key(i32 key)
         while (code_cursor < code_len && code_text[code_cursor] != '\n') code_cursor++;
         return;
     }
-    if (key == KEY_BACKSPACE && code_cursor > 0) {
-        code_checkpoint();
-        for (i32 i = code_cursor - 1; i < code_len; i++) code_text[i] = code_text[i+1];
-        code_len--; code_cursor--; code_dirty=true; return;
+    i32 first,last;code_range(&first,&last);
+    if(key==KEY_BACKSPACE){
+        if(first==last&&first>0)first--;
+        if(first<last)(void)code_replace(first,last,"",0);
+        return;
     }
-    if (key == KEY_DEL && code_cursor < code_len) {
-        code_checkpoint();
-        for (i32 i = code_cursor; i < code_len; i++) code_text[i] = code_text[i+1];
-        code_len--; code_dirty=true; return;
+    if(key==KEY_DEL){
+        if(first==last&&last<code_len)last++;
+        if(first<last)(void)code_replace(first,last,"",0);
+        return;
     }
-    char c = 0;
-    if (key == KEY_ENTER) c = '\n';
-    else if (key == KEY_TAB) c = ' ';
-    else if (key >= 32 && key < 127) c = (char)key;
-    if (c && code_len + 1 < CODE_CAP) {
-        code_checkpoint();
-        for (i32 i = code_len; i >= code_cursor; i--) code_text[i+1] = code_text[i];
-        code_text[code_cursor++] = c; code_len++; code_dirty=true;
-    }
+    if(mods&KMOD_CTRL)return;
+    char c=0;
+    if(key==KEY_ENTER)c='\n';
+    else if(key==KEY_TAB)c=' ';
+    else if(key>=32&&key<127)c=(char)key;
+    if(c)(void)code_replace(first,last,&c,1);
 }
 static void code_designer_render(i32 wx,i32 wy,i32 ww,i32 wh){
     i32 left=wx+20,top=wy+90,bottom=wy+wh-44;
@@ -6908,7 +6998,7 @@ static void render_codedium(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame)
 {
     (void)frame;
     code_init();
-    section(wx,wy,"Codedium Studio","SDK 1.4 | Ctrl+D Designer | F9 Preview");
+    section(wx,wy,"Codedium Studio","SDK 1.4 | Ctrl+A/C/X/V | Ctrl+D Designer | F9 Preview");
     if(code_review_input&&!wm_passive_paint){
         i32 x=wx+24,y=wy+60,w=ww-48;
         gfx_round_rect(x,y,w,204,12,0x14243Bu);
@@ -6919,7 +7009,7 @@ static void render_codedium(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame)
         char masked[49];u32 n=code_review_len>48?48:code_review_len;
         for(u32 i=0;i<n;i++)masked[i]='*';masked[n]=0;
         gfx_text(x+23,y+104,masked,0xFFFFFFu);
-        gfx_text(x+16,y+143,"Enter: submit  |  Esc: cancel",0xD5E7FFu);
+        gfx_text(x+16,y+143,"Ctrl+V: paste code  |  Enter: submit  |  Esc: cancel",0xD5E7FFu);
         gfx_text(x+16,y+169,code_status,0xB9D1EAu);return;
     }
     if(code_designer){
@@ -6979,6 +7069,10 @@ static void render_codedium(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame)
             i32 n=end-start-skip;if(n<0)n=0;if(n>max_chars)n=max_chars;
             if(n)k_memcpy(buf,code_text+start+skip,(u32)n);buf[n]=0;
             if(line==cursor_line)gfx_rect_a(wx+59,y-2,ww-80,19,0x306ABBu,58);
+            i32 sel_a,sel_b;code_range(&sel_a,&sel_b);
+            i32 vis_a=start+skip,vis_b=vis_a+n;
+            if(sel_a<vis_a)sel_a=vis_a;if(sel_b>vis_b)sel_b=vis_b;
+            if(sel_b>sel_a)gfx_rect_a(wx+66+(sel_a-vis_a)*8,y-2,(sel_b-sel_a)*8,19,0x246ABBu,220);
             char num[12];k_itoa(line+1,num,10);gfx_text(wx+27,y,num,PAL_TEXT_FAINT);
             u32 syntax=code_text[start]=='#'?0x78B69Au:0xDDE7FFu;
             if(end-start>=4&&!k_strncmp(code_text+start,"#ui:",4))syntax=0x9BC9FFu;

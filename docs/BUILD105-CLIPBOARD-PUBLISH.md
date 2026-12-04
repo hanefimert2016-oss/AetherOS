@@ -1,0 +1,8 @@
+# Build 105 experimental: native clipboard and Publish guidance
+
+- CodeDium source: Ctrl+A, Shift+arrow/Home/End selection, Ctrl+C/X/V, selected text replacement, undo checkpoint for each paste or cut.
+- Notes, Terminal command input, Falco search and browser address: Ctrl+C/X copy/cut the whole editable field; Ctrl+V appends if the entire text fits. Terminal and address fields reject multiline paste. Paste never executes or navigates by itself.
+- CodeDium F10 accepts only a complete one-time review code (32 hex or fp_ plus 32 hex). Successful paste clears clipboard; masked token cannot be copied. Clipboard is RAM only and clears on closing all apps. No file clipboard or host/guest clipboard bridge.
+- On a verified publish.falconos.tech /code result, Ctrl+C copies the unique displayed preformatted code into a protected clipboard. This is not a way to generate a code or skip Cloudflare.
+- Existing Falco cross-origin resource restriction, iframe-as-link handling and missing web platform compatibility mean native Turnstile remains unsupported. Use a supported browser on another device and type the issued code until a fully tested secure native browser implementation or device approval flow exists. The relay still requires successful server-side verification and maintainer review. Static guidance is source only until the guarded production deployment runs.
+- Existing Build104 UEFI and visual regression gates are retained; this branch is not a stable ISO until CI passes. Unit tests exercise the real bounded clipboard helper, not the whole GUI; GUI and real hardware validation remain required.

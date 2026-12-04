@@ -69,3 +69,13 @@ test("SDK 1.4 literal input, clipped canvas and 8 KiB limit",()=>{
  let long=good;while(long.length<7900)long+="# "+"a".repeat(60)+"\n";
  assert.equal(validPackage(long).id,"demo-app");while(long.length<=8191)long+="# x\n";assert.equal(validPackage(long),null);
 });
+
+test("publish explains supported-browser fallback without removing verification",async()=>{
+ const env={PUBLISH_HOST:"publish.falconos.tech",DB:{},GITHUB_TOKEN:"fixture",TURNSTILE_SECRET:"fixture",IP_HASH_SECRET:"fixture",TURNSTILE_SITE_KEY:"fixture_site_key"};
+ const w=createWorker(async()=>{throw Error("unexpected");});
+ const page=await w.fetch(new Request("https://publish.falconos.tech/"),env);
+ assert.equal(page.status,200);const body=await page.text();
+ assert(body.includes("up-to-date supported browser"));assert(body.includes("cf-turnstile"));assert(body.includes("https://challenges.cloudflare.com/turnstile/v0/api.js"));
+ const rejected=await w.fetch(new Request("https://publish.falconos.tech/code",{method:"POST",headers:{"origin":"https://publish.falconos.tech","content-type":"application/x-www-form-urlencoded","CF-Connecting-IP":"192.0.2.1"},body:"no-token=1"}),env);
+ assert.equal(rejected.status,400);
+});
