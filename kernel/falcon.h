@@ -657,6 +657,8 @@ void hex_encode(const u8 *in, u32 n, char *out);   /* out >= n*2+1 chars   */
 /* ---- disk persistence: FalconFS superblock (kernel/diskdb.c) ------------- */
 #define FALCONFS_MAGIC      0x46414C43   /* 'FALC' */
 #define FALCONFS_VERSION    3            /* FalconOS 1.1: prg install state  */
+/* Wire/package limit excludes the terminating NUL. */
+#define FAPP_MAX_BYTES 8191u
 #define FALCONFS_PARTITION_TYPE 0xFA     /* dedicated MBR partition ONLY   */
 
 void diskdb_load(void);          /* searches only valid FalconOS partitions */

@@ -10,7 +10,7 @@ void k_memset(void*d,u8 v,u32 n){memset(d,v,n);}
 static void must(int cond,int code){
     if(!cond){fprintf(stderr,"CodeDium package error %d\n",code);exit(code);}
 }
-static char package[4097];
+static char package[FAPP_MAX_BYTES+2u];
 static u32 result;
 int main(void){
     const char *src="# app-id: our-first-app\n# app-name: Our First App\n"
@@ -32,7 +32,7 @@ int main(void){
     must(!codedium_build_pkg(badver,(u32)strlen(badver),package,sizeof package,&result),6);
     const char *extended="# app-id: sdk-demo\n# app-name: SDK Demo\n# app-version: 1.1.0\n# app-summary: Integer SDK example\nlet total 0\nrepeat 32 add total 1\nwhen @total ge 32 show @total\nbatteryinfo\n";
     must(codedium_build_pkg(extended,(u32)strlen(extended),package,sizeof package,&result),7);
-    char gui[4096];strcpy(gui,extended);
+    char gui[FAPP_MAX_BYTES+1u];strcpy(gui,extended);
     for(int i=0;i<12;i++){char line[80];snprintf(line,sizeof line,"#ui:button=Action %d|add total 1\n",i+1);strcat(gui,line);}
     must(codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),8);
     strcat(gui,"#ui:button=Thirteenth|show @total\n");
@@ -41,9 +41,9 @@ int main(void){
     must(!codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),10);
     strcpy(gui,extended);strcat(gui,"when 1 eq 1 update install\n");
     must(!codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),11);
-    strcpy(gui,extended);while(strlen(gui)<3900)strcat(gui,"# 1234567890123456789012345678901234567890\n");
-    must(codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result)&&result<=4095,12);
-    while(strlen(gui)<4070)strcat(gui,"# x\n");
+    strcpy(gui,extended);while(strlen(gui)<7900)strcat(gui,"# 1234567890123456789012345678901234567890\n");
+    must(codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result)&&result>4095&&result<=FAPP_MAX_BYTES,12);
+    while(strlen(gui)<8170)strcat(gui,"# x\n");
     must(!codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),13);
     strcpy(gui,extended);strcat(gui,"repeat 64 inc total\nclamp total 0 100\nabs total\nwhen @total eq 96 unsetvar total\n");
     must(codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),14);

@@ -20,7 +20,7 @@ from pathlib import Path
 
 API = "https://api.github.com/repos/hanefimert2016-oss/FalconOS-Marketplace/releases?per_page=100"
 ALLOWED = {"echo", "date", "uname", "uptime", "whoami", "pwd", "ls", "help", "cal", "hwinfo", "free", "df", "clear", "doctor", "isostudio", "storagecenter", "themecreator", "codedium", "update", "ver", "version", "lscpu", "ssdinfo", "vmdinfo", "batteryinfo", "hdainfo", "audioinfo", "netcards", "lspci"}
-MAX_BYTES = 4096
+MAX_BYTES = 8191
 STATIC_ROOT = "https://raw.githubusercontent.com/hanefimert2016-oss/FalconOS-Marketplace/main/site/native/"
 APP_ID = re.compile(r"[a-z][a-z0-9-]{1,31}\Z")
 NAME = re.compile(r"[A-Za-z0-9 .,:!?+/_()\-]{2,75}\Z")
@@ -40,7 +40,7 @@ def request_bytes(url):
     with urllib.request.urlopen(req, timeout=25) as response:
         raw = response.read(MAX_BYTES + 1)
     if len(raw) > MAX_BYTES:
-        raise ValueError("package larger than 4096 bytes")
+        raise ValueError("package larger than 8191 bytes")
     return raw
 
 SDK_BINARY = {"let", "add", "sub", "mul", "div", "mod", "min", "max"}
@@ -113,7 +113,7 @@ def modern_ui(line, seen):
     return None
 
 def validate_package(raw, app_id):
-    if not 70 <= len(raw) <= 4095 or any(c != 10 and not 32 <= c <= 126 for c in raw):
+    if not 70 <= len(raw) <= MAX_BYTES or any(c != 10 and not 32 <= c <= 126 for c in raw):
         raise ValueError("invalid or oversized package")
     text = raw.decode("ascii")
     if not text.startswith("FAPP/1\n") or "\r" in text:

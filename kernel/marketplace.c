@@ -9,7 +9,7 @@
 
 #define PORT 0x3F8
 #define MARKET_MAX 48
-#define PKG_MAX 4096
+#define PKG_MAX FAPP_MAX_BYTES
 #define LINE_MAX 196
 typedef struct {
     char id[33], version[25], name[41];
@@ -92,7 +92,7 @@ static bool check_package(void) {
  * Never execute unless every source line passes the existing strict
  * FAPP allowlist and the manifest is structurally complete. */
 bool market_validate_app_pkg(const char *p,u32 len){
-    if(!p||len<70||len>4095||k_strncmp(p,"FAPP/1\nid=",10)!=0 ||
+    if(!p||len<70||len>FAPP_MAX_BYTES||k_strncmp(p,"FAPP/1\nid=",10)!=0 ||
        p[len]!=0 || p[len-1]!='\n')return false;
     for(u32 i=0;i<len;i++){
         u8 c=(u8)p[i];
@@ -187,7 +187,7 @@ static void restore_download_copy(const char *path,bool dir,u32 len,void *unused
     (void)unused;
     if(dir||!path||k_strncmp(path,"/home/falcon/apps/",18)!=0)return;
     shfs_ent_t *source=shfs_lookup(path);
-    if(!source||source->is_dir||len<70||len>4095)return;
+    if(!source||source->is_dir||len<70||len>FAPP_MAX_BYTES)return;
     char id[33];u32 at=10,n=0;
     if(k_strncmp(source->data,"FAPP/1\nid=",10)!=0)return;
     while(at<len&&source->data[at]!='\n'&&n<32)id[n++]=source->data[at++];
@@ -356,7 +356,7 @@ bool market_publish_package(const char *payload,u32 len)
     if(!publish_header(payload,len,id,version)){
         publish_status="Invalid FAPP/1 package or metadata";return false;
     }
-    if(len>PKG_MAX){publish_status="4 KiB package limit";return false;}
+    if(len>PKG_MAX){publish_status="8 KiB package limit";return false;}
     /* Every package is validated by the host before its authenticated API call. */
     u8 digest[32];char hash[65],number[16];
     sha256_hash((const u8 *)payload,len,digest);
@@ -504,7 +504,7 @@ static bool direct_https_download(i32 i){
     const char *payload=direct_http_body(direct_http);
     if(!payload)return false;
     u32 n=(u32)k_strlen(payload);
-    if((u32)(payload-direct_http)+n!=native_https_response_size() || n<70 || n>=PKG_MAX || n>=SHFS_FBYTES)return false;
+    if((u32)(payload-direct_http)+n!=native_https_response_size() || n<70 || n>PKG_MAX || n>=SHFS_FBYTES)return false;
     copy_small(rx_id,sizeof rx_id,app->id);
     copy_small(rx_digest,sizeof rx_digest,app->sha256);
     k_memcpy(rx_data,payload,n);rx_data[n]=0;

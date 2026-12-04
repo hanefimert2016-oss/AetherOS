@@ -48,7 +48,7 @@ static bool ui_text(const char*p,u32 n,u32 cap){
  for(u32 i=0;i<n;i++){u8 ch=p[i];if(ch<32||ch>126||ch=='|'||ch=='<'||ch=='>'||ch=='&'||ch=='$')return false;}return true;
 }
 bool fapp_ui_validate(const char*script,u32 bytes){
- if(!script||bytes>4095)return false;
+ if(!script||bytes>FAPP_MAX_BYTES)return false;
  u32 title=0,desc=0,buttons=0;fui_spec ui={0};
  for(u32 pos=0;pos<bytes;){u32 start=pos;while(pos<bytes&&script[pos]!='\n')pos++;u32 n=pos-start;const char*p=script+start;
   if(pos<bytes)pos++;

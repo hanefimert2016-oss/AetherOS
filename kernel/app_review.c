@@ -10,8 +10,8 @@ bool falcon_review_token_valid(const char*t){
 }
 static void wipe(void*p,u32 n){volatile u8*q=p;while(n--)*q++=0;}
 bool market_review_submit(const char*pkg,u32 bytes,const char*token){
-    static char json[8192],response[32768];
-    if(!pkg||bytes<70||bytes>4095||!market_validate_app_pkg(pkg,bytes)){status="Publish: invalid FAPP/1 package";return false;}
+    static char json[16384],response[32768];
+    if(!pkg||bytes<70||bytes>FAPP_MAX_BYTES||!market_validate_app_pkg(pkg,bytes)){status="Publish: invalid FAPP/1 package";return false;}
     if(!falcon_review_token_valid(token)){status="Publish: one-time fp_ submission code required";return false;}
     if(!net_connected()){status="Publish: connect to the internet first";return false;}
     char id[33],digest_hex[65];u8 digest[32];u32 n=0;

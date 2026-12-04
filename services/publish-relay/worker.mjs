@@ -47,7 +47,7 @@ function modernUI(line,seen){
   return p.length===(key==="card"?2:3)&&field(p[0],65)&&p[1].length<19&&sdkOperand(p[1])&&(key==="card"||sdkInteger(p[2])&&Number(p[2])>0);
 }
 export function validPackage(s){
-  if(typeof s!=="string"||s.length<70||s.length>4095||/[^\x20-\x7e\n]/.test(s)||!s.endsWith("\n"))return null;
+  if(typeof s!=="string"||s.length<70||s.length>8191||/[^\x20-\x7e\n]/.test(s)||!s.endsWith("\n"))return null;
   const l=s.split("\n");
   if(l[0]!=="FAPP/1"||!/^id=[a-z][a-z0-9-]{1,31}$/.test(l[1])||!/^name=.{1,40}$/.test(l[2])||!/^version=.{1,24}$/.test(l[3])||!/^summary=.{1,75}$/.test(l[4])||l[5]!=="")return null;
   const v=l[3].slice(8);
@@ -81,7 +81,7 @@ export async function parseReview(text){
   const obj=JSON.parse(text);
   if(!obj||typeof obj!=="object"||Array.isArray(obj)||Object.keys(obj).sort().join(",")!=="body,title"||typeof obj.body!=="string"||typeof obj.title!=="string")throw Error("shape");
   const m=/^FALCON-FAPP-REVIEW\/1\nsha256=([0-9a-f]{64})\npackage_base64=([A-Za-z0-9+/]+={0,2})\n$/.exec(obj.body);
-  if(!m||m[2].length>5460)throw Error("format");
+  if(!m||m[2].length>10924)throw Error("format");
   const raw=atob(m[2]);if(btoa(raw)!==m[2])throw Error("base64");
   const meta=validPackage(raw);if(!meta||obj.title!=="FalconOS FAPP review: "+meta.id)throw Error("package");
   const digest=await sha(Uint8Array.from(raw,x=>x.charCodeAt(0)));
@@ -128,7 +128,7 @@ async function handle(request,env,fetcher){
   if(!CODE.test(code))return json(401,{error:"one-time code required"});
   if(!/^application\/json(?:;|$)/i.test(request.headers.get("content-type")||""))return json(415,{error:"type"});
   if(!await quota(env.DB,"review-attempt:"+day+":"+iphash,12,day))return json(429,{error:"limit"});
-  let item;try{item=await parseReview(await limitedBody(request,8192));}catch{return json(422,{error:"invalid package"});}
+  let item;try{item=await parseReview(await limitedBody(request,16384));}catch{return json(422,{error:"invalid package"});}
   const consumed=await env.DB.prepare("DELETE FROM codes WHERE hash=?1 AND expires>=?2 RETURNING hash").bind(await sha(code),Math.floor(Date.now()/1000)).first();
   if(!consumed)return json(401,{error:"invalid or expired code"});
   if(!await quota(env.DB,"reviews:"+day+":"+iphash,3,day)||!await quota(env.DB,"reviews-global:"+day,30,day))return json(429,{error:"daily limit"});

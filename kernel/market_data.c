@@ -8,10 +8,22 @@
 #define MARKET_SLOTS 48
 #define SLOT_SECTORS 10u
 #define SLOT_BASE 16u
-#define RECORD_BYTES (SLOT_SECTORS * 512u)
+#define SLOT2_SECTORS 18u
+#define SLOT2_BASE 13056u
+#define WORKSPACE2_BASE (SLOT2_BASE+MARKET_SLOTS*SLOT2_SECTORS)
+#define RECORD_BYTES (SLOT2_SECTORS*512u)
+typedef char market2_region_check[(WORKSPACE2_BASE+SLOT2_SECTORS<=16384u)?1:-1];
 #define PACKAGE_OFFSET 80u
 
 static u8 REC[RECORD_BYTES];
+static bool extended_store(void){return diskdb_store_io(WORKSPACE2_BASE+SLOT2_SECTORS-1u,REC,1,false);}
+static bool rec_io(u32 base,bool big,bool write){
+    if(write&&big&&!diskdb_store_io(base+10,REC+5120,8,true))return false;
+    if(!diskdb_store_io(base,REC,10,write))return false;
+    return write||!big||diskdb_store_io(base+10,REC+5120,8,false);
+}
+static u32 slot_base(u32 i,bool big){return big?SLOT2_BASE+i*SLOT2_SECTORS:SLOT_BASE+i*SLOT_SECTORS;}
+static bool slot_magic(bool big){return REC[0]=='F'&&REC[1]=='P'&&REC[2]=='K'&&REC[3]==(big?'2':'1');}
 static bool id_ok(const char *s)
 {
     i32 n = 0;
@@ -28,12 +40,11 @@ static u32 len_from_record(const u8 *p)
     return (u32)p[4] | ((u32)p[5] << 8) |
            ((u32)p[6] << 16) | ((u32)p[7] << 24);
 }
-static bool valid_record(void)
+static bool valid_record(bool big)
 {
-    if (REC[0] != 'F' || REC[1] != 'P' || REC[2] != 'K' ||
-        REC[3] != '1') return false;
+    if (!slot_magic(big)) return false;
     u32 n = len_from_record(REC);
-    if (n < 70 || n >= SHFS_FBYTES || n > RECORD_BYTES - PACKAGE_OFFSET)
+    if (n < 70 || n >= SHFS_FBYTES || n > (big?FAPP_MAX_BYTES:4095u))
         return false;
     if (REC[8] < 'a' || REC[8] > 'z') return false;
     /* Reserved byte at index 40 terminates the stored identifier. */
@@ -66,7 +77,7 @@ static bool valid_record(void)
             body = (i32)i + 2; break;
         }
     }
-    if (body < 0 || n>4095u || !fapp_ui_validate(src+body,n-(u32)body)) return false;
+    if (body < 0 || n>FAPP_MAX_BYTES || !fapp_ui_validate(src+body,n-(u32)body)) return false;
     for (u32 start = body; start < n;) {
         u32 end = start;
         while (end < n && src[end] != '\n') end++;
@@ -89,10 +100,12 @@ void market_disk_restore(void)
     if (SET.install_disk < 0) return;
     /* Preserve PFS1 files already replayed by main.c. */
     (void)shfs_mkdir_abs("/home/falcon/apps");
+    bool ext=extended_store();
+    for(u32 format=0;format<(ext?2u:1u);format++){
+    bool big=format!=0;
     for (u32 slot = 0; slot < MARKET_SLOTS; slot++) {
-        if (!diskdb_store_io(SLOT_BASE + slot * SLOT_SECTORS,
-                             REC, SLOT_SECTORS, false)) continue;
-        if (!valid_record()) continue;
+        if (!rec_io(slot_base(slot,big),big,false)) continue;
+        if (!valid_record(big)) continue;
         char id[33];
         k_memcpy(id, REC + 8, 33); id[32] = 0;
         char path[SHFS_PATH]; path_for(path, id);
@@ -103,18 +116,18 @@ void market_disk_restore(void)
         file->data[n] = 0;
         file->len = n;
     }
+    }
 }
 bool market_disk_save(const char *id, const char *pkg, u32 length)
 {
     if (!id || !id_ok(id) || !pkg || length < 70 || length >= SHFS_FBYTES ||
-        length > RECORD_BYTES - PACKAGE_OFFSET || SET.install_disk < 0)
+        length > FAPP_MAX_BYTES || SET.install_disk < 0)
         return false;
+    bool big=extended_store();if(!big&&length>4095u)return false;
     u32 free_slot = MARKET_SLOTS;
     for (u32 i = 0; i < MARKET_SLOTS; i++) {
-        if (!diskdb_store_io(SLOT_BASE + i * SLOT_SECTORS, REC,
-                             SLOT_SECTORS, false)) return false;
-        if (REC[0] == 'F' && REC[1] == 'P' && REC[2] == 'K' &&
-            REC[3] == '1') {
+        if (!rec_io(slot_base(i,big),big,false)) return false;
+        if (slot_magic(big)) {
             char saved[33];
             k_memcpy(saved, REC + 8, 32);
             saved[32] = 0; /* bounded comparison even on corrupt disk */
@@ -127,33 +140,33 @@ bool market_disk_save(const char *id, const char *pkg, u32 length)
     }
     if (free_slot == MARKET_SLOTS) return false;
     k_memset(REC, 0, sizeof REC);
-    REC[0] = 'F'; REC[1] = 'P'; REC[2] = 'K'; REC[3] = '1';
+    REC[0] = 'F'; REC[1] = 'P'; REC[2] = 'K'; REC[3] = big?'2':'1';
     for (i32 i = 0; i < 4; i++) REC[4+i] = (u8)(length >> (i*8));
     k_memcpy(REC + 8, id, k_strlen(id));
     sha256_hash((const u8 *)pkg, length, REC + 41);
     k_memcpy(REC + PACKAGE_OFFSET, pkg, length);
-    return diskdb_store_io(SLOT_BASE + free_slot * SLOT_SECTORS,
-                           REC, SLOT_SECTORS, true);
+    return rec_io(slot_base(free_slot,big),big,true);
 }
 
 /* Remove only the named record in the validated dedicated 0xFA partition. */
 bool market_disk_delete(const char *id)
 {
     if (!id || !id_ok(id) || SET.install_disk < 0) return false;
-    for (u32 slot = 0; slot < MARKET_SLOTS; slot++) {
-        if (!diskdb_store_io(SLOT_BASE + slot * SLOT_SECTORS,
-                             REC, SLOT_SECTORS, false)) return false;
-        if (REC[0] != 'F' || REC[1] != 'P' || REC[2] != 'K' ||
-            REC[3] != '1') continue;
-        char saved[33];
-        k_memcpy(saved, REC + 8, 32);
-        saved[32] = 0;
-        if (!id_ok(saved) || k_strcmp(saved, id) != 0) continue;
-        k_memset(REC, 0, sizeof REC);
-        return diskdb_store_io(SLOT_BASE + slot * SLOT_SECTORS,
-                               REC, SLOT_SECTORS, true);
+    bool ext=extended_store(),removed=false;
+    for(u32 format=0;format<(ext?2u:1u);format++){
+        bool big=format!=0;
+        for(u32 slot=0;slot<MARKET_SLOTS;slot++){
+            if(!rec_io(slot_base(slot,big),big,false))return false;
+            if(!slot_magic(big))continue;
+            char saved[33];k_memcpy(saved,REC+8,32);saved[32]=0;
+            if(!id_ok(saved)||k_strcmp(saved,id))continue;
+            /* Invalidate only the record header; no data from another slot. */
+            k_memset(REC,0,512);
+            if(!diskdb_store_io(slot_base(slot,big),REC,1,true))return false;
+            removed=true;
+        }
     }
-    return false;
+    return removed;
 }
 
 
@@ -165,24 +178,21 @@ bool market_disk_delete(const char *id)
 #define WORKSPACE_HEADER 48u
 bool codedium_project_save(const char *source, u32 size)
 {
-    if (!source || !size || size >= 4096u ||
-        size + WORKSPACE_HEADER > RECORD_BYTES ||
-        SET.install_disk < 0) return false;
+    if (!source || !size || size > FAPP_MAX_BYTES || SET.install_disk < 0) return false;
+    bool big=extended_store();if(!big&&size>4095u)return false;
     k_memset(REC, 0, sizeof REC);
-    REC[0] = 'C'; REC[1] = 'D'; REC[2] = 'M'; REC[3] = '1';
+    REC[0] = 'C'; REC[1] = 'D'; REC[2] = 'M'; REC[3] = big?'2':'1';
     for (u32 i = 0; i < 4; i++) REC[4+i] = (u8)(size >> (8 * i));
     sha256_hash((const u8 *)source, size, REC + 8);
     k_memcpy(REC + WORKSPACE_HEADER, source, size);
-    return diskdb_store_io(WORKSPACE_BASE, REC, SLOT_SECTORS, true);
+    return rec_io(big?WORKSPACE2_BASE:WORKSPACE_BASE,big,true);
 }
-i32 codedium_project_load(char *dest, u32 capacity)
-{
-    if (!dest || capacity < 2 || SET.install_disk < 0) return 0;
-    if (!diskdb_store_io(WORKSPACE_BASE, REC, SLOT_SECTORS, false)) return 0;
+static i32 project_load(char *dest,u32 capacity,bool big){
+    if (!rec_io(big?WORKSPACE2_BASE:WORKSPACE_BASE,big,false)) return 0;
     if (REC[0] != 'C' || REC[1] != 'D' || REC[2] != 'M' ||
-        REC[3] != '1') return 0;
+        REC[3] != (big?'2':'1')) return 0;
     u32 len = len_from_record(REC);
-    if (!len || len >= capacity || len >= 4096u ||
+    if (!len || len >= capacity || len > (big?FAPP_MAX_BYTES:4095u) ||
         len + WORKSPACE_HEADER > RECORD_BYTES) return 0;
     u8 expected[32];
     sha256_hash(REC + WORKSPACE_HEADER, len, expected);
@@ -196,4 +206,10 @@ i32 codedium_project_load(char *dest, u32 capacity)
     k_memcpy(dest, REC + WORKSPACE_HEADER, len);
     dest[len] = 0;
     return (i32)len;
+}
+
+i32 codedium_project_load(char*dest,u32 capacity){
+    if(!dest||capacity<2||SET.install_disk<0)return 0;
+    i32 n=extended_store()?project_load(dest,capacity,true):0;
+    return n?n:project_load(dest,capacity,false);
 }

@@ -4419,7 +4419,7 @@ static bool falco_pkg_download(const char *host,const char *path){
             k_strcpy(browser_status,native_https_status());return false;
         }
     }else{
-        if(!native_http_get_port(net_gateway(),18444u,request,app_download_http,8192u)||
+        if(!native_http_get_port(net_gateway(),18444u,request,app_download_http,16384u)||
            !sh_contains_ci(app_download_http,"X-Falcon-Pkg-TLS: host-ca-verified")){
             k_strcpy(browser_status,"Host package HTTPS failed");return false;
         }
@@ -6456,7 +6456,7 @@ static void render_market(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame)
 #endif
 }
 /* ---- Codedium: native editable FAPP/1 source, file save and script preview --- */
-#define CODE_CAP 4096
+#define CODE_CAP (FAPP_MAX_BYTES+1u)
 static char code_text[CODE_CAP];
 static i32 code_len, code_cursor;
 static bool code_ready,code_dirty,code_publish_armed,code_template_armed;
@@ -6561,7 +6561,7 @@ static bool code_export(void)
     u32 bytes=0;
     if (!codedium_build_pkg(code_text,(u32)code_len,pkg,
                             sizeof pkg,&bytes)) {
-        code_status = "Export failed: check # app-* metadata, commands or 4 KiB limit";
+        code_status = "Export failed: check # app-* metadata, commands or 8 KiB limit";
 #ifdef FALCON_QEMU_BROWSER_TEST
         {const char*tag="\nCODEDIUM:EXPORT-INVALID\n";while(*tag)outb(0xe9,(u8)*tag++);}
 #endif
