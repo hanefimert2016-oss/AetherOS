@@ -22,5 +22,16 @@ int main(void){
  assert(run(&a,"when @x eq 15 unsetvar y")==1&&run(&a,"show @y")==-1);
  assert(run(&a,"swap x y")==-1&&run(&a,"show @x")==1&&!strcmp(output,"15"));
  assert(syntax("repeat 2 unsetvar x")==-1&&syntax("clamp x 0")==-1&&syntax("swap x @y")==-1&&syntax("abs x 1")==-1&&syntax("when 1 eq 1 inc x;reboot")==-1);
- puts("PASS CodeDium SDK 1.2: 32 variables, 64 repeats, numeric bounds, clamp, swap, unary operations and deletion");return 0;
+ assert(fsdk_text_define(&a,"name")&&!fsdk_text_define(&a,"name"));
+ assert(fsdk_text_edit(&a,"name",'A')&&fsdk_text_edit(&a,"name",';')&&fsdk_text_edit(&a,"name",'B'));
+ assert(run(&a,"showtext name")==1&&!strcmp(output,"A;B"));
+ assert(run(&b,"showtext name")==-1);
+ assert(run(&a,"textlen name length")==1&&run(&a,"show @length")==1&&!strcmp(output,"3"));
+ assert(fsdk_text_edit(&a,"name",8)&&run(&a,"showtext name")==1&&!strcmp(output,"A;"));
+ assert(run(&a,"cleartext name")==1&&!strcmp(fsdk_text_get(&a,"name"),""));
+ for(u32 i=0;i<FSDK_TEXT_BYTES;i++)assert(fsdk_text_edit(&a,"name",'x'));
+ assert(!fsdk_text_edit(&a,"name",'y')&&!fsdk_text_edit(&a,"name",10));
+ assert(run(&a,"resetvars")==1&&fsdk_text_get(&a,"name")&&!fsdk_text_get(&a,"name")[0]);
+ assert(syntax("repeat 2 showtext name")==-1&&syntax("showtext name extra")==-1);
+ puts("PASS CodeDium SDK 1.4: text data isolation and bounded input; 32 variables, 64 repeats, numeric bounds, clamp, swap, unary operations and deletion");return 0;
 }

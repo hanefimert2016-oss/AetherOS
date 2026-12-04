@@ -27,5 +27,20 @@ int main(void){
  fui_layout a=fui_grid(800,300,false),b=fui_grid(380,120,false),c=fui_grid(800,300,true);
  assert(a.cols==2&&a.rows==3&&a.per_page==6&&a.cell_w==394);
  assert(b.cols==1&&b.per_page==1&&b.cell_h==108&&c.cols==1);
- puts("PASS shared UI grammar, live variable binding, progress clamping, responsive layout and quotas");return 0;
+ fui_spec drawing={0};fsdk_state input={0};
+ assert(add(&drawing,"#ui:rect=0|0|500|500|#123456")==-1);
+ assert(add(&drawing,"#ui:input=Name|name")==1&&add(&drawing,"#ui:input=Duplicate|name")==-1);
+ assert(add(&drawing,"#ui:canvas=Logo")==1&&add(&drawing,"#ui:canvas=Second")==-1);
+ assert(add(&drawing,"#ui:rect=0|0|500|500|#123456")==1);
+ assert(add(&drawing,"#ui:line=0|0|1000|1000|#ffffff")==1);
+ assert(add(&drawing,"#ui:circle=500|500|200|#00ffff")==1);
+ assert(drawing.shapes[0].color==0x123456&&drawing.shape_count==3);
+ assert(add(&drawing,"#ui:rect=900|0|200|200|#ffffff")==-1);
+ assert(add(&drawing,"#ui:circle=10|10|20|#000000")==-1);
+ assert(add(&drawing,"#ui:line=-1|0|500|500|#000000")==-1);
+ assert(add(&drawing,"#ui:line=0|0|500|500|bad")==-1);
+ assert(fui_init_inputs(&drawing,&input)&&fsdk_text_edit(&input,"name",'A'));
+ for(u32 i=drawing.shape_count;i<FUI_SHAPES;i++)assert(add(&drawing,"#ui:line=0|0|500|500|#000000")==1);
+ assert(add(&drawing,"#ui:line=0|0|500|500|#000000")==-1);
+ puts("PASS text input, bounded drawing canvas and shared UI grammar, live variable binding, progress clamping, responsive layout and quotas");return 0;
 }

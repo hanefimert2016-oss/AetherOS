@@ -30,6 +30,19 @@ class SDKTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_package((HEAD+body+"#ui:card=Extra|1\n"*6).encode(),"sdk-demo")
 
+    def test_text_canvas_and_size(self):
+        body="echo ready\n#ui:input=Name|name\n#ui:canvas=Logo\n#ui:rect=0|0|500|500|#abcdef\n#ui:line=0|0|1000|1000|#ffffff\n#ui:circle=500|500|200|#000000\n#ui:button=Show|showtext name\ntextlen name count\n"
+        self.assertEqual(validate_package((HEAD+body).encode(),"sdk-demo")["id"],"sdk-demo")
+        for tail in ["#ui:input=Same|name\n","#ui:canvas=Second\n","#ui:rect=900|0|200|20|#ffffff\n","#ui:circle=10|10|20|#ffffff\n","#ui:line=0|0|1000|1000|bad\n","repeat 2 showtext name\n"]:
+            with self.assertRaises(ValueError):
+                validate_package((HEAD+body+tail).encode(),"sdk-demo")
+        long=HEAD+body
+        while len(long)<7900:long+="# "+("a"*60)+"\n"
+        self.assertGreater(len(long),4095)
+        self.assertEqual(validate_package(long.encode(),"sdk-demo")["id"],"sdk-demo")
+        while len(long)<=8191:long+="# x\n"
+        with self.assertRaises(ValueError):validate_package(long.encode(),"sdk-demo")
+
     def test_packages(self):
         body = "let count 0\n" + "".join(f"#ui:button=Action {i}|add count 1\n" for i in range(12))
         self.assertEqual(validate_package((HEAD+body).encode(), "sdk-demo")["id"], "sdk-demo")

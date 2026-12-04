@@ -19,6 +19,8 @@ function sdkSimple(w){
   if(SDK_UNARY.has(w[0])||w[0]==="unsetvar")return w.length===2&&SDK_NAME.test(w[1]);
   if(w[0]==="clamp")return w.length===4&&SDK_NAME.test(w[1])&&sdkOperand(w[2])&&sdkOperand(w[3]);
   if(w[0]==="swap")return w.length===3&&SDK_NAME.test(w[1])&&SDK_NAME.test(w[2]);
+  if(["showtext","cleartext"].includes(w[0]))return w.length===2&&SDK_NAME.test(w[1]);
+  if(w[0]==="textlen")return w.length===3&&SDK_NAME.test(w[1])&&SDK_NAME.test(w[2]);
   if(w[0]==="show")return w.length===2&&sdkOperand(w[1]);
   return ["vars","resetvars","sdkhelp"].includes(w[0])&&w.length===1;
 }
@@ -39,11 +41,26 @@ function modernUI(line,seen){
     if(seen.has(key))return false;seen.add(key);
     return key==="badge"?field(v,30):choices[key].includes(v);
   }
-  if(!["card","progress","note"].includes(key))return false;
+  if(["rect","line","circle"].includes(key)){
+    const count=[...seen].filter(k=>k.startsWith("shape-")).length,p=v.split("|");
+    if(!seen.has("canvas")||count>=24||p.length!==(key==="circle"?4:5)||!/^#[0-9a-fA-F]{6}$/.test(p.at(-1)))return false;
+    if(!p.slice(0,-1).every(a=>sdkInteger(a)&&Number(a)>=0&&Number(a)<=1000))return false;
+    const [x,y,a,b]=p.slice(0,-1).map(Number);
+    if(key==="rect"&&(!a||!b||x+a>1000||y+b>1000))return false;
+    if(key==="circle"&&(!a||x<a||y<a||x+a>1000||y+a>1000))return false;
+    seen.add("shape-"+count);return true;
+  }
+  if(!["card","progress","note","input","canvas"].includes(key))return false;
   const count=[...seen].filter(k=>k.startsWith("widget-")).length;
   if(count>=8)return false;seen.add("widget-"+count);
+  if(key==="canvas"){if(seen.has("canvas"))return false;seen.add("canvas");return field(v,65);}
   if(key==="note")return field(v,65);
   const p=v.split("|");
+  if(key==="input"){
+    if(p.length!==2||!field(p[0],65)||!SDK_NAME.test(p[1]))return false;
+    const name="input-"+p[1];if(seen.has(name)||[...seen].filter(k=>k.startsWith("input-")).length>=4)return false;
+    seen.add(name);return true;
+  }
   return p.length===(key==="card"?2:3)&&field(p[0],65)&&p[1].length<19&&sdkOperand(p[1])&&(key==="card"||sdkInteger(p[2])&&Number(p[2])>0);
 }
 export function validPackage(s){

@@ -67,6 +67,10 @@ def sdk_simple(words):
         return len(words) == 4 and bool(SDK_NAME.fullmatch(words[1])) and sdk_operand(words[2]) and sdk_operand(words[3])
     if cmd == "swap":
         return len(words) == 3 and bool(SDK_NAME.fullmatch(words[1])) and bool(SDK_NAME.fullmatch(words[2]))
+    if cmd in {"showtext", "cleartext"}:
+        return len(words) == 2 and bool(SDK_NAME.fullmatch(words[1]))
+    if cmd == "textlen":
+        return len(words) == 3 and bool(SDK_NAME.fullmatch(words[1])) and bool(SDK_NAME.fullmatch(words[2]))
     if cmd == "show":
         return len(words) == 2 and sdk_operand(words[1])
     return cmd in {"vars", "resetvars", "sdkhelp"} and len(words) == 1
@@ -99,14 +103,43 @@ def modern_ui(line, seen):
             return False
         seen.add(key)
         return ui_field(value, 30) if key == "badge" else value in choices[key]
-    if key in {"card", "progress", "note"}:
+    if key in {"rect", "line", "circle"}:
+        count = sum(k.startswith("shape-") for k in seen)
+        if "canvas" not in seen or count >= 24:
+            return False
+        fields = value.split("|")
+        if len(fields) != (4 if key == "circle" else 5) or not re.fullmatch(r"#[0-9a-fA-F]{6}", fields[-1]):
+            return False
+        if not all(sdk_integer(v) and 0 <= int(v) <= 1000 for v in fields[:-1]):
+            return False
+        x, y, a, *rest = map(int, fields[:-1])
+        if key == "rect" and (not a or not rest[0] or x+a>1000 or y+rest[0]>1000):
+            return False
+        if key == "circle" and (not a or x<a or y<a or x+a>1000 or y+a>1000):
+            return False
+        seen.add("shape-"+str(count))
+        return True
+    if key in {"card", "progress", "note", "input", "canvas"}:
         count = sum(1 for k in seen if k.startswith("widget-"))
         if count >= 8:
             return False
         seen.add("widget-" + str(count))
+        if key == "canvas":
+            if "canvas" in seen:
+                return False
+            seen.add("canvas")
+            return ui_field(value, 65)
         if key == "note":
             return ui_field(value, 65)
         fields = value.split("|")
+        if key == "input":
+            if len(fields)!=2 or not ui_field(fields[0],65) or not SDK_NAME.fullmatch(fields[1]):
+                return False
+            keyname="input-"+fields[1]
+            if keyname in seen or sum(k.startswith("input-") for k in seen)>=4:
+                return False
+            seen.add(keyname)
+            return True
         if len(fields) != (3 if key == "progress" else 2):
             return False
         return ui_field(fields[0], 65) and len(fields[1]) < 19 and sdk_operand(fields[1]) and (key == "card" or (sdk_integer(fields[2]) and int(fields[2]) > 0))
