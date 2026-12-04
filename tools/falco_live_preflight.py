@@ -15,7 +15,7 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError
 
-N=2048
+N=3072
 U=C.c_uint32
 I=C.c_int32
 B=C.c_ubyte

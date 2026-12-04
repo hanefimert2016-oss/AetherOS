@@ -2,7 +2,7 @@
 #define FALCO_JS_ABI_H
 #include "falco_image_abi.h"
 #define FJ_SOURCE_MAX (256u*1024u)
-#define FJ_NODES 2048u
+#define FJ_NODES 3072u
 #define FJ_TEXT (3u*1024u*1024u)
 #define FJ_TLS (FI_WORK-4096u)
 #define FJ_OK 0x464a534fu
@@ -15,8 +15,8 @@
 /* Fixed read-only IPC followed by a RAM-sized private heap and guarded stack. */
 #define FJ_MIB (1024u*1024u)
 #define FJ_INPUT FI_WORK
-#define FJ_OUTPUT (18u*FJ_MIB)
-#define FJ_HEAP_BASE (20u*FJ_MIB)
+#define FJ_OUTPUT (20u*FJ_MIB)
+#define FJ_HEAP_BASE (22u*FJ_MIB)
 #define FJ_HEAP_CONFIG (FJ_TLS+2048u)
 #define FJ_MIN_WORK_BYTES (48u*FJ_MIB)
 #define FJ_MAX_WORK_BYTES (384u*FJ_MIB)
