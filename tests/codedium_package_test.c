@@ -37,7 +37,7 @@ int main(void){
     must(codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),8);
     strcat(gui,"#ui:button=Thirteenth|show @total\n");
     must(!codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),9);
-    strcpy(gui,extended);strcat(gui,"repeat 33 add total 1\n");
+    strcpy(gui,extended);strcat(gui,"repeat 65 add total 1\n");
     must(!codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),10);
     strcpy(gui,extended);strcat(gui,"when 1 eq 1 update install\n");
     must(!codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),11);
@@ -45,6 +45,10 @@ int main(void){
     must(codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result)&&result<=4095,12);
     while(strlen(gui)<4070)strcat(gui,"# x\n");
     must(!codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),13);
-    puts("PASS CodeDium native metadata, 12 GUI actions, SDK grammar and consistent 4095-byte package boundary");
+    strcpy(gui,extended);strcat(gui,"repeat 64 inc total\nclamp total 0 100\nabs total\nwhen @total eq 96 unsetvar total\n");
+    must(codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),14);
+    strcpy(gui,extended);strcat(gui,"repeat 2 unsetvar total\n");
+    must(!codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),15);
+    puts("PASS CodeDium SDK 1.2 metadata, 12 GUI actions, SDK grammar and consistent 4095-byte package boundary");
     return 0;
 }

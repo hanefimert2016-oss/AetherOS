@@ -26,9 +26,15 @@ int main(void){
  packet(0x08,30,0);now+=100;packet(0x09,0,0);assert(mouse_consume_click());assert(!mouse_consume_double());
  mouse_set_protocol(3);pos(500,400,false);
  packet(0x08,7,2);pos(500,400,false);
- mouse_receive_byte(0x0f);pos(507,398,false);
- packet(0x08,1,1);mouse_receive_byte(0);pos(508,397,false);
+ mouse_receive_byte(0xff);pos(507,398,false);assert(mouse_consume_wheel()==-1);
+ packet(0x08,1,1);mouse_receive_byte(2);pos(508,397,false);assert(mouse_consume_wheel()==2);
+ mouse_set_protocol(4);packet(0x0c,0,0);mouse_receive_byte(0x3f);
+ assert(mouse_button_mask()==28&&mouse_consume_wheel()==-1);
+ for(int i=0;i<10;i++){packet(0x08,0,0);mouse_receive_byte(7);}
+ assert(mouse_consume_wheel()==32);assert(mouse_consume_wheel()==0);
+ packet(0x08,0,0);mouse_receive_byte(0xf0);assert(mouse_consume_wheel()==0);
+ packet(0x08,0,0);mouse_receive_byte(1);mouse_drain();assert(mouse_consume_wheel()==0);
  mouse_set_protocol(255);packet(0x09,10,10);pos(500,400,false);
- puts("PASS: PS/2 relative motion, packet length, timeout, overflow and resync");
+ puts("PASS: PS/2 relative motion, packet length, timeout, overflow, resync, signed wheel and Explorer buttons");
  return 0;
 }

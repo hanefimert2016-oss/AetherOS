@@ -741,6 +741,10 @@ void long_start(u64 magic, u64 info_ptr)
             mode_personal_input(k);
         }
 
+        i32 wheel=mouse_consume_wheel();
+        if(wheel&&!power_menu_is_open()&&!helppanel_is_open()&&!launchpad_is_open())
+            apps_mouse_wheel(wheel);
+
         /* Mouse: power menu > help drawer > menubar glyphs > desktop.
          *
          * Important: the help drawer must NOT swallow clicks that fall

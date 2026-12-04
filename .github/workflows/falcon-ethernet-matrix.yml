@@ -1,7 +1,7 @@
 name: FalconOS Ethernet controller matrix
 on:
   push:
-    branches: [work/rtl8723be-wifi]
+    branches: [work/rtl8723be-wifi, ci/build102-media-sdk-drivers]
     paths:
       - 'drivers/e1000e_native.c'
       - 'drivers/rtl8139.c'
@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        nic: [rtl8139, e1000, e1000e]
+        nic: [rtl8139, e1000, e1000e, e1000-82544gc, e1000-82545em]
     steps:
       - uses: actions/checkout@v4
       - name: Install UEFI tools

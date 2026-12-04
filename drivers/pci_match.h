@@ -38,7 +38,7 @@ static inline const char *fpci_family(u32 cls){
 }
 static inline bool fpci_usb_controller(u32 cls){return ((cls>>8)&65535u)==0x0c03u;}
 static inline const char *fpci_profile(u32 id,u32 cls){
- if((cls>>8)==0x0200u&&(id==0x813910ecu||id==0x100e8086u||id==0x10d38086u))return "QEMU TCG path";
+ if((cls>>8)==0x0200u&&(id==0x813910ecu||id==0x100e8086u||id==0x100c8086u||id==0x100f8086u||id==0x10d38086u))return "QEMU TCG path";
  if((cls>>8)==0x0280u&&id==0xb72310ecu)return "RTL8723BE experimental";
  if((cls>>8)==0x0403u)return "HDA admission required";
  if(id==0x24158086u&&(cls>>8)==0x0401u)return "QEMU AC97 path";

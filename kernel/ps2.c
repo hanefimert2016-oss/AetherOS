@@ -69,26 +69,41 @@ static bool device_command(bool aux,u8 v){
     return false;
 }
 static u8 auxiliary_id=255;
-static bool auxiliary_setup(void){
+static bool auxiliary_reset(void){
     u8 bat=0,id=255;
-    (void)device_command(true,0xf5);
-    flush();
-    /* Reset the device (including touchpad vendor mode), then explicitly
-     * negotiate stream / 1:1 scaling / resolution / reporting rate. */
+    (void)device_command(true,0xf5);flush();
     if(device_command(true,0xff)){
-        if(!reply_wait(true,&bat,600000u)||bat!=0xaa||
-           !reply_wait(true,&id,600000u))return false;
+        if(!reply_wait(true,&bat,600000u)||bat!=0xaa||!reply_wait(true,&id,600000u))return false;
     }
-    if(!device_command(true,0xf6))return false;
-    if(!device_command(true,0xea))return false;
-    if(!device_command(true,0xe6))return false;
-    if(!device_command(true,0xe8)||!device_command(true,2))return false;
-    if(!device_command(true,0xf3)||!device_command(true,80))return false;
-    if(!device_command(true,0xf2)||!reply(true,&id))return false;
-    if(id!=0&&id!=3&&id!=4)return false;
-    auxiliary_id=id;
-    mouse_set_protocol(id);
-    return device_command(true,0xf4);
+    return true;
+}
+static bool auxiliary_rate(u8 rate){return device_command(true,0xf3)&&device_command(true,rate);}
+static bool auxiliary_get_id(u8*id){return device_command(true,0xf2)&&reply(true,id)&&(*id==0||*id==3||*id==4);}
+static bool auxiliary_defaults(u8*id){
+    return device_command(true,0xf6)&&device_command(true,0xea)&&device_command(true,0xe6)&&
+           device_command(true,0xe8)&&device_command(true,2)&&auxiliary_rate(80)&&auxiliary_get_id(id);
+}
+static bool auxiliary_setup(void){
+    u8 id=255;
+    if(!auxiliary_reset()||!auxiliary_defaults(&id))return false;
+    /* IntelliMouse/Explorer detection uses acknowledged sample-rate
+     * sequences with reporting disabled, not vendor MMIO or guessed IDs.
+     * A rejected optional negotiation returns to a known basic mode. */
+    if(id==0){
+        u8 extended=255;
+        if(auxiliary_rate(200)&&auxiliary_rate(100)&&auxiliary_rate(80)&&auxiliary_get_id(&extended))id=extended;
+        else if(!auxiliary_reset()||!auxiliary_defaults(&id))return false;
+    }
+    if(id==3){
+        u8 extended=255;
+        if(auxiliary_rate(200)&&auxiliary_rate(200)&&auxiliary_rate(80)&&auxiliary_get_id(&extended))id=extended;
+        else{
+            if(!auxiliary_reset()||!auxiliary_defaults(&id))return false;
+        }
+    }
+    if(!device_command(true,0xf4))return false;
+    auxiliary_id=id;mouse_set_protocol(id);
+    return true;
 }
 u8 ps2_aux_id(void){return auxiliary_id;}
 static void trace(const char*s){for(;*s;s++)outb(0xe9,(u8)*s);}

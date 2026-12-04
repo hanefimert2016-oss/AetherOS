@@ -44,7 +44,7 @@ def click_right(monitor):
 def send_enter(monitor):
     send_key(monitor,"ret")
 
-def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
+def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False,media_test=False):
     def wait_step(name,timeout=90):
         marker=("SETUP:"+name+"\n").encode()
         until=time.monotonic()+timeout
@@ -116,6 +116,39 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False):
     capture(monitor,shot)
     with Image.open(shot) as image:
         image.save("dist/FalconOS-Desktop.png")
+    if media_test:
+        # Seed real local PNG/FVID bytes in this disposable VM; use normal
+        # guest terminal file-open commands and inspect actual framebuffers.
+        def type_media(s):
+            for ch in s:
+                send_key(monitor,{" ":"spc",".":"slash"}.get(ch,ch))
+                time.sleep(.12)
+        def check_colors(filename,targets):
+            capture(monitor,shot)
+            with Image.open(shot) as frame:
+                frame.save("dist/"+filename)
+                hist=frame.convert("RGB").resize((480,270),Image.Resampling.NEAREST).getcolors(480*270)
+                assert hist is not None
+                for target in targets:
+                    count=sum(n for n,c in hist if max(abs(c[i]-target[i]) for i in range(3))<=12)
+                    assert count>1000,(filename,target,count)
+        send_key(monitor,"f2");time.sleep(.55)
+        type_media("terminal");offset=len(debug.read_bytes());send_enter(monitor)
+        wait_marker(b"zFn1",offset,timeout=30)
+        type_media("mediatest");offset=len(debug.read_bytes());send_enter(monitor)
+        wait_marker(b"MEDIA:FIXTURES-READY\n",offset)
+        type_media("view mediatest.png");offset=len(debug.read_bytes());send_enter(monitor)
+        wait_marker(b"MEDIA:PHOTO-OPEN\n",offset)
+        check_colors("FalconOS-Photos-PNG.png",[(227,49,79),(28,160,205)])
+        send_key(monitor,"esc");time.sleep(.6)
+        type_media("video mediatest.fvid");offset=len(debug.read_bytes());send_enter(monitor)
+        wait_marker(b"MEDIA:FRAME 0\n",offset,timeout=30)
+        check_colors("FalconOS-Video-Frame-0.png",[(248,0,0)])
+        wait_marker(b"MEDIA:FRAME 4\n",offset,timeout=25)
+        check_colors("FalconOS-Video-Frame-4.png",[(0,0,248)])
+        send_key(monitor,"s");time.sleep(.2)
+        send_key(monitor,"esc");time.sleep(.35);send_key(monitor,"esc");time.sleep(.35)
+        print("PASS: real local PNG decoded and displayed, and FVID video rendered advancing distinct frames in QEMU")
     # QMP button events must traverse the guest PS/2 device. A real right
     # click on unused desktop (the pointer starts in the middle) opens menu.
     offset=len(debug.read_bytes())

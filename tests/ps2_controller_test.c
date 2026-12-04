@@ -9,7 +9,8 @@ static unsigned head,tail,mode,reads,writes;
 static u8 cfg=0x30;
 static bool absent;
 static unsigned kb,ms,reset_count;
-static u8 protocol=255;
+static u8 protocol=255,supported_id,negotiated_id,rate1,rate2;
+static bool rate_argument;
 static u8 last_k,last_m;
 static void enqueue(u8 b,u8 s){assert(tail<128);q[tail++]=(struct event){b,s};}
 u8 inb(u16 port){
@@ -35,8 +36,16 @@ void outb(u16 port,u8 v){
   if(mode==1)cfg=v;
   else{
    enqueue(0xfa,mode==2?0x20:0);
-   if(mode==2&&v==0xff){enqueue(0xaa,0x20);enqueue(0,0x20);}
-   if(mode==2&&v==0xf2)enqueue(0,0x20);
+   if(mode==2){
+     if(rate_argument){
+       if(rate1==200&&rate2==100&&v==80&&supported_id>=3)negotiated_id=3;
+       if(rate1==200&&rate2==200&&v==80&&supported_id==4&&negotiated_id==3)negotiated_id=4;
+       rate1=rate2;rate2=v;rate_argument=false;
+     }else if(v==0xf3)rate_argument=true;
+     else if(v==0xff){negotiated_id=rate1=rate2=0;enqueue(0xaa,0x20);enqueue(0,0x20);}
+     else if(v==0xf6){negotiated_id=rate1=rate2=0;}
+     else if(v==0xf2)enqueue(negotiated_id,0x20);
+   }
   }
   mode=0;
  }
@@ -58,6 +67,10 @@ int main(void){
  assert(k==2&&m==1&&e==1&&reset_count==1);
  unsigned r=reads;ps2_poll();assert(reads==r);
  absent=true;ps2_poll();assert(reads==r);
- puts("PASS: i8042 initialization, explicit clocks/translation, shared polling and parity rejection");
+ for(u8 id=3;id<=4;id++){
+  head=tail=0;absent=false;supported_id=id;rate_argument=false;
+  ps2_init();assert(!strcmp(ps2_status(),"keyboard + aux ACK"));assert(protocol==id&&ps2_aux_id()==id&&head==tail);
+ }
+ puts("PASS: i8042 initialization, explicit clocks/translation, shared polling, parity rejection, basic/wheel/Explorer negotiation");
  return 0;
 }

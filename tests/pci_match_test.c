@@ -15,6 +15,8 @@ int main(void){
  assert(!strcmp(fpci_vendor(0x0001168c),"Qualcomm"));
  assert(!strcmp(fpci_vendor(0x000114e4),"Broadcom"));
  assert(!strcmp(fpci_profile(0x10d38086,0x020000),"QEMU TCG path"));
+ assert(!strcmp(fpci_profile(0x100c8086,0x020000),"QEMU TCG path"));
+ assert(!strcmp(fpci_profile(0x100f8086,0x020000),"QEMU TCG path"));
  assert(!strcmp(fpci_profile(0x812510ec,0x020000),"Driver needed"));
  assert(!strcmp(fpci_profile(0xb72310ec,0x028000),"RTL8723BE experimental"));
  assert(!strcmp(fpci_profile(0xb72310ec,0x030000),"Driver needed"));

@@ -15,7 +15,7 @@ def main():
     p.add_argument("--iso",default="build/FalconOS.iso")
     p.add_argument("--timeout",type=float,default=40)
     p.add_argument("--require-dns",action="store_true")
-    p.add_argument("--nic",choices=("rtl8139","e1000","e1000e"),default="rtl8139")
+    p.add_argument("--nic",choices=("rtl8139","e1000","e1000e","e1000-82544gc","e1000-82545em"),default="rtl8139")
     p.add_argument("--require-dhcp",action="store_true")
     args=p.parse_args()
     debug=Path("build/net-smoke-debug.log")

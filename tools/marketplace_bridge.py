@@ -43,7 +43,9 @@ def request_bytes(url):
         raise ValueError("package larger than 4096 bytes")
     return raw
 
-SDK_MUTATION = {"let", "add", "sub", "mul", "div", "mod"}
+SDK_BINARY = {"let", "add", "sub", "mul", "div", "mod", "min", "max"}
+SDK_UNARY = {"abs", "neg", "inc", "dec"}
+SDK_MUTATION = SDK_BINARY | SDK_UNARY | {"clamp", "swap"}
 SDK_COMPARE = {"eq", "ne", "lt", "le", "gt", "ge"}
 SDK_NAME = re.compile(r"[a-z][a-z0-9_]{0,15}\Z")
 
@@ -57,8 +59,14 @@ def sdk_simple(words):
     if not words:
         return False
     cmd = words[0]
-    if cmd in SDK_MUTATION:
+    if cmd in SDK_BINARY:
         return len(words) == 3 and bool(SDK_NAME.fullmatch(words[1])) and sdk_operand(words[2])
+    if cmd in SDK_UNARY or cmd == "unsetvar":
+        return len(words) == 2 and bool(SDK_NAME.fullmatch(words[1]))
+    if cmd == "clamp":
+        return len(words) == 4 and bool(SDK_NAME.fullmatch(words[1])) and sdk_operand(words[2]) and sdk_operand(words[3])
+    if cmd == "swap":
+        return len(words) == 3 and bool(SDK_NAME.fullmatch(words[1])) and bool(SDK_NAME.fullmatch(words[2]))
     if cmd == "show":
         return len(words) == 2 and sdk_operand(words[1])
     return cmd in {"vars", "resetvars", "sdkhelp"} and len(words) == 1
@@ -69,9 +77,9 @@ def command_allowed(line):
     words = re.split(r" +", line.rstrip(" "))
     cmd = words[0]
     if cmd == "repeat":
-        return len(words) == 5 and sdk_integer(words[1]) and 1 <= int(words[1]) <= 32 and words[2] in SDK_MUTATION and sdk_simple(words[2:])
+        return len(words) >= 4 and sdk_integer(words[1]) and 1 <= int(words[1]) <= 64 and words[2] in SDK_MUTATION and sdk_simple(words[2:])
     if cmd == "when":
-        return len(words) >= 6 and sdk_operand(words[1]) and words[2] in SDK_COMPARE and sdk_operand(words[3]) and (words[4] in SDK_MUTATION or words[4] == "show") and sdk_simple(words[4:])
+        return len(words) >= 6 and sdk_operand(words[1]) and words[2] in SDK_COMPARE and sdk_operand(words[3]) and (words[4] in SDK_MUTATION or words[4] in {"show", "unsetvar"}) and sdk_simple(words[4:])
     if cmd in ALLOWED:
         return cmd == "echo" or len(words) == 1 or (cmd == "update" and words[1:] == ["status"])
     return sdk_simple(words)

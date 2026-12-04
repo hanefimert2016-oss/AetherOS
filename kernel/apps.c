@@ -33,6 +33,7 @@ extern void falcon_wifi_boot_report(char*,u32);
 #include "rtl8723be_native.h"
 #include "largefs.h"
 #include "media_format.h"
+#include "media_view.h"
 #include "mp4_mjpeg.h"
 #include "falco_source_buffer.h"
 #include "../boot/falcon_boot_abi.h"
@@ -44,6 +45,7 @@ extern struct falcon_boot_telemetry falcon_telemetry;
 #include "../workers/falco_adts.h"
 #ifdef FALCON_IMAGE_WORKER
 extern bool falco_mp3_isolated(const fm3_request*,const u8*,fm3_result*);
+extern bool falco_image_decode_isolated(const u8*,u32,u32*,u32*,u32*);
 extern bool falco_jpeg565_isolated(const u8*,u32,u8*,u32,u32);
 extern bool falco_avc_isolated(const favc_request*,const u8*,u8*);
 extern bool falco_aac_isolated(const faac_request*,const u8*,faac_result*);
@@ -502,6 +504,12 @@ static bool media_open_web_staged(void);
 #endif
 static void media_wallpaper_clear(void);
 static bool media_suffix(const char*,const char*);
+static bool media_is_image(const char*);
+static bool media_is_file(const char*);
+static void market_trim(i32,i32,const char*,i32,u32);
+#ifdef FALCON_QEMU_BROWSER_TEST
+static bool media_test_seed(void);
+#endif
 static void web_foreach_extra(void (*cb)(const char*,bool,u32,void*),void*);
 static char files_detail[128];
 #define FAPP_RUNNER_APP_ID 19  /* appended after original 19 builtin apps */
@@ -740,7 +748,7 @@ static void render_files(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
     gfx_rect(sx,wy+wh-36,ww-2*margin,1,PAL_HAIRLINE);
     char count[16];k_itoa(ctx.files,count,10);
     gfx_text(sx+4,wy+wh-26,count,PAL_ACCENT);
-    gfx_text(sx+35,wy+wh-26,"F4 Search | F6 Verify | F8 Video wallpaper",
+    gfx_text(sx+35,wy+wh-26,"Enter Open | F4 Search | F6 Verify | F8 Wallpaper",
         PAL_TEXT_DIM);
 }
 
@@ -1652,6 +1660,19 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
         if (ai >= 0) apps_open(ai);
         k_strcpy(out, "opening Heroic Launcher");
         return 0;
+    }
+#ifdef FALCON_QEMU_BROWSER_TEST
+    if(k_strcmp(cmd,"mediatest")==0&&argc==1){
+        bool ok=media_test_seed();sh_copy_bounded(out,cap,ok?"Local PNG and FVID test files created":"Media fixture creation failed");return ok?0:1;
+    }
+#endif
+    if(k_strcmp(cmd,"view")==0 || (k_strcmp(cmd,"video")==0&&argc>1)){
+        char path[SHFS_PATH];
+        if(argc!=2||!shfs_abs_from(shfs_cwd,argv[1],path,sizeof path)||!media_is_file(path)||
+           (k_strcmp(cmd,"view")==0&&!media_is_image(path))){
+            sh_copy_bounded(out,cap,"Usage: view <PNG/JPEG/WebP> or video <media file>");return 1;
+        }
+        bool ok=media_open_path(path,false);sh_copy_bounded(out,cap,files_action_status);return ok?0:1;
     }
     if (k_strcmp(cmd, "video") == 0) {
         i32 ai = sh_find_app_idx("Video");
@@ -4951,7 +4972,7 @@ static void chrome_input_key(i32 key){
             if(key==KEY_F6){k_strcpy(browser_status,lfs_exists(path)&&lfs_verify(path)?"Disk payload SHA-256 verified":"No verified LFS payload");return;}
             files_scope=3;files_root[0]=0;files_scroll=0;files_search_mode=false;files_filter_len=0;files_filter[0]=0;
             k_strcpy(files_selected,path);
-            if(media_suffix(path,".fvid")||media_suffix(path,".wav")||media_suffix(path,".mp3")||media_suffix(path,".mp4")||media_suffix(path,".aac")){(void)media_open_path(path,false);return;}
+            if(media_is_file(path)){(void)media_open_path(path,false);return;}
             files_prepare_pkg(path);apps_open(1);return;
         }
         i32 count=web_download_list(-1,0,0,0);
@@ -5353,7 +5374,16 @@ static char media_video_path[SHFS_PATH],media_audio_path[SHFS_PATH];
 static fvid_info media_video;static fwav_info media_audio;
 static u8 media_frame[FVID_MAX_W*FVID_MAX_H*2u],media_samples[96000],media_header[4096];
 static u32 media_frame_id=0xffffffffu,media_epoch,media_pause,media_audio_pos;
-static bool media_video_play,media_background,media_audio_play,media_audio_wait,media_mp3,mp3_decoded,media_mp4;
+static bool media_video_play,media_background,media_audio_play,media_audio_wait,media_mp3,mp3_decoded,media_mp4,media_loop;
+static char media_photo_path[SHFS_PATH];
+static u32 media_photo_w,media_photo_h,media_photo_zoom;
+#ifdef FALCON_IMAGE_WORKER
+static u8 media_photo_input[FI_INPUT_MAX];
+static u32 media_photo_pixels[FI_PIXELS];
+#endif
+#ifdef FALCON_QEMU_BROWSER_TEST
+static u32 media_report_frame=0xffffffffu;
+#endif
 #ifdef FALCON_IMAGE_WORKER
 static fmp4_movie mp4_movie;
 static fms_source mux_v,mux_a;
@@ -5373,12 +5403,16 @@ static bool media_aac;
 static u8 mp3_input[FM3_INPUT];
 #endif
 static i32 media_owner=-1;
-static const char*media_message="Open MP4 (MJPEG/AVC), AAC, MP3, WAV or FVID";
+static const char*media_message="Open photos, video or audio from Files";
+static void media_stop_current(void);
 static bool media_suffix(const char*p,const char*suf){
  if(!p||!suf)return false;i32 n=k_strlen(p),m=k_strlen(suf);if(n<m)return false;
- return k_strcmp(p+n-m,suf)==0;
+ for(i32 i=0;i<m;i++){char a=p[n-m+i],b=suf[i];if(a>='A'&&a<='Z')a=(char)(a+32);if(b>='A'&&b<='Z')b=(char)(b+32);if(a!=b)return false;}return true;
 }
+static bool media_is_image(const char*p){return media_suffix(p,".png")||media_suffix(p,".jpg")||media_suffix(p,".jpeg")||media_suffix(p,".webp");}
+static bool media_is_file(const char*p){return media_is_image(p)||media_suffix(p,".mp4")||media_suffix(p,".fvid")||media_suffix(p,".mp3")||media_suffix(p,".wav")||media_suffix(p,".aac");}
 static bool media_length(const char*p,u32*n){
+ if(!p||!n)return false;shfs_ent_t*f=shfs_lookup(p);if(f&&!f->is_dir&&f->len<SHFS_FBYTES){*n=f->len;return true;}
  if(web_media_size&&web_media_owner==SET.active_user&&!k_strcmp(p,web_media_path)){*n=web_media_size;return true;}
  for(u32 j=0;j<LFS_SLOTS;j++){char path[SHFS_PATH];u32 len;if(lfs_info(j,path,&len)&&!k_strcmp(path,p)){*n=len;return true;}}
  if(jfs_lookup_size(p,n))return *n<FH_RAW;
@@ -5386,6 +5420,7 @@ static bool media_length(const char*p,u32*n){
  return false;
 }
 static bool media_read(const char*p,u32 offset,u8*out,u32 n){
+ if(!p||!out)return false;shfs_ent_t*f=shfs_lookup(p);if(f&&!f->is_dir&&f->len<SHFS_FBYTES){if(offset>f->len||n>f->len-offset)return false;k_memcpy(out,f->data+offset,n);return true;}
  if(web_media_size&&web_media_owner==SET.active_user&&!k_strcmp(p,web_media_path)){
   if(offset>web_media_size||n>web_media_size-offset)return false;
   k_memcpy(out,web_media+web_media_at+offset,n);return true;
@@ -5444,8 +5479,7 @@ static bool media_open_web_staged(void){
     k_strcpy(browser_status,"No verified staged web media in this tab");return false;
  }
  if(audio_pcm_busy()){k_strcpy(browser_status,"Audio busy; try again after playback");return false;}
- media_video_play=media_audio_play=media_background=media_mp4=media_muxed=mux_wait=false;
- media_video_path[0]=media_audio_path[0]=0;
+ media_stop_current();
  fms_init(&mux_v,mux_v_bytes,sizeof mux_v_bytes,FMS_VIDEO);
  fms_init(&mux_a,mux_a_bytes,sizeof mux_a_bytes,FMS_AUDIO);
  if(!fms_append(&mux_v,v,vn)||!fms_append(&mux_a,a,an)||!fms_end(&mux_v)||!fms_end(&mux_a)){
@@ -5489,22 +5523,52 @@ static void mux_tick(void){
 }
 #endif
 static void media_wallpaper_clear(void){media_background=false;}
-void media_reset(void){
+static void media_stop_current(void){
 #ifdef FALCON_IMAGE_WORKER
- media_muxed=mux_wait=false;
+ media_muxed=mux_wait=media_aac=false;
 #endif
- web_media_size=0;web_media_owner=-1;web_media_path[0]=0;
- media_background=media_video_play=media_audio_play=media_audio_wait=media_mp3=mp3_decoded=media_mp4=false;
- media_video_path[0]=media_audio_path[0]=0;media_frame_id=0xffffffffu;media_owner=-1;
- media_message="Open MP4 (MJPEG/AVC), AAC, MP3, WAV or FVID";
+ media_background=media_video_play=media_audio_play=media_audio_wait=media_mp3=mp3_decoded=media_mp4=media_loop=false;
+ media_video_path[0]=media_audio_path[0]=media_photo_path[0]=0;
+ media_photo_w=media_photo_h=media_photo_zoom=0;media_frame_id=0xffffffffu;media_owner=-1;
+#ifdef FALCON_QEMU_BROWSER_TEST
+ media_report_frame=0xffffffffu;
+#endif
+ media_message="Open photos, video or audio from Files";
+}
+void media_reset(void){
+ media_stop_current();web_media_size=0;web_media_owner=-1;web_media_path[0]=0;
+#ifdef FALCON_IMAGE_WORKER
+ k_explicit_bzero(media_photo_pixels,sizeof media_photo_pixels);
+ k_explicit_bzero(media_photo_input,sizeof media_photo_input);
+#endif
 }
 static bool media_open_path(const char*p,bool wallpaper){
-#ifdef FALCON_IMAGE_WORKER
- media_muxed=mux_wait=false;
-#endif
- u32 len;if(!p||!media_length(p,&len)||!len){files_action_status="Media file missing or unsupported store";return false;}
+ u32 len;if(!p||!media_is_file(p)||!media_length(p,&len)||!len){files_action_status="Media file missing or unsupported store";return false;}
  u32 n=len<sizeof media_header?len:sizeof media_header;
  if(!media_read(p,0,media_header,n)){files_action_status="Media read failed";return false;}
+ if(media_is_image(p)){
+#ifdef FALCON_IMAGE_WORKER
+  if(wallpaper||len>FI_INPUT_MAX||!falco_image_signature(media_header,n)||!media_read(p,0,media_photo_input,len)){
+   files_action_status="Image must be PNG/JPEG/WebP, at most 128 KiB";return false;}
+  media_stop_current();
+  u32 w=0,h=0;
+  bool ok=falco_image_decode_isolated(media_photo_input,len,media_photo_pixels,&w,&h);
+  k_explicit_bzero(media_photo_input,len);
+  if(!ok||!w||!h||w>FI_DIM||h>FI_DIM){files_action_status="Image decoder rejected file (max 512x512)";return false;}
+  media_photo_w=w;media_photo_h=h;k_strcpy(media_photo_path,p);media_owner=SET.active_user;
+  media_message="PNG / JPEG / WebP | isolated decoder | Z zoom | R fit";
+  files_action_status="Native image viewer opened";apps_open(12);
+#ifdef FALCON_QEMU_BROWSER_TEST
+  if(!k_strcmp(p,"/home/falcon/mediatest.png")){
+   const char*t="\nMEDIA:PHOTO-OPEN\n";while(*t)outb(0xe9,(u8)*t++);
+  }
+#endif
+  return true;
+#else
+  files_action_status="Image decoder not included in this build";return false;
+#endif
+ }
+ media_stop_current();
  #ifdef FALCON_IMAGE_WORKER
  if(media_suffix(p,".mp4")){
   media_audio_play=false;media_video_play=false;media_background=false;media_video_path[0]=0;media_mp4=false;
@@ -5601,7 +5665,13 @@ static bool media_video_paint(i32 x,i32 y,i32 w,i32 h){
  if(media_muxed){if(!fms_at(&mux_v,mux_time(),&id))id=0;}
  else
 #endif
- {u32 t=media_video_play?pit_ms()-media_epoch:media_pause;id=(u32)(((u64)t*media_video.fps/1000u)%media_video.frames);}
+ {u32 t=media_video_play?pit_ms()-media_epoch:media_pause;
+  u32 duration=fmedia_duration(media_video.frames,media_video.fps);
+  bool loop=media_loop||media_background;
+  if(!duration)return false;
+  if(media_video_play&&!loop&&t>=duration){media_pause=duration;media_video_play=false;media_message="Video completed | Space replay";}
+  id=fmedia_frame(t,media_video.frames,media_video.fps,loop);
+ }
  if(id!=media_frame_id){
   bool ok;
 #ifdef FALCON_IMAGE_WORKER
@@ -5609,54 +5679,144 @@ static bool media_video_paint(i32 x,i32 y,i32 w,i32 h){
 #endif
   ok=media_read(media_video_path,FVID_HEADER+id*media_video.frame_bytes,media_frame,media_video.frame_bytes);
   if(!ok){
-    media_video_path[0]=0;media_background=false;media_message="Video frame read failed";return false;
+    media_video_play=media_background=false;media_video_path[0]=0;media_message="Video frame read failed";return false;
   }
   media_frame_id=id;
  }
- gfx_media_rgb565(media_frame,media_video.w,media_video.h,x,y,w,h);return true;
+ gfx_media_rgb565(media_frame,media_video.w,media_video.h,x,y,w,h);
+#ifdef FALCON_QEMU_BROWSER_TEST
+ if(media_report_frame!=id&&!k_strcmp(media_video_path,"/home/falcon/mediatest.fvid")){
+  media_report_frame=id;const char*t="\nMEDIA:FRAME ";while(*t)outb(0xe9,(u8)*t++);char b[16];k_itoa(id,b,10);for(u32 i=0;b[i];i++)outb(0xe9,(u8)b[i]);outb(0xe9,'\n');
+ }
+#endif
+ return true;
 }
 bool media_wallpaper_paint(void){return media_background&&media_video_paint(0,0,(i32)FB.width,(i32)FB.height);}
+static u32 media_silent_time(void){return media_video_play?pit_ms()-media_epoch:media_pause;}
 static void video_input_key(i32 key){
+ if(key=='o'||key=='O'){apps_open(1);return;}
+ if(key=='s'||key=='S'){media_stop_current();return;}
+ if(media_photo_path[0]){
+  if(key=='z'||key=='Z'||key==' ')media_photo_zoom=(media_photo_zoom+1u)%3u;
+  else if(key=='r'||key=='R')media_photo_zoom=0;
+  return;
+ }
 #ifdef FALCON_IMAGE_WORKER
  if(media_muxed){
   if(key==' '){media_video_play=!media_video_play;media_message=media_video_play?"Resuming synchronized media":"Pause after submitted PCM chunk";}
-  else if(key==KEY_LEFT||key==KEY_RIGHT)media_message="Seek not implemented for fragmented A/V";
+  else if(key==KEY_LEFT||key==KEY_RIGHT||key==KEY_HOME)media_message="Seek not implemented for fragmented A/V";
   return;
  }
 #endif
  if(key=='w'||key=='W'){if(media_video_path[0])media_background=!media_background;return;}
+ if(key=='l'||key=='L'){if(media_video_path[0]){media_loop=!media_loop;media_message=media_loop?"Video repeat enabled":"Video repeat disabled";}return;}
  if(key==' '){
-  if(media_video_path[0]){if(media_video_play)media_pause=pit_ms()-media_epoch;else media_epoch=pit_ms()-media_pause;media_video_play=!media_video_play;}
-  else if(media_audio_path[0]){if(media_audio_pos>=media_audio.bytes){media_audio_pos=0;
+  if(media_video_path[0]){
+   u32 duration=fmedia_duration(media_video.frames,media_video.fps);
+   if(media_video_play)media_pause=fmedia_position(media_silent_time(),duration,media_loop||media_background);
+   else{if(media_pause>=duration)media_pause=0;media_epoch=pit_ms()-media_pause;}
+   media_video_play=!media_video_play;
+   media_message=media_video_play?"Video playing":"Video paused";
+  }else if(media_audio_path[0]){if(media_audio_pos>=media_audio.bytes){media_audio_pos=0;
 #ifdef FALCON_IMAGE_WORKER
     if(media_mp3){mp3_decoded=false;k_memset(&mp3_request,0,sizeof mp3_request);mp3_request.magic=FM3_MAGIC;mp3_request.reset=1;}
+    if(media_aac)aac_preroll=0;
 #endif
     }media_audio_play=!media_audio_play;}
   return;
  }
- if(media_video_path[0]&&(key==KEY_LEFT||key==KEY_RIGHT)){
-  u32 t=media_video_play?pit_ms()-media_epoch:media_pause;
-  if(key==KEY_LEFT)t=t>1500u?t-1500u:0;else t+=1500u;
+ if(media_video_path[0]&&(key==KEY_LEFT||key==KEY_RIGHT||key==KEY_HOME)){
+  u32 duration=fmedia_duration(media_video.frames,media_video.fps);
+  u32 t=fmedia_position(media_silent_time(),duration,media_loop||media_background);
+  if(key==KEY_HOME)t=0;else if(key==KEY_LEFT)t=t>1500u?t-1500u:0;else t=duration-t<1500u?duration:t+1500u;
   media_pause=t;if(media_video_play)media_epoch=pit_ms()-t;
  }
 }
-static void render_video(i32 x,i32 y,i32 w,i32 h,u32 frame){
- (void)frame;gfx_rect(x,y,w,h,aero_dark()?0x152337u:0xedf4fcu);
- gfx_text_lg(x+20,y+18,"Falcon Media",aero_text());gfx_text(x+20,y+57,media_message,aero_dim());
- i32 vx=x+20,vy=y+86,vw=w-40,vh=h-166;
- if(vh>40&&vw>40){
-  gfx_round_rect(vx,vy,vw,vh,12,0x0d1118u);
-  if(media_video_path[0]){
-   i32 dw=vw,dh=(i32)((u64)vw*media_video.h/media_video.w);
-   if(dh>vh){dh=vh;dw=(i32)((u64)dh*media_video.w/media_video.h);}
-   (void)media_video_paint(vx+(vw-dw)/2,vy+(vh-dh)/2,dw,dh);
-  }else{
-   gfx_text_centered(x+w/2,vy+vh/2-12,media_audio_path[0]?(media_audio_play?"Audio playing":"Audio paused / completed"):"Open media from Downloads",0xffffffu);
+#ifdef FALCON_IMAGE_WORKER
+static void media_photo_paint(i32 x,i32 y,i32 w,i32 h){
+ fmedia_rect r;if(media_owner!=SET.active_user||!media_photo_path[0]||
+   !fmedia_geometry(media_photo_w,media_photo_h,x,y,w,h,media_photo_zoom,&r))return;
+ for(i32 yy=r.top;yy<r.bottom;yy++){
+  u32 sy=(u32)((u64)(yy-r.y)*media_photo_h/(u32)r.h);
+  for(i32 xx=r.left;xx<r.right;xx++){
+   u32 sx=(u32)((u64)(xx-r.x)*media_photo_w/(u32)r.w);
+   u32 color=media_photo_pixels[sy*media_photo_w+sx];u8 a=(u8)(color>>24);
+   if(a!=255)gfx_pixel(xx,yy,(((xx-x)/12+(yy-y)/12)&1)?0x263241u:0x425268u);
+   if(a==255)gfx_pixel(xx,yy,color&0xffffffu);else if(a)gfx_pixel_a(xx,yy,color&0xffffffu,a);
   }
  }
- gfx_text(x+20,y+h-64,media_video_path[0]?media_video_path:media_audio_path,aero_dim());
- gfx_text(x+20,y+h-40,"Space Play/Pause | Left/Right Seek | W Video wallpaper",aero_text());
 }
+#endif
+static void media_control(i32 x,i32 y,i32 w,const char*label,i32 key,bool*click,i32 mx,i32 my){
+ if(w<40)return;
+ bool hover=mx>=x&&mx<x+w&&my>=y&&my<y+30;
+ aero_card(x,y,w,30,7,hover);gfx_text_centered(x+w/2,y+8,label,aero_text());
+ if(*click&&hover){*click=false;(void)mouse_consume_click();video_input_key(key);}
+}
+static void render_video(i32 x,i32 y,i32 w,i32 h,u32 frame){
+ (void)frame;gfx_rect(x,y,w,h,aero_dark()?0x152337u:0xedf4fcu);
+ bool photo=media_photo_path[0]&&media_owner==SET.active_user;
+ gfx_text_lg(x+20,y+18,photo?"Falcon Photos":"Falcon Media",aero_text());
+ market_trim(x+20,y+57,media_message,(w-40)/8,aero_dim());
+ i32 vx=x+20,vy=y+86,vw=w-40,vh=h-207;
+ if(vh>40&&vw>40){
+  gfx_round_rect(vx,vy,vw,vh,12,0x0d1118u);
+#ifdef FALCON_IMAGE_WORKER
+  if(photo)media_photo_paint(vx,vy,vw,vh);
+  else
+#endif
+  if(media_video_path[0]&&media_video.w&&media_video.h){
+   fmedia_rect r;if(fmedia_geometry(media_video.w,media_video.h,vx,vy,vw,vh,0,&r))
+    (void)media_video_paint(r.x,r.y,r.w,r.h);
+  }else{
+   gfx_text_centered(x+w/2,vy+vh/2-12,media_audio_path[0]?(media_audio_play?"Audio playing":"Audio paused / completed"):"Open PNG, JPEG, WebP, MP4 or audio",0xffffffu);
+  }
+ }
+ i32 fy=y+h-111;
+ const char*path=photo?media_photo_path:media_video_path[0]?media_video_path:media_audio_path;
+ market_trim(x+20,fy,path,(w-40)/8,aero_dim());
+ char detail[96]="";char num[16];
+ if(photo){k_itoa(media_photo_w,num,10);k_strcat(detail,num);k_strcat(detail," x ");k_itoa(media_photo_h,num,10);k_strcat(detail,num);k_strcat(detail,media_photo_zoom==0?" | Fit":media_photo_zoom==1?" | 100%":" | 200%");}
+ else if(media_video_path[0]){
+  u32 elapsed=0,duration=0;
+#ifdef FALCON_IMAGE_WORKER
+  if(media_muxed){elapsed=(u32)(mux_time()/1000u);duration=(u32)(fms_us(&mux_v,mux_v.end_ticks)/1000u);}
+  else
+#endif
+  {duration=fmedia_duration(media_video.frames,media_video.fps);elapsed=fmedia_position(media_silent_time(),duration,media_loop||media_background);}
+  if(duration){gfx_round_rect(x+20,fy+20,w-40,7,3,aero_soft());i32 filled=(i32)((u64)(w-40)*(elapsed>duration?duration:elapsed)/duration);if(filled>0)gfx_round_rect(x+20,fy+20,filled,7,3,aero_accent());}
+  k_itoa(elapsed/1000u,num,10);k_strcat(detail,num);k_strcat(detail,"s / ");k_itoa(duration/1000u,num,10);k_strcat(detail,num);k_strcat(detail,media_video_play?"s | Playing":"s | Paused");
+ }else if(media_audio_path[0]){k_strcpy(detail,media_audio_play?"Audio playing":"Audio paused / completed");}
+ if(detail[0])gfx_text(x+20,fy+31,detail,aero_dim());
+ i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;bool click=wm_click_enabled();
+ i32 bw=(w-48)/5,by=y+h-49,bx=x+20;
+ media_control(bx,by,bw-5,"Files",'o',&click,mx,my);
+ media_control(bx+bw,by,bw-5,photo?"Zoom":(media_video_play||media_audio_play)?"Pause":"Play",photo?'z':' ',&click,mx,my);
+ media_control(bx+2*bw,by,bw-5,photo?"Fit":"-1.5s",photo?'r':KEY_LEFT,&click,mx,my);
+ media_control(bx+3*bw,by,bw-5,photo?"100/200%":"+1.5s",photo?'z':KEY_RIGHT,&click,mx,my);
+ media_control(bx+4*bw,by,bw-5,photo?"Clear":"Stop",'s',&click,mx,my);
+}
+#ifdef FALCON_QEMU_BROWSER_TEST
+#include "media_test_fixture.h"
+/* Actual binary local fixtures, never included in non-test builds. */
+static bool media_test_seed(void){
+ u32 a,b,c,d;
+ __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(1u),"c"(0u));
+ if(!(c&(1u<<31)))return false;
+ __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x40000000u),"c"(0u));
+ if(b!=0x54474354u||c!=0x43544743u||d!=0x47435447u)return false;
+ if(shfs_lookup("/home/falcon/mediatest.png")||shfs_lookup("/home/falcon/mediatest.fvid"))return false;
+ shfs_ent_t*f=shfs_open_w_abs("/home/falcon/mediatest.png",false);if(!f)return false;
+ k_memcpy(f->data,media_fixture_png,sizeof media_fixture_png);f->len=sizeof media_fixture_png;f->data[f->len]=0;
+ f=shfs_open_w_abs("/home/falcon/mediatest.fvid",false);if(!f)return false;
+ const u8 header[24]={'F','V','I','D','1',0,0,0,16,0,12,0,1,0,0,0,8,0,0,0,0,0,0,0};
+ const u16 colors[4]={0xf800u,0x07e0u,0x001fu,0xffe0u};
+ k_memcpy(f->data,header,sizeof header);
+ for(u32 j=0;j<8;j++)for(u32 k=0;k<16u*12u;k++){u32 p=24+(j*16u*12u+k)*2u;f->data[p]=(char)colors[j/2];f->data[p+1]=(char)(colors[j/2]>>8);}
+ f->len=24+8*16*12*2;f->data[f->len]=0;
+ const char*t="\nMEDIA:FIXTURES-READY\n";while(*t)outb(0xe9,(u8)*t++);return true;
+}
+#endif
 /* --- Heroic Launcher (Linux app bridge mock) ----------------------------- */
 static i32 heroic_sel = 0;
 static const char *HERO_GAMES[] = {
@@ -5915,7 +6075,7 @@ static void files_prepare_pkg(const char *path){
     shfs_ent_t *file=path&&path[0]?shfs_lookup(path):NULL;
     if(!path||!path[0]){files_action_status="Select a file first";return;}
     if(file&&file->is_dir){k_strcpy(files_root,path);files_scroll=0;files_selected[0]=0;files_filter[0]=0;files_filter_len=0;files_search_mode=false;files_action_status="Folder opened | Backspace: parent";return;}
-    if(media_suffix(path,".fvid")||media_suffix(path,".wav")||media_suffix(path,".mp3")||media_suffix(path,".mp4")||media_suffix(path,".aac")){(void)media_open_path(path,false);return;}
+    if(media_is_file(path)){(void)media_open_path(path,false);return;}
     if(!file||!market_validate_app_pkg(file->data,file->len)){
         if(lfs_exists(path)){files_action_status="Large disk file | F6 verifies SHA-256 | Not a native installer";return;}
         if(file){files_action_status="Stored file; not a native FalconOS installer";return;}
@@ -6514,7 +6674,7 @@ static void render_codedium(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame)
 {
     (void)frame;
     code_init();
-    section(wx,wy,"Codedium Studio","SDK 1.1 | 16 variables | 12 buttons | F8 Help");
+    section(wx,wy,"Codedium Studio","SDK 1.2 | 32 variables | 64 repeats | F8 Help");
     if(code_review_input&&!wm_passive_paint){
         i32 x=wx+24,y=wy+60,w=ww-48;
         gfx_round_rect(x,y,w,204,12,0x14243Bu);
@@ -6609,7 +6769,7 @@ static void render_fapp_runner(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
     gfx_round_rect(ix+13,wy+26,48,48,15,0x1DAE82u);
     gfx_text_lg_centered(ix+37,wy+33,"A",0xFFFFFFu);
     market_trim(ix+78,wy+25,fapp_running_title,(iw-100)/16,aero_text());
-    gfx_text(ix+78,wy+59,"FAPP/1  /  SDK 1.1",aero_dim());
+    gfx_text(ix+78,wy+59,"FAPP/1  /  SDK 1.2",aero_dim());
     i32 body_h=wh-169;
     if(body_h<122)body_h=122;
     aero_card(ix,wy+105,iw,body_h,15,false);
@@ -6802,7 +6962,7 @@ static app_def_t APPS[] = {
     { "Stats",      "system telemetry",    0xE53935, render_stats,    NULL,             icon_stats    },
     { "Calendar",   "real RTC month view", 0x3070FF, render_calendar, calendar_input_key, icon_calendar },
     { "Gallery",    "palette swatches",    0xC084FC, render_gallery,  NULL,             icon_gallery  },
-    { "Video",      "FVID / MP3 / PCM WAV player",     0x16B5A8, render_video,    video_input_key,  icon_video    },
+    { "Video",      "PNG/JPEG/WebP | MP4 / audio",     0x16B5A8, render_video,    video_input_key,  icon_video    },
     { "Falco",      "native web search",   0x2A66F5, render_falco,    falco_input_key,  icon_falco    },
     { "Browser",    "Native TLS 1.2 text web", 0x4285F4, render_browser, chrome_input_key, icon_browser },
     { "Heroic",     "linux game launcher", 0x6D5BFF, render_heroic,  heroic_input_key, icon_heroic   },
@@ -7079,6 +7239,21 @@ void apps_input_active(i32 key)
 
 /* Compute the active window's rect, taking the WM state into account.
  * Returns false when the rect is invalid (no active app).             */
+void apps_mouse_wheel(i32 delta){
+    if(!delta||wm_modal||active_app<0)return;
+    i32 wx,wy,ww,wh,mx,my;bool held;
+    if(!wm_window_rect(&wx,&wy,&ww,&wh))return;
+    mouse_get(&mx,&my,&held);(void)held;
+    if(mx<wx||mx>=wx+ww||my<wy+44||my>=wy+wh)return;
+    i32 key=delta<0?KEY_UP:KEY_DOWN;
+    i32 steps=delta<0?-delta:delta;if(steps>4)steps=4;steps*=3;
+    for(i32 i=0;i<steps;i++){
+        if(active_app==1&&!files_search_mode&&!setup_path[0])files_input_key(key);
+        else if(active_app==14&&!browser_busy)chrome_input_key(key);
+        else if(active_app==18&&!code_review_input)code_input_key(key);
+        else break;
+    }
+}
 static bool wm_window_rect(i32 *out_x, i32 *out_y, i32 *out_w, i32 *out_h)
 {
     if (active_app < 0) return false;

@@ -286,6 +286,8 @@ void mouse_inject_click(void);
 void mouse_drain(void);
 bool mouse_consume_right(void);
 bool mouse_consume_double(void);
+i32 mouse_consume_wheel(void);
+u8 mouse_button_mask(void);
 /* Driver telemetry — packet seen / dropped (desync or overflow) / clicks. */
 void mouse_stats(u32 *seen, u32 *dropped, u32 *clicks);
 
@@ -454,6 +456,7 @@ i32          apps_minimized(void);
 bool         apps_is_open(i32 app); /* any visible native window */
 void         apps_render_active(u32 frame);
 void         apps_input_active(i32 key);
+void         apps_mouse_wheel(i32 delta);
 void         hw_probe_summary(char *dst, i32 cap);
 void         apps_pkg_on_install(i32 catalog_idx);
 void         apps_pkg_on_remove(i32 catalog_idx);

@@ -7,21 +7,26 @@ const HEADERS={"cache-control":"no-store","x-content-type-options":"nosniff","re
 function json(status,body){return new Response(JSON.stringify(body),{status,headers:{...HEADERS,"content-type":"application/json; charset=utf-8"}});}
 function hex(bytes){return [...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,"0")).join("");}
 async function sha(data){return hex(await crypto.subtle.digest("SHA-256",typeof data==="string"?new TextEncoder().encode(data):data));}
-const SDK_MUTATION=new Set(["let","add","sub","mul","div","mod"]);
+const SDK_BINARY=new Set(["let","add","sub","mul","div","mod","min","max"]);
+const SDK_UNARY=new Set(["abs","neg","inc","dec"]);
+const SDK_MUTATION=new Set([...SDK_BINARY,...SDK_UNARY,"clamp","swap"]);
 const SDK_COMPARE=new Set(["eq","ne","lt","le","gt","ge"]);
 const SDK_NAME=/^[a-z][a-z0-9_]{0,15}$/;
 function sdkInteger(s){return typeof s==="string"&&/^-?[0-9]+$/.test(s)&&Number(s)>=-2147483648&&Number(s)<=2147483647;}
 function sdkOperand(s){return sdkInteger(s)||typeof s==="string"&&s.startsWith("@")&&SDK_NAME.test(s.slice(1));}
 function sdkSimple(w){
-  if(SDK_MUTATION.has(w[0]))return w.length===3&&SDK_NAME.test(w[1])&&sdkOperand(w[2]);
+  if(SDK_BINARY.has(w[0]))return w.length===3&&SDK_NAME.test(w[1])&&sdkOperand(w[2]);
+  if(SDK_UNARY.has(w[0])||w[0]==="unsetvar")return w.length===2&&SDK_NAME.test(w[1]);
+  if(w[0]==="clamp")return w.length===4&&SDK_NAME.test(w[1])&&sdkOperand(w[2])&&sdkOperand(w[3]);
+  if(w[0]==="swap")return w.length===3&&SDK_NAME.test(w[1])&&SDK_NAME.test(w[2]);
   if(w[0]==="show")return w.length===2&&sdkOperand(w[1]);
   return ["vars","resetvars","sdkhelp"].includes(w[0])&&w.length===1;
 }
 function allowed(line){
   if(!line||line.length>180||/[^\x20-\x7e]|[;|<>$\\\x60&]/.test(line))return false;
   const [cmd,...args]=line.trimEnd().split(/ +/);
-  if(cmd==="repeat")return args.length===4&&sdkInteger(args[0])&&Number(args[0])>=1&&Number(args[0])<=32&&SDK_MUTATION.has(args[1])&&sdkSimple(args.slice(1));
-  if(cmd==="when")return args.length>=5&&sdkOperand(args[0])&&SDK_COMPARE.has(args[1])&&sdkOperand(args[2])&&(SDK_MUTATION.has(args[3])||args[3]==="show")&&sdkSimple(args.slice(3));
+  if(cmd==="repeat")return args.length>=3&&sdkInteger(args[0])&&Number(args[0])>=1&&Number(args[0])<=64&&SDK_MUTATION.has(args[1])&&sdkSimple(args.slice(1));
+  if(cmd==="when")return args.length>=5&&sdkOperand(args[0])&&SDK_COMPARE.has(args[1])&&sdkOperand(args[2])&&(SDK_MUTATION.has(args[3])||args[3]==="show"||args[3]==="unsetvar")&&sdkSimple(args.slice(3));
   if(COMMANDS.has(cmd))return cmd==="echo"||cmd==="update"&&(args.length===0||args.length===1&&args[0]==="status")||args.length===0;
   return sdkSimple([cmd,...args]);
 }

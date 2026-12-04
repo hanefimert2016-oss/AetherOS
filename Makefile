@@ -216,6 +216,7 @@ $(BUILD)/rtl8723be_firmware.inc: firmware/rtl8723befw_36.bin tools/embed_rtl8723
 	python3 tools/embed_rtl8723be_fw.py $< $@
 $(BUILD)/kernel/main.o $(BUILD)/kernel/mmap.o: boot/falcon_boot_abi.h
 $(BUILD)/kernel/apps.o $(BUILD)/kernel/fapp_policy.o: kernel/fapp_sdk.h
+$(BUILD)/kernel/apps.o: kernel/media_view.h kernel/media_test_fixture.h
 $(BUILD)/drivers/rtl8723be_native.o: drivers/rtl8723be_bsd_tables.inc
 $(BUILD)/drivers/rtl8723be_firmware.o: $(BUILD)/rtl8723be_firmware.inc
 $(BUILD)/drivers/rtl8723be_firmware.o: CFLAGS += -I$(BUILD)

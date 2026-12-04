@@ -21,8 +21,17 @@ static bool mac_load(void){
 }
 bool e1000e_init(void){
  if(ready)return true;if(poisoned)return false;
- u32 a,bar=0x18;legacy82540=false;
- if(!qp_find(0x10d38086u,0x020000u,&a)){if(!qp_find(0x100e8086u,0x020000u,&a))return false;legacy82540=true;bar=0x14;}
+ u32 a,bar=0x18;legacy82540=false;const char*model="82574L";
+ if(!qp_find(0x10d38086u,0x020000u,&a)){
+   /* QEMU legacy 8254x emulations share the indirect I/O interface.
+    * Physical DMA remains denied by qp_find. */
+   if(qp_find(0x100e8086u,0x020000u,&a))model="82540EM";
+   else if(qp_find(0x100c8086u,0x020000u,&a))model="82544GC";
+   else if(qp_find(0x100f8086u,0x020000u,&a))model="82545EM";
+   else return false;
+   legacy82540=true;bar=0x14;
+ }
+ qp_log("\nE1000:MODEL ");qp_log(model);qp_log("\n");
  qp_log(legacy82540?"\nE1000-82540:BDF ":"\nE1000E:BDF ");qp_hex(a);qp_log(" IO BAR ");qp_hex(qp_cfg(a,bar));qp_log("\n");
  if(!qp_iobar(a,bar,32,&port)){qp_log("E1000E:IO BAR rejected\n");return false;}
  if(!qp_dma32((const void*)rx,sizeof rx,128)||!qp_dma32((const void*)tx,sizeof tx,128)||
