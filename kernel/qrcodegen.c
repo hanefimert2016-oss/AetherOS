@@ -26,6 +26,7 @@
 #define assert(x) ((void)0)
 #define SIZE_MAX ((size_t)-1)
 #define INT16_MAX 32767
+#define LONG_MAX __LONG_MAX__
 #define memcpy(d,s,n) k_memcpy((d),(s),(u32)(n))
 #define memset(d,v,n) k_memset((d),(u8)(v),(u32)(n))
 #define strlen(s) ((size_t)k_strlen(s))
