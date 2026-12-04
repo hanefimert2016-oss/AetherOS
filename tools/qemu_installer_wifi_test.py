@@ -404,7 +404,9 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False,media_test=Fa
                 keys.append({"type":"qcode","data":qcode})
                 command(monitor,"send-key",{"keys":keys,"hold-time":80});time.sleep(.10)
             offset=len(debug.read_bytes());send_enter(monitor)
-            deadline=time.monotonic()+300
+            # Heavy public sites can take several minutes under TCG.
+            # Keep all existing DOM, pixels, errors and cache assertions.
+            deadline=time.monotonic()+480
             while time.monotonic()<deadline:
                 raw=debug.read_bytes()[offset:].decode("ascii",errors="replace")
                 match=re.search(r"FALCO:HEAVY nodes=(\d+) limits=(\d+) main=(\d+) node=(\d+) depth=(\d+) css=(\d+) script=(\d+) resource=(\d+) css_failed=(\d+) js_failed=(\d+) modules=(\d+) module_loaded=(\d+) module_dependencies=(\d+)",raw)

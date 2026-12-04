@@ -1,0 +1,49 @@
+name: Deploy verified CodeDium review relay
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: falconos-publish-relay-production
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate relay and package policy
+        run: |
+          node --test services/publish-relay/worker.test.mjs
+          python3 -m unittest discover -s tests -p test_codedium_sdk.py -v
+      - name: Validate existing production bindings
+        working-directory: services/publish-relay
+        env:
+          CF_ACCOUNT: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          D1_ID: ${{ vars.FALCON_PUBLISH_D1_ID }}
+          SITE_KEY: ${{ vars.FALCON_TURNSTILE_SITE_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os,re
+          from pathlib import Path
+          if not os.environ.get("CF_TOKEN") or not re.fullmatch(r"[0-9a-f]{32}",os.environ.get("CF_ACCOUNT","")):
+              raise SystemExit("Missing protected Cloudflare deployment credentials")
+          d=os.environ.get("D1_ID","")
+          k=os.environ.get("SITE_KEY","")
+          if not re.fullmatch(r"[0-9a-fA-F-]{36}",d) or not re.fullmatch(r"[A-Za-z0-9_-]{10,100}",k):
+              raise SystemExit("Configure existing D1 binding and public Turnstile key")
+          p=Path("wrangler.toml")
+          p.write_text(p.read_text().replace("REPLACE_WITH_D1_DATABASE_ID",d).replace("REPLACE_WITH_PUBLIC_SITE_KEY",k))
+          PY
+      - name: Deploy existing Worker without creating review submissions
+        working-directory: services/publish-relay
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          npx --yes wrangler@4 deploy --keep-vars
+          curl --fail --silent --show-error --retry 3 https://publish.falconos.tech/ | grep -F 'FalconOS application review'

@@ -27,5 +27,22 @@ int main(void){
  fui_layout a=fui_grid(800,300,false),b=fui_grid(380,120,false),c=fui_grid(800,300,true);
  assert(a.cols==2&&a.rows==3&&a.per_page==6&&a.cell_w==394);
  assert(b.cols==1&&b.per_page==1&&b.cell_h==108&&c.cols==1);
- puts("PASS shared UI grammar, live variable binding, progress clamping, responsive layout and quotas");return 0;
+ fui_spec extra={0};fsdk_state input={0};
+ assert(add(&extra,"#ui:input=Name|name")==1);
+ assert(add(&extra,"#ui:input=Duplicate|name")==-1);
+ assert(add(&extra,"#ui:draw=rect|10|10|80|40|teal")==1&&!fui_complete(&extra));
+ assert(add(&extra,"#ui:canvas=Diagram")==1&&fui_complete(&extra));
+ assert(add(&extra,"#ui:draw=line|0|0|100|100|blue")==1);
+ assert(add(&extra,"#ui:draw=rect|90|90|20|20|rose")==-1);
+ assert(add(&extra,"#ui:draw=line|-1|0|100|100|blue")==-1);
+ assert(fui_bind(&extra,&input));
+ assert(fsdk_text_edit(&input.fields[0],'A')&&fsdk_text_edit(&input.fields[0],';')&&fsdk_text_edit(&input.fields[0],8));
+ assert(fsdk_exec(&input,"textlen length name",19,0)==1);
+ assert(fsdk_value(&input,(fsdk_word){"@length",7},&v)&&v==1);
+ assert(fsdk_exec(&input,"textclear name",14,0)==1&&input.fields[0].length==0);
+ for(u32 i=0;i<64;i++)assert(fsdk_text_edit(&input.fields[0],'x'));
+ assert(!fsdk_text_edit(&input.fields[0],'y'));
+ assert(fsdk_exec(&input,"textlen length name",19,0)==1&&fsdk_value(&input,(fsdk_word){"@length",7},&v)&&v==64);
+ assert(fsdk_exec(&input,"textclear missing",17,0)==-1);
+ puts("PASS UI input isolation, bounded text, canvas coordinates and previous layout");return 0;
 }

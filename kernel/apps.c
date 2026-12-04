@@ -25,6 +25,7 @@ extern void falcon_wifi_boot_report(char*,u32);
 #include "shfs.h"
 #include "fapp_sdk.h"
 #include "fapp_ui.h"
+#include "fapp_designer.h"
 #include "falco_theme.h"
 #include "falco_html_text.h"
 #include "falco_miniweb.h"
@@ -524,7 +525,7 @@ typedef struct {
     char heading[70],description[164];
     fsdk_state sdk;
     fui_spec ui;
-    i32 ui_page,widget_cursor,result_cursor,action_status;
+    i32 ui_page,widget_cursor,result_cursor,action_status,input_focus;
 } fapp_context_t;
 static fapp_context_t FAPP_CONTEXTS[49];
 static fapp_context_t *FAPP_CTX=&FAPP_CONTEXTS[0];
@@ -5974,9 +5975,9 @@ static void fapp_gui_reset(void){
     fapp_button_count=0;fapp_button_selected=0;fapp_gui_custom=false;
     fapp_gui_heading[0]=0;fapp_gui_description[0]=0;
     k_memset(fapp_buttons,0,sizeof fapp_buttons);
-    fsdk_reset(&FAPP_CTX->sdk);
+    k_memset(&FAPP_CTX->sdk,0,sizeof FAPP_CTX->sdk);
     k_memset(&FAPP_CTX->ui,0,sizeof FAPP_CTX->ui);
-    FAPP_CTX->ui_page=FAPP_CTX->widget_cursor=FAPP_CTX->result_cursor=FAPP_CTX->action_status=0;
+    FAPP_CTX->ui_page=FAPP_CTX->widget_cursor=FAPP_CTX->result_cursor=FAPP_CTX->action_status=0;FAPP_CTX->input_focus=-1;
 }
 static bool fapp_gui_field(const char *start,i32 length,char *dest,i32 capacity){
     if(length<=0||length>=capacity)return false;
@@ -6032,7 +6033,7 @@ static bool fapp_gui_parse(const char *script){
         }
         line=*end?end+1:end;
     }
-    return true;
+    return fui_bind(&FAPP_CTX->ui,&FAPP_CTX->sdk);
 }
 /* SDK arithmetic is interpreted before the limited shell allowlist.
  * No variable can become a shell command or change the global shell state. */
@@ -6059,6 +6060,7 @@ static void fapp_gui_run_action(i32 index){
     if(!market_line_allowed(command,(i32)k_strlen(command)))return;
     term_init();
     term_push("FalconOS FAPP/1: user-initiated button");
+    FAPP_CTX->input_focus=-1;
     FAPP_CTX->action_status=fapp_command(command,&FAPP_CTX->sdk)?1:-1;
     FAPP_CTX->result_cursor=0;
 #ifdef FALCON_QEMU_BROWSER_TEST
@@ -6075,7 +6077,17 @@ static void fapp_gui_run_action(i32 index){
 }
 static void fapp_gui_input(i32 key){
     if(fui_active(&FAPP_CTX->ui)){
-        if(key==KEY_TAB){FAPP_CTX->ui_page=(FAPP_CTX->ui_page+1)%3;return;}
+        if(FAPP_CTX->input_focus>=0&&FAPP_CTX->input_focus<(i32)FSDK_TEXT_FIELDS){
+            if(key==KEY_ENTER||key==KEY_TAB||key==KEY_ESC){FAPP_CTX->input_focus=-1;return;}
+            if(!(kbd_mod_state()&KMOD_CTRL))fsdk_text_edit(&FAPP_CTX->sdk.fields[FAPP_CTX->input_focus],key==KEY_BACKSPACE?8:key);
+            return;
+        }
+        if(key==KEY_F4&&FAPP_CTX->ui_page==0&&FAPP_CTX->ui.count){
+            fui_widget*w=&FAPP_CTX->ui.widgets[FAPP_CTX->widget_cursor];
+            if(w->kind==FUI_INPUT)FAPP_CTX->input_focus=fsdk_text_find(&FAPP_CTX->sdk,(fsdk_word){w->operand,(u32)k_strlen(w->operand)});
+            return;
+        }
+        if(key==KEY_TAB){FAPP_CTX->input_focus=-1;FAPP_CTX->ui_page=(FAPP_CTX->ui_page+1)%3;return;}
         if(FAPP_CTX->ui_page==0){
             i32 n=FAPP_CTX->ui.count;
             if(n&&key==KEY_DOWN)FAPP_CTX->widget_cursor=(FAPP_CTX->widget_cursor+1)%n;
@@ -6456,14 +6468,15 @@ static void render_market(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame)
 #endif
 }
 /* ---- Codedium: native editable FAPP/1 source, file save and script preview --- */
-#define CODE_CAP 4096
+#define CODE_CAP (FAPP_PACKAGE_MAX+1u)
 static char code_text[CODE_CAP];
 static i32 code_len, code_cursor;
-static bool code_ready,code_dirty,code_publish_armed,code_template_armed;
+static bool code_ready,code_dirty,code_publish_armed,code_template_armed,code_design_mode;
+static i32 code_drag=-1,code_design_selected,code_design_offset;
 static bool code_review_input;
 static char code_review_token[256];
 static u32 code_review_len;
-static void code_review_wipe(void){k_explicit_bzero(code_review_token,sizeof code_review_token);code_review_len=0;code_review_input=false;}
+static void code_review_wipe(void){k_explicit_bzero(code_review_token,sizeof code_review_token);code_review_len=0;code_review_input=false;code_drag=-1;}
 /* Accept the 32-hex suffix as well as the canonical fp_ token. This
  * avoids the need to type an underscore on unusual keyboard layouts. */
 static bool code_review_normalize(void){
@@ -6506,7 +6519,7 @@ static void code_init(void)
     shfs_ent_t *file = shfs_lookup("/home/falcon/Desktop/project.fsh");
     const char *sample = "# app-id: codedium-demo\n# app-name: Codedium Demo\n# app-version: 1.0.0\n# app-summary: Built inside FalconOS\nclear\necho Hello from Codedium\nuname\n";
     const char *source = (file && !file->is_dir) ? file->data : sample;
-    i32 disklen = codedium_project_load(code_text, CODE_CAP);
+    i32 disklen = (file&&!file->is_dir&&file->len)?0:codedium_project_load(code_text, CODE_CAP);
     if (disklen > 0) source = code_text;
     i32 n = k_strlen(source);
     if (n >= CODE_CAP) n = CODE_CAP - 1;
@@ -6524,15 +6537,17 @@ static void code_save(void)
     k_memcpy(file->data, code_text, code_len + 1);
     file->len = code_len;
     code_dirty=false;
-    code_status = codedium_project_save(code_text, code_len)
-        ? "Saved project to RAM and safe FalconOS disk"
-        : "Saved in RAM only (no safe disk selected)";
+    bool durable=code_len>4095?pfs_extended()&&pfs_flush_all():codedium_project_save(code_text,code_len);
+    if(durable&&pfs_mounted())durable=pfs_flush_all();
+    code_status=durable?"Saved project to RAM and safe FalconOS disk":"Saved in RAM only (disk capacity or mount unavailable)";
 }
 static void code_run(void)
 {
     /* Preview has its own variables; validate every line before executing. */
     if(!fapp_ui_validate(code_text,(u32)code_len)){code_status="Invalid GUI directive";return;}
-    fsdk_state preview={0};
+    fsdk_state preview={0};fui_spec ui={0};
+    for(i32 at=0;at<code_len;){i32 end=at;while(end<code_len&&code_text[end]!='\n')end++;if(fui_parse(&ui,code_text+at,(u32)(end-at))<0){code_status="Invalid GUI directive";return;}at=end<code_len?end+1:end;}
+    if(!fui_bind(&ui,&preview)){code_status="Invalid input bindings";return;}
     for(i32 pass=0;pass<2;pass++){
         if(pass==1)term_init();
         for(i32 at=0;at<code_len;){
@@ -6561,7 +6576,7 @@ static bool code_export(void)
     u32 bytes=0;
     if (!codedium_build_pkg(code_text,(u32)code_len,pkg,
                             sizeof pkg,&bytes)) {
-        code_status = "Export failed: check # app-* metadata, commands or 4 KiB limit";
+        code_status = "Export failed: check metadata, commands or 8 KiB limit";
 #ifdef FALCON_QEMU_BROWSER_TEST
         {const char*tag="\nCODEDIUM:EXPORT-INVALID\n";while(*tag)outb(0xe9,(u8)*tag++);}
 #endif
@@ -6621,10 +6636,51 @@ static void code_load_template(void){
     {const char*t="\nCODEDIUM:TEMPLATE-LOADED\n";while(*t)outb(0xe9,(u8)*t++);}
 #endif
 }
+static const char*const designer_parts[]={"#ui:card=Value|0","#ui:progress=Progress|25|100","#ui:note=Information","#ui:canvas=Diagram\n#ui:draw=rect|10|10|80|40|teal"};
+static void code_design_insert(i32 kind){
+    if(kind<0||kind>4)return;
+    fdesign_span items[FUI_WIDGETS];u32 count=fdesign_scan(code_text,(u32)code_len,items,FUI_WIDGETS);
+    if(count>=FUI_WIDGETS){code_status="Designer: 8-widget limit";return;}
+    char input[80];const char*part;
+    if(kind==4){
+        /* Select a fresh field name from the actual parsed UI spec. */
+        fui_spec u={0};fsdk_state fields={0};
+        for(i32 a=0;a<code_len;){i32 b=a;while(b<code_len&&code_text[b]!='\n')b++;if(fui_parse(&u,code_text+a,(u32)(b-a))<0){code_status="Fix invalid UI directives first";return;}a=b<code_len?b+1:b;}
+        if(!fui_bind(&u,&fields)||u.inputs>=FSDK_TEXT_FIELDS){code_status="Input field limit";return;}
+        char name[16]="field0";bool found=false;
+        for(i32 i=0;i<10;i++){name[5]=(char)('0'+i);if(fsdk_text_find(&fields,(fsdk_word){name,6})<0){found=true;break;}}
+        if(!found)return;
+        k_strcpy(input,"#ui:input=Text|");k_strcat(input,name);part=input;
+    }else part=designer_parts[kind];
+    i32 n=k_strlen(part),extra=code_len&&code_text[code_len-1]!='\n';
+    if(code_len+n+extra+1>=(i32)CODE_CAP){code_status="Source capacity reached";return;}
+    static char next[CODE_CAP];i32 end=code_len;k_memcpy(next,code_text,(u32)end);
+    if(extra)next[end++]='\n';k_memcpy(next+end,part,(u32)n);end+=n;next[end++]='\n';next[end]=0;
+    if(!fapp_ui_validate(next,(u32)end)){code_status="Component rejected (duplicate or invalid layout)";return;}
+    code_checkpoint();k_memcpy(code_text,next,(u32)end+1);code_cursor=code_len=end;code_dirty=true;
+    code_design_selected=(i32)count;code_status="Component inserted | F9 previews";
+}
+static void code_design_swap(i32 from,i32 to){
+    static char next[CODE_CAP];
+    if(from<0||to<0||!fdesign_swap(code_text,(u32)code_len,next,sizeof next,(u32)from,(u32)to))return;
+    if(!fapp_ui_validate(next,(u32)code_len)){code_status="Reorder rejected";return;}
+    code_checkpoint();k_memcpy(code_text,next,(u32)code_len+1);code_cursor=code_len;code_dirty=true;
+    code_design_selected=to;code_status="Layout reordered | Ctrl+Z undo";
+}
 static void code_input_key(i32 key)
 {
     code_init();
     if(key!=KEY_F11)code_template_armed=false;
+    if(!code_review_input&&key==KEY_F12){code_design_mode=!code_design_mode;code_drag=-1;return;}
+    if(code_design_mode&&!code_review_input){
+        if(key==KEY_ESC){code_design_mode=false;code_drag=-1;return;}
+        if(key==KEY_F9){code_preview_gui();return;}
+        if(key>='1'&&key<='5'){code_design_insert(key-'1');return;}
+        fdesign_span items[FUI_WIDGETS];i32 count=(i32)fdesign_scan(code_text,(u32)code_len,items,FUI_WIDGETS);
+        if(key==KEY_UP&&code_design_selected>0){if(kbd_mod_state()&KMOD_CTRL)code_design_swap(code_design_selected,code_design_selected-1);else code_design_selected--;return;}
+        if(key==KEY_DOWN&&code_design_selected+1<count){if(kbd_mod_state()&KMOD_CTRL)code_design_swap(code_design_selected,code_design_selected+1);else code_design_selected++;return;}
+        if(!((kbd_mod_state()&KMOD_CTRL)&&(key=='z'||key=='Z'||key=='y'||key=='Y')))return;
+    }
     if(code_review_input){
         if(key==KEY_ESC){code_review_wipe();code_status="Review cancelled";return;}
         if(key==KEY_BACKSPACE){if(code_review_len)code_review_token[--code_review_len]=0;return;}
@@ -6752,11 +6808,53 @@ static void code_input_key(i32 key)
         code_text[code_cursor++] = c; code_len++; code_dirty=true;
     }
 }
+static void code_design_render(i32 x,i32 y,i32 w,i32 h){
+    i32 left=x+20,top=y+89,side=w>=640?200:140,wide=w-side-60;
+    if(wide<100||h<230)return;
+    gfx_text(left,y+50,"COMPONENTS",aero_text());
+    gfx_text(left+side+20,y+50,"LAYOUT - drag to reorder",aero_text());
+    i32 mx,my;bool held;mouse_get(&mx,&my,&held);bool click=wm_click_enabled();
+    const char*labels[]={"1  Numeric card","2  Progress","3  Note","4  Canvas","5  Text input"};
+    for(i32 i=0;i<5;i++){
+        i32 yy=top+i*38;bool hot=mx>=left&&mx<left+side&&my>=yy&&my<yy+32;
+        if(yy+32>y+h-48)break;
+        aero_card(left,yy,side,32,7,hot);
+        market_trim(left+10,yy+8,labels[i],(side-20)/8,aero_text());
+        if(hot&&click){(void)mouse_consume_click();click=false;code_design_insert(i);}
+    }
+    fdesign_span items[FUI_WIDGETS];i32 count=(i32)fdesign_scan(code_text,(u32)code_len,items,FUI_WIDGETS);
+    i32 visible=(h-145)/44;if(visible<1)visible=1;if(visible>(i32)FUI_WIDGETS)visible=FUI_WIDGETS;
+    if(code_design_selected>=count)code_design_selected=count?count-1:0;
+    if(code_design_selected<code_design_offset)code_design_offset=code_design_selected;
+    if(code_design_selected>=code_design_offset+visible)code_design_offset=code_design_selected-visible+1;
+    if(code_design_offset<0)code_design_offset=0;
+    i32 bx=left+side+20,over=-1;
+    for(i32 i=code_design_offset;i<count&&i<code_design_offset+visible;i++){
+        i32 yy=top+(i-code_design_offset)*44;
+        bool hot=mx>=bx&&mx<bx+wide&&my>=yy&&my<yy+38;
+        if(hot)over=i;
+        aero_card(bx,yy,wide,38,8,i==code_design_selected||hot);
+        gfx_text(bx+9,yy+11,"::",aero_accent());
+        char line[184];u32 n=items[i].end-items[i].start;if(n>=sizeof line)n=sizeof line-1;
+        k_memcpy(line,code_text+items[i].start,n);line[n]=0;
+        market_trim(bx+32,yy+11,line,(wide-44)/8,aero_text());
+        if(hot&&click){(void)mouse_consume_click();click=false;code_design_selected=i;code_drag=i;}
+    }
+    if(code_drag>=0){
+        if(wm_passive_paint||wm_modal){/* Passive painting must never mutate source. */}
+        else if(!held){i32 from=code_drag;code_drag=-1;if(over>=0&&over!=from)code_design_swap(from,over);}
+        else if(over>=0)gfx_round_outline(bx,top+(over-code_design_offset)*44,wide,38,8,aero_accent());
+    }
+    if(!count)market_trim(bx+8,top+12,"Choose a component on the left",(wide-16)/8,aero_dim());
+    market_trim(left,y+h-42,code_status,(w-40)/8,aero_text());
+    market_trim(left,y+h-21,"F12 Code | F9 Preview | Ctrl+Up/Down reorder | Ctrl+Z undo",(w-40)/8,aero_dim());
+}
 static void render_codedium(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame)
 {
     (void)frame;
     code_init();
-    section(wx,wy,"Codedium Studio","SDK 1.3 | Live GUI designer | F9 Preview");
+    section(wx,wy,"Codedium Studio","SDK 1.4 | F9 Preview | F12 Designer");
+    if(code_design_mode&&!code_review_input){code_design_render(wx,wy,ww,wh);return;}
     if(code_review_input&&!wm_passive_paint){
         i32 x=wx+24,y=wy+60,w=ww-48;
         gfx_round_rect(x,y,w,204,12,0x14243Bu);
@@ -6871,6 +6969,35 @@ static void fapp_modern_widget(const fui_widget*w,i32 x,i32 y,i32 width,i32 heig
     gfx_round_rect(x+8,y+12,3,height-24,1,c.accent);
     i32 v=0;bool known=fui_value(&FAPP_CTX->sdk,w,&v);
     char num[16];
+    if(w->kind==FUI_INPUT){
+        i32 idx=fsdk_text_find(&FAPP_CTX->sdk,(fsdk_word){w->operand,(u32)k_strlen(w->operand)});
+        market_trim(x+21,y+8,w->label,(width-36)/8,c.muted);
+        gfx_round_rect(x+20,y+28,width-34,height-36,6,c.sub);
+        bool focus=idx>=0&&FAPP_CTX->input_focus==idx;
+        if(focus)gfx_round_outline(x+20,y+28,width-34,height-36,6,c.accent);
+        const char*value=idx>=0?FAPP_CTX->sdk.fields[idx].text:"";
+        u32 n=(u32)k_strlen(value);i32 cap=(width-48)/8;
+        if(cap<1)cap=1;
+        if(n>(u32)cap&&focus)value+=n-(u32)cap;
+        market_trim(x+27,y+35,*value?value:"Click or F4 to type",cap,*value?c.text:c.muted);
+        return;
+    }
+    if(w->kind==FUI_CANVAS){
+        market_trim(x+21,y+7,w->label,(width-36)/8,c.muted);
+        i32 bx=x+21,by=y+28,bw=width-36,bh=height-37;
+        if(bw<2||bh<2)return;
+        gfx_rect(bx,by,bw,bh,c.sub);
+        const u32 colors[]={0x58A6FFu,0x2DD4BFu,0xC4A2FFu,0xFBBF24u,0xFB8AA8u,0xFFFFFFu,0x8795A1u};
+        for(u32 i=0;i<FAPP_CTX->ui.shape_count;i++){
+            const fui_shape*d=&FAPP_CTX->ui.shapes[i];if(!d->color||d->color>7)continue;
+            i32 x0=bx+d->x*(bw-1)/100,y0=by+d->y*(bh-1)/100;
+            if(d->kind==1){
+                i32 x1=bx+(d->x+d->a)*bw/100,y1=by+(d->y+d->b)*bh/100;
+                if(x1>x0&&y1>y0)gfx_rect(x0,y0,x1-x0,y1-y0,colors[d->color-1]);
+            }else gfx_line(x0,y0,bx+d->a*(bw-1)/100,by+d->b*(bh-1)/100,colors[d->color-1]);
+        }
+        return;
+    }
     if(w->kind==FUI_NOTE){
         gfx_text(x+21,y+8,"NOTE",c.muted);
         market_trim(x+21,y+30,w->label,(width-36)/8,c.text);return;
@@ -6910,7 +7037,7 @@ static void render_fapp_modern(i32 x,i32 y,i32 w,i32 h){
     i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;bool click=wm_click_enabled();
     const char*tabs[]={"Dashboard","Actions","Results"};
     i32 tw=(wide-16)/3;
-    for(i32 i=0;i<3;i++)if(fapp_modern_button(left+i*(tw+8),y+83,tw,29,tabs[i],FAPP_CTX->ui_page==i,c,&click,mx,my))FAPP_CTX->ui_page=i;
+    for(i32 i=0;i<3;i++)if(fapp_modern_button(left+i*(tw+8),y+83,tw,29,tabs[i],FAPP_CTX->ui_page==i,c,&click,mx,my)){FAPP_CTX->ui_page=i;FAPP_CTX->input_focus=-1;}
     i32 top=y+122,bottom=y+h-27,footer_width=wide;
     if(FAPP_CTX->ui_page==0){
         i32 quick=fapp_button_count>2?2:fapp_button_count;
@@ -6921,7 +7048,12 @@ static void render_fapp_modern(i32 x,i32 y,i32 w,i32 h){
             i32 shown=(i32)u->count-first;if(shown>grid.per_page)shown=grid.per_page;
             for(i32 i=0;i<shown;i++){
                 i32 wx=left+(i%grid.cols)*(grid.cell_w+12),wy=top+(i/grid.cols)*(grid.cell_h+8);
-                fapp_modern_widget(&u->widgets[first+i],wx,wy,grid.cell_w,grid.cell_h,c);
+                const fui_widget*widget=&u->widgets[first+i];
+                fapp_modern_widget(widget,wx,wy,grid.cell_w,grid.cell_h,c);
+                if(click&&widget->kind==FUI_INPUT&&mx>=wx&&mx<wx+grid.cell_w&&my>=wy&&my<wy+grid.cell_h){
+                    (void)mouse_consume_click();click=false;FAPP_CTX->widget_cursor=first+i;
+                    FAPP_CTX->input_focus=fsdk_text_find(&FAPP_CTX->sdk,(fsdk_word){widget->operand,(u32)k_strlen(widget->operand)});
+                }
             }
             if(!u->count)gfx_text(left+8,top+12,"Choose an action to begin.",c.muted);
             if(u->count>grid.per_page&&wide>=360){
@@ -6957,7 +7089,7 @@ static void render_fapp_modern(i32 x,i32 y,i32 w,i32 h){
             if(line[0]){market_trim(left+12,yy,line,(wide-24)/8,c.text);yy+=22;}
         }
     }
-    const char*status=FAPP_CTX->action_status<0?"Action failed | Results for details":FAPP_CTX->ui_page==0?"Up/Down cards | Tab views | Enter action":"Tab switches views | Enter runs selected action";
+    const char*status=FAPP_CTX->action_status<0?"Action failed | Results for details":FAPP_CTX->input_focus>=0?"Typing | Enter finishes":FAPP_CTX->ui_page==0?"Up/Down cards | F4 edit | Tab views":"Tab switches views | Enter runs selected action";
     market_trim(left,y+h-21,status,(footer_width-5)/8,FAPP_CTX->action_status<0?0xE66C80u:c.muted);
 #ifdef FALCON_QEMU_UI_GALLERY
     outb(0xE9,'f');outb(0xE9,'W');outb(0xE9,'f');outb(0xE9,'G');
@@ -7433,7 +7565,8 @@ void apps_input_active(i32 key)
         else apps_window_snap(key==KEY_LEFT?-1:1);
         return;
     }
-    if(active_app==CODEDIUM_APP_ID&&code_review_input){code_input_key(key);return;}
+    if(active_app==CODEDIUM_APP_ID&&(code_review_input||code_design_mode)){code_input_key(key);return;}
+    if(key==KEY_ESC&&(active_app>=builtin_app_count()||active_app==FAPP_RUNNER_APP_ID)){fapp_select_context(active_app);if(FAPP_CTX->input_focus>=0){FAPP_CTX->input_focus=-1;return;}}
     if (key == KEY_ESC) { if(active_app==22)fpassword_lock();if(active_app==21&&nc_edit){nc_wipe();return;}if((active_app==14||active_app==13)&&web_downloads){web_downloads=false;return;}if(active_app==21)nc_wipe();apps_close(); return; }
     if(active_app>=builtin_app_count()||active_app==FAPP_RUNNER_APP_ID){fapp_select_context(active_app);fapp_gui_input(key);return;}
     if (APPS[active_app].input) APPS[active_app].input(key);

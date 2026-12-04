@@ -1,6 +1,6 @@
 /* CodeDium FAPP/1 packager: real metadata supplied by editable source comments.
  * No native ELF/privileged execution. All commands require the same allowlist
- * as Marketplace downloads. Output fits an SHFS 4097-byte file slot.
+ * as Marketplace downloads. Output fits an expanded SHFS file slot.
  */
 #include "falcon.h"
 
@@ -53,7 +53,7 @@ static bool valid_label(const char *s, u32 max)
 static bool write_str(char *out,u32 cap,u32 *at,const char *src)
 {
     for (u32 i=0;src[i];i++) {
-        if (*at>=4095u || *at>=cap-1) return false;
+        if (*at>=FAPP_PACKAGE_MAX || *at>=cap-1) return false;
         out[(*at)++]=src[i];
     }
     out[*at]=0;
@@ -61,7 +61,7 @@ static bool write_str(char *out,u32 cap,u32 *at,const char *src)
 }
 bool codedium_build_pkg(const char *src,u32 length,char *out,u32 capacity,u32 *actual)
 {
-    if (!src||!out||!actual||!length||length>4095||capacity<4097)
+    if (!src||!out||!actual||!length||length>FAPP_PACKAGE_MAX||capacity< FAPP_PACKAGE_MAX+2u)
         return false;
     manifest_t m;
     bool has_command=false;
@@ -110,11 +110,11 @@ bool codedium_build_pkg(const char *src,u32 length,char *out,u32 capacity,u32 *a
         !write_str(out,capacity,&at,"\n\n"))
         return false;
     for(u32 i=0;i<length;i++) {
-        if (at>=4095u || at>=capacity-1) return false;
+        if (at>=FAPP_PACKAGE_MAX || at>=capacity-1) return false;
         out[at++]=src[i];
     }
     if(src[length-1]!='\n') {
-        if(at>=4095u || at>=capacity-1) return false;
+        if(at>=FAPP_PACKAGE_MAX || at>=capacity-1) return false;
         out[at++]='\n';
     }
     out[at]=0;

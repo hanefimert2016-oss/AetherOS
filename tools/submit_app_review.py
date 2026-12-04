@@ -14,7 +14,7 @@ def run(*args, cwd=None):
     return subprocess.check_output(args, cwd=cwd, text=True).strip()
 
 def source(raw):
-    if len(raw)>4095 or not raw.startswith(b"FAPP/1\nid="):
+    if len(raw)>8191 or not raw.startswith(b"FAPP/1\nid="):
         raise ValueError("Not a bounded FAPP/1 package")
     head, script=raw.decode("ascii").split("\n\n",1)
     pairs=head.splitlines()[1:]

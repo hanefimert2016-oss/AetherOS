@@ -96,6 +96,7 @@ void market_disk_restore(void)
         char id[33];
         k_memcpy(id, REC + 8, 33); id[32] = 0;
         char path[SHFS_PATH]; path_for(path, id);
+        if(shfs_lookup(path))continue; /* PFS replay is authoritative */
         shfs_ent_t *file = shfs_open_w_abs(path, false);
         if (!file) continue;
         u32 n = len_from_record(REC);
@@ -106,9 +107,17 @@ void market_disk_restore(void)
 }
 bool market_disk_save(const char *id, const char *pkg, u32 length)
 {
-    if (!id || !id_ok(id) || !pkg || length < 70 || length >= SHFS_FBYTES ||
-        length > RECORD_BYTES - PACKAGE_OFFSET || SET.install_disk < 0)
+    if (!id || !id_ok(id) || !pkg || length < 70 || length > FAPP_PACKAGE_MAX || SET.install_disk < 0)
         return false;
+    if(length>4095u){
+        char path[SHFS_PATH];path_for(path,id);
+        shfs_ent_t*f=shfs_lookup(path);
+        if(!pfs_extended()||!f||f->is_dir||f->len!=length)return false;
+        for(u32 i=0;i<length;i++)if(f->data[i]!=pkg[i])return false;
+        /* Flush the installed file to PFS2. A stale legacy record must
+         * never replace it on boot. A legacy uninstall still removes its old copy. */
+        return pfs_flush_all();
+    }
     u32 free_slot = MARKET_SLOTS;
     for (u32 i = 0; i < MARKET_SLOTS; i++) {
         if (!diskdb_store_io(SLOT_BASE + i * SLOT_SECTORS, REC,

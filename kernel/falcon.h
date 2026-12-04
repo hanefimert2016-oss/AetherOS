@@ -403,6 +403,7 @@ const char *market_publish_status(void);
 bool market_line_allowed(const char *line, i32 size);
 bool fapp_ui_validate(const char *script,u32 bytes);
 /* .app.pkg runs only FAPP/1 scripts using existing allowlisted commands. */
+#define FAPP_PACKAGE_MAX 8191u
 bool market_validate_app_pkg(const char *bytes,u32 length);
 i32 market_install_local(const char*,u32);
 bool market_installed_path(i32,char*);

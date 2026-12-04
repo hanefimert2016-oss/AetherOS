@@ -381,7 +381,7 @@ bool native_https_browser_follow(const char*url,char*response,u32 capacity){
 }
 bool native_https_submit_review(const char*token,const char*body,u32 bytes,char*response,u32 capacity){
     effective_url[0]=0;
-    if(!falcon_review_token_valid(token)||!body||!bytes||bytes>8192u||stream_begin||stream_data){last_status="Publish: invalid request";return false;}
+    if(!falcon_review_token_valid(token)||!body||!bytes||bytes>16384u||stream_begin||stream_data){last_status="Publish: invalid request";return false;}
     const review_post_t review={token,body,bytes};
     /* Fixed host/path, strict TLS + HTTP 201; no redirect or preview. */
     /* Proposed custom domain. Deployment must be configured separately.

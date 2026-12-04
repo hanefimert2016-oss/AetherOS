@@ -1,7 +1,7 @@
 name: FalconOS Ethernet controller matrix
 on:
   push:
-    branches: [work/rtl8723be-wifi, ci/build102-media-sdk-drivers]
+    branches: [work/rtl8723be-wifi, ci/build102-media-sdk-drivers, ci/build104-sdk-pfs2-ethernet]
     paths:
       - 'drivers/e1000e_native.c'
       - 'drivers/rtl8139.c'

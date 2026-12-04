@@ -20,7 +20,7 @@ from pathlib import Path
 
 API = "https://api.github.com/repos/hanefimert2016-oss/FalconOS-Marketplace/releases?per_page=100"
 ALLOWED = {"echo", "date", "uname", "uptime", "whoami", "pwd", "ls", "help", "cal", "hwinfo", "free", "df", "clear", "doctor", "isostudio", "storagecenter", "themecreator", "codedium", "update", "ver", "version", "lscpu", "ssdinfo", "vmdinfo", "batteryinfo", "hdainfo", "audioinfo", "netcards", "lspci"}
-MAX_BYTES = 4096
+MAX_BYTES = 8191
 STATIC_ROOT = "https://raw.githubusercontent.com/hanefimert2016-oss/FalconOS-Marketplace/main/site/native/"
 APP_ID = re.compile(r"[a-z][a-z0-9-]{1,31}\Z")
 NAME = re.compile(r"[A-Za-z0-9 .,:!?+/_()\-]{2,75}\Z")
@@ -40,7 +40,7 @@ def request_bytes(url):
     with urllib.request.urlopen(req, timeout=25) as response:
         raw = response.read(MAX_BYTES + 1)
     if len(raw) > MAX_BYTES:
-        raise ValueError("package larger than 4096 bytes")
+        raise ValueError("package larger than 8191 bytes")
     return raw
 
 SDK_BINARY = {"let", "add", "sub", "mul", "div", "mod", "min", "max"}
@@ -69,6 +69,10 @@ def sdk_simple(words):
         return len(words) == 3 and bool(SDK_NAME.fullmatch(words[1])) and bool(SDK_NAME.fullmatch(words[2]))
     if cmd == "show":
         return len(words) == 2 and sdk_operand(words[1])
+    if cmd in {"textshow", "textclear"}:
+        return len(words) == 2 and bool(SDK_NAME.fullmatch(words[1]))
+    if cmd == "textlen":
+        return len(words) == 3 and all(SDK_NAME.fullmatch(x) for x in words[1:])
     return cmd in {"vars", "resetvars", "sdkhelp"} and len(words) == 1
 
 def command_allowed(line):
@@ -99,13 +103,33 @@ def modern_ui(line, seen):
             return False
         seen.add(key)
         return ui_field(value, 30) if key == "badge" else value in choices[key]
-    if key in {"card", "progress", "note"}:
+    if key == "draw":
+        count = sum(k.startswith("draw-") for k in seen)
+        p = value.split("|")
+        if count >= 16 or len(p) != 6 or p[0] not in {"rect", "line"} or not all(sdk_integer(x) and 0 <= int(x) <= 100 for x in p[1:5]) or p[5] not in {"blue", "teal", "violet", "amber", "rose", "white", "gray"}:
+            return False
+        x,y,a,b = map(int,p[1:5])
+        if p[0] == "rect" and (not a or not b or x+a>100 or y+b>100):
+            return False
+        seen.add("draw-"+str(count))
+        return True
+    if key in {"card", "progress", "note", "input", "canvas"}:
         count = sum(1 for k in seen if k.startswith("widget-"))
         if count >= 8:
             return False
         seen.add("widget-" + str(count))
-        if key == "note":
+        if key in {"note", "canvas"}:
+            if key == "canvas":
+                if "canvas" in seen:
+                    return False
+                seen.add("canvas")
             return ui_field(value, 65)
+        if key == "input":
+            p = value.split("|")
+            if len(p) != 2 or not ui_field(p[0],65) or not SDK_NAME.fullmatch(p[1]) or "input-"+p[1] in seen or sum(k.startswith("input-") for k in seen)>=4:
+                return False
+            seen.add("input-"+p[1])
+            return True
         fields = value.split("|")
         if len(fields) != (3 if key == "progress" else 2):
             return False
@@ -113,7 +137,7 @@ def modern_ui(line, seen):
     return None
 
 def validate_package(raw, app_id):
-    if not 70 <= len(raw) <= 4095 or any(c != 10 and not 32 <= c <= 126 for c in raw):
+    if not 70 <= len(raw) <= MAX_BYTES or any(c != 10 and not 32 <= c <= 126 for c in raw):
         raise ValueError("invalid or oversized package")
     text = raw.decode("ascii")
     if not text.startswith("FAPP/1\n") or "\r" in text:
@@ -163,6 +187,8 @@ def validate_package(raw, app_id):
             if not command_allowed(line):
                 raise ValueError(f"invalid command on line {number}")
             commands += 1
+    if any(k.startswith("draw-") for k in modern_seen) and "canvas" not in modern_seen:
+        raise ValueError("draw directives require a canvas")
     if not commands:
         raise ValueError("package contains no commands")
     return vals

@@ -28,9 +28,6 @@ void sha256_hash(const u8 *data, u32 len, u8 out[32]) {
     memset(out, 0, 32);
     for (u32 i = 0; i < len; i++) out[i % 32] ^= (u8)(data[i] + (u8)i);
 }
-bool market_line_allowed(const char *line, i32 size) {
-    return size >= 5 && strncmp(line, "echo ", 5) == 0;
-}
 int main(void) {
     const char *package =
         "FAPP/1\nid=hello-world\nname=Hello World\nversion=1.0.0\n"

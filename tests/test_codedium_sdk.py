@@ -30,6 +30,19 @@ class SDKTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_package((HEAD+body+"#ui:card=Extra|1\n"*6).encode(),"sdk-demo")
 
+    def test_sdk_1_4(self):
+        body="echo start\n#ui:input=Name|name\n#ui:canvas=Diagram\n#ui:draw=rect|10|10|80|40|teal\n#ui:draw=line|0|0|100|100|blue\n#ui:button=Show|textshow name\ntextlen n name\n"
+        large=HEAD+body+"# padding\n"*500
+        self.assertGreater(len(large),4095)
+        self.assertEqual(validate_package(large.encode(),"sdk-demo")["id"],"sdk-demo")
+        for bad in ["#ui:input=Duplicate|name","#ui:canvas=Other","#ui:draw=rect|90|90|20|20|teal","#ui:draw=line|-1|0|100|100|blue","textshow @name","textclear name; reboot"]:
+            with self.assertRaises(ValueError):
+                validate_package((HEAD+body+bad+"\n").encode(),"sdk-demo")
+        with self.assertRaises(ValueError):
+            validate_package((HEAD+"echo x\n#ui:draw=line|0|0|1|1|blue\n").encode(),"sdk-demo")
+        with self.assertRaises(ValueError):
+            validate_package((large+"# padding\n"*400).encode(),"sdk-demo")
+
     def test_packages(self):
         body = "let count 0\n" + "".join(f"#ui:button=Action {i}|add count 1\n" for i in range(12))
         self.assertEqual(validate_package((HEAD+body).encode(), "sdk-demo")["id"], "sdk-demo")

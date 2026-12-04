@@ -59,3 +59,14 @@ test("SDK 1.3 declarative GUI policy",()=>{
  }
  assert.equal(validPackage(pkg.replace("echo hello",body+("\n#ui:card=Extra|1").repeat(6))),null);
 });
+
+test("SDK 1.4 expanded packages and GUI input/canvas",()=>{
+ const body="echo start\n#ui:input=Name|name\n#ui:canvas=Diagram\n#ui:draw=rect|10|10|80|40|teal\n#ui:draw=line|0|0|100|100|blue\n#ui:button=Show|textshow name\ntextlen n name";
+ const large=pkg.replace("echo hello",body+"\n"+"# padding\n".repeat(500));
+ assert.ok(large.length>4095);assert.equal(validPackage(large).id,"demo-app");
+ for(const bad of ["#ui:input=Duplicate|name","#ui:canvas=Other","#ui:draw=rect|90|90|20|20|teal","#ui:draw=line|-1|0|100|100|blue","textshow @name","textclear name; reboot"]){
+  assert.equal(validPackage(pkg.replace("echo hello",body+"\n"+bad)),null,bad);
+ }
+ assert.equal(validPackage(pkg.replace("echo hello","echo start\n#ui:draw=line|0|0|1|1|blue")),null);
+ assert.equal(validPackage(large+"# padding\n".repeat(400)),null);
+});

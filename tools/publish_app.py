@@ -19,7 +19,7 @@ def load_package(path):
     with path.open("rb") as stream:
         raw = stream.read(MAX_BYTES + 1)
     if len(raw) > MAX_BYTES:
-        raise ValueError("FAPP/1 .app.pkg exceeds 4096-byte limit")
+        raise ValueError("FAPP/1 .app.pkg exceeds 8191-byte limit")
     if not raw.startswith(b"FAPP/1\nid="):
         raise ValueError("Expected an FAPP/1 package beginning with id metadata")
     try:

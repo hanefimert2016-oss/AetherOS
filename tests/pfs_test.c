@@ -3,7 +3,8 @@
 #include "shfs.h"
 #include <stdio.h>
 #include <string.h>
-#define SECTORS 4600u
+#define SECTORS 14000u
+static u32 visible_sectors=4600u;
 static u8 disk[SECTORS*512u];
 settings_t SET;
 i32 k_strlen(const char *s) {return (i32)strlen(s);}
@@ -21,7 +22,7 @@ void sha256_hash(const u8 *src,u32 n,u8 digest[32]){
     for(i32 i=0;i<32;i++){a=(a<<7)|(a>>25);digest[i]=(u8)(a+(u32)i);}
 }
 bool diskdb_store_io(u32 offset,u8 *buffer,u32 count,bool write){
-    if(SET.install_disk<0||!count||count>10||offset<16||offset+count>SECTORS)return false;
+    if(SET.install_disk<0||!count||count>10||offset<16||offset+count>visible_sectors)return false;
     if(write)memcpy(disk+offset*512,buffer,count*512);
     else memcpy(buffer,disk+offset*512,count*512);
     return true;
@@ -60,8 +61,19 @@ int main(void){
     f=shfs_lookup("/home/falcon/Desktop/full.txt");
     CHECK(f&&f->len==4096&&f->data[4095]=='X',14);
     CHECK(disk[0]==0,15); /* Never write disk MBR/LBA0. */
+    visible_sectors=SECTORS;pfs_mount();CHECK(pfs_extended(),17);
+    f=shfs_lookup("/home/falcon/Desktop/full.txt");CHECK(f&&f->len==4096,18);
+    f=shfs_open_w_abs("/home/falcon/Desktop/full.txt",false);CHECK(f,19);
+    memset(f->data,'Z',8192);f->len=8192;f->data[8192]=0;CHECK(pfs_flush_all(),20);
+    unsigned large_slot=(unsigned)(f-shfs_slot(0));
+    pfs_mount();f=shfs_lookup("/home/falcon/Desktop/full.txt");CHECK(f&&f->len==8192&&f->data[8191]=='Z',21);
+    f=shfs_open_w_abs("/home/falcon/Desktop/full.txt",false);CHECK(f,22);memset(f->data,'Y',7000);f->len=7000;f->data[7000]=0;CHECK(pfs_flush_all(),23);
+    disk[(8448u+large_slot*36u+18u)*512u+6000u]^=1;
+    pfs_mount();f=shfs_lookup("/home/falcon/Desktop/full.txt");CHECK(f&&f->len==8192&&f->data[8191]=='Z',24);
+    CHECK(shfs_rm_abs("/home/falcon/Desktop/full.txt"),25);CHECK(pfs_flush_all(),26);
+    pfs_mount();CHECK(!shfs_lookup("/home/falcon/Desktop/full.txt"),27);
     SET.install_disk=-1;pfs_mount();
     CHECK(!pfs_mounted(),16);
-    puts("PASS PFS1 4096-byte save/restore, COW fallback, deletion, secure mode");
+    puts("PASS legacy PFS1 replay and PFS2 8192-byte COW migration, torn-record fallback, deletion");
     return 0;
 }

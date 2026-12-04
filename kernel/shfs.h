@@ -5,7 +5,7 @@
 #include "falcon.h"
 
 #define SHFS_MAX_ENTRIES 128
-#define SHFS_FBYTES      4097 /* 4096 data bytes + terminating NUL */
+#define SHFS_FBYTES      8193 /* 8192 data bytes + terminating NUL */
 #define SHFS_PATH       56
 
 typedef struct {
@@ -62,5 +62,6 @@ void pfs_mount(void);
 void pfs_sync_step(void);
 bool pfs_flush_all(void);
 bool pfs_mounted(void);
+bool pfs_extended(void);
 
 #endif
