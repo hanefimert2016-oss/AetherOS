@@ -58,6 +58,17 @@ int main(void){
     strcpy(data,"HTTP/1.1 200 OK\r\nContent-Security-Policy: frame-src *\r\nContent-Length: 1\r\n\r\nx");
     assert(fh_browser_parse(data,strlen(data),&i)==FH_DONE&&!fh_frame_parent_allowed(&i.frame,"same.example","same.example"));
     puts("PASS conservative frame CSP and X-Frame-Options policy");
+    strcpy(data,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Security-Policy: default-src 'none'; script-src 'self' https://scripts.example\r\nContent-Length: 1\r\n\r\nx");
+    assert(fh_browser_parse(data,strlen(data),&i)==FH_DONE);
+    assert(fh_classic_script_allowed(&i.frame,"parent.example","scripts.example"));
+    assert(fh_classic_script_allowed(&i.frame,"parent.example","parent.example"));
+    assert(!fh_classic_script_allowed(&i.frame,"parent.example","scripts.example.evil"));
+    assert(fh_same_host_redirect("https://scripts.example/api.js","/v1/api.js?onload=init",url,sizeof url)&&!strcmp(url,"https://scripts.example/v1/api.js?onload=init"));
+    assert(!fh_same_host_redirect("https://scripts.example/api.js","https://other.example/api.js",url,sizeof url));
+    assert(!fh_same_host_redirect("https://scripts.example/api.js","http://scripts.example/api.js",url,sizeof url));
+    assert(!fh_same_host_redirect("https://scripts.example/api.js","https://scripts.example@evil.example/api.js",url,sizeof url));
+    assert(!fh_same_host_redirect("https://scripts.example/api.js","//scripts.example.evil/api.js",url,sizeof url));
+    puts("PASS bounded same-host HTTPS classic redirects and exact CSP admission");
     /* Browser-only large fixed, chunked, close-delimited and oversized bodies. */
     static char large[FH_BROWSER_RAW];u32 body=3u*1024u*1024u;
     n=(u32)sprintf(large,"HTTP/1.1 200 OK\r\nContent-Length: %u\r\n\r\n",body);

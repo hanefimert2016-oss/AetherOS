@@ -92,6 +92,10 @@ bool fmw_quickjs_run(fmw_page_t*,const char*,u32);
 bool fmw_js_append_render_node(fmw_page_t*,i32,const char*,const char*,const char*,const char*,bool);
 bool fmw_quickjs_module(fmw_page_t*,const char*,u32);
 typedef i32 (*fmw_module_resource_fn)(void*,const char*,char*,u32);
+/* -2 means the stricter classic path is not applicable; -1 is failure. */
+typedef i32 (*fmw_classic_resource_fn)(void*,const char*,char*,u32,char*,u32);
+void fmw_quickjs_set_classic_loader(fmw_classic_resource_fn);
+void fmw_quickjs_set_classic_script(bool);
 void fmw_set_module_loader(fmw_module_resource_fn,void*,const char*);
 bool fmw_quickjs_graph(fmw_page_t*,const char*,const char*,const char*,u32,const char*,fmw_module_resource_fn,void*,bool);
 bool fmw_quickjs_graph_batch(fmw_page_t*,const char*,const char (*)[1024],const char (*)[256],u32,fmw_module_resource_fn,void*);

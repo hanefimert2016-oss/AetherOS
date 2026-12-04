@@ -172,6 +172,24 @@ bool fh_frame_child_allowed(const fh_frame_policy*f,const char*parent,const char
     if(f->xfo==1&&!field(parent,(u32)k_strlen(parent),child))return false;
     return frame_match(&ancestors,child,parent);
 }
+/* Only opt into anonymous no-CORS classic script loading when authenticated
+ * document policy explicitly permits the external host. Same-origin classic
+ * scripts may omit CSP, but an enforced directive must still match. */
+bool fh_classic_script_allowed(const fh_frame_policy*f,const char*parent,const char*target){
+    frame_directive elem,script,def;
+    if(!f||!parent||!target||!f->html||!frame_scan(f,"script-src-elem",&elem)||
+       !frame_scan(f,"script-src",&script)||!frame_scan(f,"default-src",&def))return false;
+    frame_directive*d=elem.found?&elem:script.found?&script:&def;
+    if(!d->found)return field(parent,(u32)k_strlen(parent),target);
+    return frame_match(d,parent,target);
+}
+bool fh_same_host_redirect(const char*base,const char*location,char*out,u32 cap){
+    char first[201],next[201],path[FH_PATH];
+    if(!fh_split(base,first,path)||!fh_resolve(base,location,out,cap)||
+       !fh_split(out,next,path)||!field(first,(u32)k_strlen(first),next))return false;
+    for(char*p=out;*p;p++)if(*p=='#'){*p=0;break;}
+    return true;
+}
 static i32 parse_limited(const char*d,u32 n,fh_info*i,u32 expected,u32 max_raw,u32 max_body){
     if(expected!=200&&expected!=201)return FH_BAD;
     i32 code=headers_expected(d,n,i,expected,max_raw);if(code!=FH_DONE)return code;

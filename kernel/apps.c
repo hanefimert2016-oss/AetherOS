@@ -4231,6 +4231,32 @@ static i32 browser_resource(void*ctx,const char*ref,bool script,char*out,u32 cap
     if(len-at>=cap)return -1;k_memcpy(out,response+at,len-at);out[len-at]=0;return (i32)(len-at);
 }
 #if defined(FALCON_QUICKJS_WORKER) && defined(FALCON_BEARSSL)
+static fh_frame_policy browser_script_policy;
+static bool browser_script_policy_ready;
+static i32 browser_classic_resource(void*ctx,const char*url,char*out,u32 cap,char*final,u32 final_cap){
+    if(!browser_script_policy_ready||browser_host_gateway||cap<2)return -2;
+    char origin[201],host[201],path[FH_PATH];
+    if(!fh_split((const char*)ctx,origin,path)||!fh_split(url,host,path)||
+       !fh_classic_script_allowed(&browser_script_policy,origin,host))return -2;
+    if(!browser_work_poll())return -1;
+    browser_phase="Loading authenticated classic JavaScript";browser_asset_count++;
+    u32 receive_cap=cap+FH_BROWSER_OVERHEAD;
+    if(receive_cap>sizeof browser_asset_response)receive_cap=sizeof browser_asset_response;
+    bool ok=native_https_classic_get((const char*)ctx,url,browser_asset_response,receive_cap,final,final_cap);
+    browser_phase="Running isolated JavaScript";
+    if(!ok){
+#ifdef FALCON_QEMU_BROWSER_TEST
+        const char*tag="\nFALCO:CLASSIC-FAIL ";while(*tag)outb(0xe9,(u8)*tag++);
+        const char*why=native_https_status();for(u32 j=0;why&&why[j]&&j<160u;j++){u8 ch=(u8)why[j];outb(0xe9,ch>=32u&&ch<127u?ch:' ');}outb(0xe9,'\n');
+#endif
+        return -1;
+    }
+    u32 len=native_https_response_size(),at=0;
+    while(at+3u<len&&!(browser_asset_response[at]=='\r'&&browser_asset_response[at+1]=='\n'&&browser_asset_response[at+2]=='\r'&&browser_asset_response[at+3]=='\n'))at++;
+    if(at+3u>=len||len-at-4u>=cap)return -1;at+=4u;
+    k_memcpy(out,browser_asset_response+at,len-at);out[len-at]=0;
+    return (i32)(len-at);
+}
 static i32 browser_module_resource(void*ctx,const char*url,char*out,u32 cap){
     if(!browser_work_poll()||browser_host_gateway||cap<2)return -1;
     for(u32 i=0;i<browser_module_count;i++){
@@ -4348,6 +4374,9 @@ static void browser_page_from_http(void){
 #endif
     fmw_set_text_measure(gfx_web_text_width);
 #if defined(FALCON_QUICKJS_WORKER) && defined(FALCON_BEARSSL)
+    browser_script_policy_ready=have_frame_policy&&!sh_contains_ci(p,"content-security-policy");
+    if(browser_script_policy_ready)browser_script_policy=frame_policy;
+    fmw_quickjs_set_classic_loader(browser_script_policy_ready?browser_classic_resource:0);
     fmw_set_module_loader(browser_host_gateway?0:browser_module_resource,browser_base,browser_base);
 #endif
     browser_miniweb=falco_miniweb_parse_viewport(&browser_dom,p,browser_host_gateway?0:browser_resource,browser_base,viewport);
@@ -4361,7 +4390,7 @@ static void browser_page_from_http(void){
     }
 #endif
 #ifdef FALCON_QUICKJS_WORKER
-    fmw_set_module_loader(0,0,0);fmw_quickjs_set_viewport_height(0);
+    fmw_quickjs_set_classic_loader(0);fmw_set_module_loader(0,0,0);fmw_quickjs_set_viewport_height(0);
 #endif
     if(browser_cancelled)return;
     if(browser_miniweb&&have_frame_policy)browser_load_frames(&frame_policy,p);

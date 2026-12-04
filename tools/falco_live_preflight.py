@@ -161,9 +161,35 @@ def request(url,hosts,limit,accept_error=False):
         data=r.read(limit+1);status=r.status;mime=r.headers.get("Content-Type","")
     if len(data)>limit:raise RuntimeError("Response exceeds preflight capacity")
     result=(status,mime,data);cache[key]=result;return result
-def add_module(job,url,hosts):
+def classic_redirect(base,location,hosts):
+    if not location or any(ord(c)<33 or ord(c)>126 or c=="\\" for c in location):
+        raise RuntimeError("Invalid classic redirect")
+    target=urljoin(base,location).split("#",1)[0]
+    if not allowed(target,hosts) or urlsplit(base).hostname!=urlsplit(target).hostname:
+        raise RuntimeError("Unsafe classic redirect")
+    return target
+
+def classic_request(url,hosts,limit):
+    current=url
+    for hop in range(6):
+        if not allowed(current,hosts):raise RuntimeError("Denied classic script URL")
+        try:
+            return current,request(current,hosts,limit)
+        except HTTPError as exc:
+            if exc.code not in (301,302,303,307,308):raise
+            location=exc.headers.get("Location");exc.close()
+            if hop==5:raise RuntimeError("Classic redirect limit")
+            current=classic_redirect(current,location,hosts)
+    raise RuntimeError("Classic redirect limit")
+
+def add_module(job,url,hosts,classic=False):
     if job.module_count>=120 or any(job.modules[i].url.decode()==url for i in range(job.module_count)):raise RuntimeError("Repeated module or module count limit")
-    _,mime,data=request(url,hosts,8*1024*1024-job.pool_used-1)
+    limit=8*1024*1024-job.pool_used-1
+    if classic:
+        url,(_,mime,data)=classic_request(url,hosts,limit)
+        job.root=fit(url,2048)
+    else:
+        _,mime,data=request(url,hosts,limit)
     if not any(t in mime.lower() for t in ("javascript","ecmascript")):raise RuntimeError("Invalid module MIME "+mime)
     if not data or b"\0" in data:raise RuntimeError("Empty or invalid module source")
     m=job.modules[job.module_count];m.url=fit(url,2048);m.offset=job.pool_used;m.size=len(data)
@@ -217,7 +243,12 @@ def run(binary,url,fixtures,extra_hosts=(),allow_static=False):
                     if not module and job.data_count<32 and len(raw.encode())<512:
                         d=job.data_scripts[job.data_count];d.offset=job.data_used;d.size=0;d.parent_ref=parent_ref;d.before=before;d.attrs=fit(raw,512)
                         job.data_count+=1;job.current_script=job.data_count
-                    if src:add_module(job,job.root.decode(),hosts)
+                    if src:
+                        # Classic anonymous roots may follow same-host HTTPS
+                        # redirects; modules still use the original strict path.
+                        attrs=raw.lower()
+                        classic=not module and not any(k in attrs for k in ("crossorigin","integrity"))
+                        add_module(job,job.root.decode(),hosts,classic)
                     else:
                         b=text.encode()
                         if len(b)>256*1024:raise RuntimeError("Inline script capacity")
@@ -242,6 +273,19 @@ def run(binary,url,fixtures,extra_hosts=(),allow_static=False):
                 else:raise RuntimeError("Graph replay ceiling")
             except Exception as e:
                 failure={"index":idx,"roots":roots,"error":str(e)}
+                # A bounded excerpt around the first public script exception
+                # locates the actual missing API instead of guessing from a count.
+                import re
+                match=re.search(r"(https://[^\s|()]+\.js):(\d+):(\d+)",str(e))
+                if match:
+                    js,line,col=match.groups()
+                    for (u,_limit,_accept),(_status,_mime,data) in cache.items():
+                        if u!=js:continue
+                        lines=data.decode("utf-8","replace").splitlines()
+                        if 0<int(line)<=len(lines):
+                            c=max(0,int(col)-1)
+                            failure["exception_context"]=lines[int(line)-1][max(0,c-110):c+110]
+                        break
                 # Capture only anonymous, public page inputs; no browser cookie or credentials.
                 if job is not None and not job.cookie and fixtures is not None:
                     name=f"{origin}-{idx}.bin"

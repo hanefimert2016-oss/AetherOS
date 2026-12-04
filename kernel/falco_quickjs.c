@@ -17,6 +17,10 @@ static u32 doc_map_size,doc_meta_count,doc_viewport,doc_data_count;
 static const char*const*doc_data;static const u32*doc_data_sizes,*doc_data_parents,*doc_data_before;static const char*doc_data_attrs;
 static char doc_cookie[FJ_COOKIE];
 static const char *doc_current_script;
+static fmw_classic_resource_fn classic_loader;
+static bool doc_classic_anonymous;
+void fmw_quickjs_set_classic_loader(fmw_classic_resource_fn fn){classic_loader=fn;}
+void fmw_quickjs_set_classic_script(bool allowed){doc_classic_anonymous=allowed;}
 static u32 doc_current_parent,doc_current_before;
 void fmw_quickjs_set_current_script(const char*attrs,u32 parent,u32 before){
     doc_current_script=attrs;doc_current_parent=parent;doc_current_before=before;
@@ -28,7 +32,7 @@ void fmw_quickjs_set_data_scripts(const char*const*data,const u32*sizes,const ch
 void fmw_quickjs_set_document(const char*map,u32 size,const char*attrs,const char*roots,const char*meta,u32 count,u32 viewport){
     if(attrs)fmw_quickjs_clear_media();
     doc_map=map;doc_map_size=size;doc_attrs=attrs;doc_roots=roots;doc_meta=meta;doc_meta_count=count;doc_viewport=viewport;
-    fmw_quickjs_set_data_scripts(0,0,0,0,0,0);fmw_quickjs_set_current_script(0,0,0);doc_cookie[0]=0;
+    fmw_quickjs_set_data_scripts(0,0,0,0,0,0);fmw_quickjs_set_current_script(0,0,0);doc_classic_anonymous=false;doc_cookie[0]=0;
 }
 extern bool falco_quickjs_isolated(const fj_input*,fj_output*);
 static u64 epoch(void){
@@ -180,20 +184,29 @@ static bool module_fail(const char*reason){
 #endif
     return false;
 }
-static bool add_module(fmw_page_t*p,const char*url,const char*integrity,fmw_module_resource_fn load,void*ctx){
+static bool add_module_mode(fmw_page_t*p,const char*url,const char*integrity,fmw_module_resource_fn load,void*ctx,bool classic){
     if(!load||!url||job.module_count>=FJ_MODULES||job.pool_used>=FJ_MODULE_POOL-1u)return module_fail("graph capacity");
     for(u32 j=0;j<job.module_count;j++)if(!k_strcmp(job.modules[j].url,url))return false;
     if(p->resources_loaded+p->resources_failed>=FMW_RESOURCES||p->resource_bytes>=FMW_RESOURCE_TOTAL)return false;
     u32 cap=FJ_MODULE_POOL-job.pool_used,remaining=FMW_RESOURCE_TOTAL-p->resource_bytes+1u;
     if(cap>remaining)cap=remaining;
-    char*dst=job.pool+job.pool_used;i32 n=load(ctx,url,dst,cap);
+    char*dst=job.pool+job.pool_used;
+    char actual[FH_URL];actual[0]=0;i32 n=-2;
+    if(classic&&classic_loader&&(!integrity||!integrity[0]))
+        n=classic_loader(ctx,url,dst,cap,actual,sizeof actual);
+    if(n==-2){actual[0]=0;n=load(ctx,url,dst,cap);}
+    const char*identity=actual[0]?actual:url;
     if(n<=0||(u32)n>=cap){p->resources_failed++;return module_fail("HTTPS MIME CORS or transfer");}
     for(i32 k=0;k<n;k++)if(!dst[k]){p->resources_failed++;return module_fail("NUL in script");}
     if(!sri_matches(integrity,dst,(u32)n)){p->resources_failed++;return module_fail("integrity");}
     dst[n]=0;
     fj_module*m=&job.modules[job.module_count++];m->offset=job.pool_used;m->size=(u32)n;
-    bounded(m->url,sizeof m->url,url);job.pool_used+=(u32)n+1u;
+    bounded(m->url,sizeof m->url,identity);job.pool_used+=(u32)n+1u;
+    if(classic&&actual[0])bounded(job.root,sizeof job.root,actual);
     p->resources_loaded++;p->resource_bytes+=(u32)n;return true;
+}
+static bool add_module(fmw_page_t*p,const char*url,const char*integrity,fmw_module_resource_fn load,void*ctx){
+    return add_module_mode(p,url,integrity,load,ctx,false);
 }
 /* Only replay GET, never a state-changing method. Failed interim
  * snapshots are not applied. Transport errors are recorded, not forged. */
@@ -233,7 +246,7 @@ bool fmw_quickjs_graph(fmw_page_t*p,const char*base,const char*ref,const char*so
     bounded(job.document_url,sizeof job.document_url,base);
     /* Root name without query/fragment: test-only diagnostics, not credentials. */
     char safe_url[FJ_MODULE_URL];bounded(safe_url,sizeof safe_url,url);for(char*s=safe_url;*s;s++)if(*s=='?'||*s=='#'){*s=0;break;}module_detail("root",safe_url);
-    if(external){job.external_root=1;if(!add_module(p,url,integrity,load,ctx))return false;}
+    if(external){job.external_root=1;if(!add_module_mode(p,url,integrity,load,ctx,!module&&doc_classic_anonymous))return false;}
     return replay_graph(p,base,load,ctx,external&&module?1u:0u,external?1u:0u);
 }
 /* Adjacent external module roots share one actual ECMAScript module graph.

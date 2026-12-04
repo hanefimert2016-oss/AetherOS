@@ -41,7 +41,7 @@ static fh_frame_policy last_frame;
 static bool last_frame_ready;
 bool native_https_frame_policy(fh_frame_policy*out){if(!out||!last_frame_ready)return false;*out=last_frame;return true;}
 static char redirect_url[FH_URL],effective_url[FH_URL];
-static char module_origin[224];static bool module_same_origin,browser_io,fetch_io;
+static char module_origin[224];static bool module_same_origin,browser_io,fetch_io,classic_io;
 static u32 fetch_status;static char fetch_type[128];
 static https_stream_begin_fn stream_begin;
 static https_stream_data_fn stream_data;
@@ -233,6 +233,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
     const char*suffix=review?"\r\nUser-Agent: FalconOS-Codedium/2\r\nAccept: application/json\r\nContent-Type: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\nAuthorization: Bearer ":browser_mode?"\r\nUser-Agent: FalconOS-Falco/15\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n":"\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
     char len_header[64]="";
     if(review){char number[16];k_itoa(review->bytes,number,10);k_strcpy(len_header,"\r\nContent-Length: ");k_strcat(len_header,number);k_strcat(len_header,"\r\n\r\n");}
+    if(classic_io)suffix="\r\nUser-Agent: FalconOS-Falco/16\r\nAccept: text/javascript, application/javascript, */*;q=0.1\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
     if(module_origin[0])suffix="\r\nUser-Agent: FalconOS-Falco/16\r\nAccept: text/javascript, application/javascript, */*;q=0.1\r\nOrigin: ";
     const char*pieces[]={p,path,middle,host,suffix,review?review->token:"",len_header,module_origin,
         module_origin[0]?"\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n":""};
@@ -266,6 +267,9 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
             u32 rest=received-info.head;
             for(u32 j=0;j<rest;j++)result[j]=result[info.head+j];
             received=rest;result[received]=0;k_memset(&progress,0,sizeof progress);k_memset(&info,0,sizeof info);
+        }
+        if(classic_io&&info.head&&info.code==200&&(!info.mime_seen||!info.js_mime)){
+            last_status="Falco classic script: invalid JavaScript MIME";framing=FH_BAD;break;
         }
         if(module_origin[0]&&info.head&&info.code==200&&!fh_module_allowed(&info,module_origin,module_same_origin)){
             last_status="Falco module: JavaScript MIME or CORS denied";framing=FH_BAD;break;
@@ -327,7 +331,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
         framing=fh_parse(result,received,&info);
         if(framing==FH_MORE&&info.head&&info.code==200&&info.identity&&!info.chunked&&received>info.head)result_ok=true;
     }
-    if(result_ok&&browser_mode&&!fetch_io&&!module_origin[0]&&last_complete_bytes){last_frame=info.frame;last_frame_ready=true;}
+    if(result_ok&&browser_mode&&!fetch_io&&!classic_io&&!module_origin[0]&&last_complete_bytes){last_frame=info.frame;last_frame_ready=true;}
     if(result_ok){last_status=review?"Publish: GitHub review created":"HTTPS: native TLS verified";if(fetch_io){fetch_status=info.code;k_strcpy(fetch_type,info.content_type);}}
 end:
     k_explicit_bzero(request,sizeof request);
@@ -403,6 +407,28 @@ bool native_https_module_get(const char*document,const char*url,char*response,u3
     k_strcpy(module_origin,"https://");k_strcat(module_origin,origin);module_same_origin=!k_strcmp(host,origin);
     bool ok=https_request(host,path,response,capacity,NULL,443,false,true,NULL);
     module_origin[0]=0;module_same_origin=false;return ok;
+}
+/* Anonymous classic script admitted by the caller's document CSP policy.
+ * Never used for modules, crossorigin/SRI scripts, arbitrary JS fetch,
+ * forms, packages or updates. Redirects cannot change host or scheme. */
+bool native_https_classic_get(const char*document,const char*url,char*response,u32 capacity,char*final,u32 final_cap){
+    static char host[201],path[FH_PATH],origin[201],origin_path[FH_PATH],current[FH_URL],next[FH_URL];
+    if(!final||!final_cap)return false;final[0]=0;
+    if(classic_io||module_origin[0]||fetch_io||stream_begin||stream_data||
+       !fh_split(document,origin,origin_path)||!fh_split(url,host,path))return false;
+    k_strcpy(current,url);classic_io=true;bool ok=false;
+    for(u32 hop=0;hop<=5;hop++){
+        if(!fh_split(current,host,path))break;
+        if(https_request(host,path,response,capacity,NULL,443,false,true,NULL)){
+            if((u32)k_strlen(current)<final_cap){k_strcpy(final,current);ok=true;}break;
+        }
+        if(!redirect_url[0])break;
+        if(hop==5||!fh_same_host_redirect(current,redirect_url,next,sizeof next)){
+            last_status="Falco classic script: unsafe or excessive redirect";break;
+        }
+        k_strcpy(current,next);
+    }
+    classic_io=false;return ok;
 }
 /* Read-only, same-origin anonymous HTTPS. Never forward credentials or
  * caller-controlled headers, never follow redirects in this broker. */

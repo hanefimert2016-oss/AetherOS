@@ -1076,7 +1076,7 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
     static char integrities[FMW_SCRIPTS][256];
     static char current_attrs[FMW_SCRIPTS][FJ_DATA_ATTR];
     static u32 current_parent[FMW_SCRIPTS],current_before[FMW_SCRIPTS];
-    static bool current_valid[FMW_SCRIPTS];
+    static bool current_valid[FMW_SCRIPTS],classic_anonymous[FMW_SCRIPTS];
     static char js_attrs[FJ_NODES][FJ_ATTR],root_attrs[3][FJ_ROOT_ATTR],meta_attrs[FJ_HEAD_META][FJ_META_ATTR];
     const char*import_map=0;u32 import_map_size=0,meta_count=0;
     static const char*data_scripts[FJ_DATA_SCRIPTS];static u32 data_sizes[FJ_DATA_SCRIPTS],data_parents[FJ_DATA_SCRIPTS],data_before[FJ_DATA_SCRIPTS];
@@ -1166,6 +1166,8 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
                             attr(tag,gt,"integrity",integrities[script_count],sizeof integrities[0]);
                             current_valid[script_count]=(u32)(gt-tag)<sizeof current_attrs[0];
                             if(current_valid[script_count])slice(current_attrs[script_count],sizeof current_attrs[0],tag,gt);
+                            classic_anonymous[script_count]=!module&&src[0]&&
+                                !attr_present(tag,gt,"crossorigin")&&!attr_present(tag,gt,"integrity");
                             current_parent[script_count]=cur>=0?(u32)cur+2u:in_body?1u:0u;
                             current_before[script_count]=page->count;
 #endif
@@ -1277,11 +1279,12 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         }
         if(modules[j]||(module_base&&module_load)){
             fmw_quickjs_set_current_script(!modules[j]&&current_valid[j]?current_attrs[j]:0,current_parent[j],current_before[j]);
+            fmw_quickjs_set_classic_script(classic_anonymous[j]);
             /* Native HTTPS inline and external scripts use QuickJS.
              * Non-network legacy documents retain their click-state VM. */
             bool ok=module_base&&module_load?fmw_quickjs_graph(page,module_base,sources[j],src,n,integrities[j],module_load,module_ctx,modules[j]!=0):
                 !sources[j][0]&&fmw_quickjs_module(page,src,n);
-            fmw_quickjs_set_current_script(0,0,0);
+            fmw_quickjs_set_current_script(0,0,0);fmw_quickjs_set_classic_script(false);
             if(!ok){if(modules[j])page->module_scripts++;else page->js_errors++;
 #ifdef FALCON_QEMU_BROWSER_TEST
                 const char*tag="\nFALCO:SCRIPT-FAILED index=";while(*tag)outb(0xe9,(u8)*tag++);char number[16];k_itoa((i32)j,number,10);for(u32 k=0;number[k];k++)outb(0xe9,(u8)number[k]);
