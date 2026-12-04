@@ -1229,11 +1229,11 @@ bool falco_miniweb_parse_viewport(fmw_page_t*page,const char*html,fmw_resource_f
         if(eq(node_tag,"a"))attr(tag,gt,"href",n->href,sizeof n->href);
         if(eq(node_tag,"video")||eq(node_tag,"audio")||eq(node_tag,"iframe")){
             attr(tag,gt,"src",n->href,sizeof n->href);
-            if(k_strlen(n->href)>=(i32)sizeof n->href-1)n->href[0]=0;
+            if(k_strlen(n->href)>=(i32)sizeof n->href-1||(eq(node_tag,"iframe")&&attr_present(tag,gt,"srcdoc")))n->href[0]=0;
             n->onclick[0]=0;n->button=1;n->padding=8;
             for(u32 j=0;j<4;j++)n->pad[j]=8;
             n->bg=0xe2edffu;n->color=0x173b6du;
-            strcopy(n->text,sizeof n->text,eq(node_tag,"iframe")?"Open embedded page (link)":eq(node_tag,"video")?"Open video in Falcon Media":"Open audio in Falcon Media");
+            strcopy(n->text,sizeof n->text,eq(node_tag,"iframe")?(attr_present(tag,gt,"srcdoc")?"Inline frame unsupported":"Open embedded page (link)"):eq(node_tag,"video")?"Open video in Falcon Media":"Open audio in Falcon Media");
         }
         if(eq(node_tag,"img")){
             char dim[12];attr(tag,gt,"src",n->image_src,sizeof n->image_src);attr(tag,gt,"alt",n->text,sizeof n->text);

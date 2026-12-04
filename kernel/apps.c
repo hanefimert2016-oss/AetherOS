@@ -4123,6 +4123,8 @@ static void render_falco(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
 /* Four independently retained documents. Only the active slot is painted;
  * raw response and resource scratch buffers are shared. */
 #define WEB_TABS 4
+#define WEB_FRAME_PREVIEWS 2u
+typedef struct {bool ready;u32 node;char host[201],text[2048];} web_frame_preview;
 typedef struct {
     bool initialized,loaded,tls_verified,miniweb,address_focus,host_gateway,replay;
     char address[FH_URL],base[FH_URL],history[16][FH_URL],text[65536],status[120];
@@ -4131,6 +4133,7 @@ typedef struct {
     fmw_page_t dom;
     fmw_box_t boxes[FMW_NODES];
     u16 paint_order[FMW_NODES];
+    web_frame_preview frames[WEB_FRAME_PREVIEWS];
 #ifdef FALCON_QEMU_BROWSER_TEST
     i32 pixel_scroll;u8 pixel_mask;
 #endif
@@ -4279,7 +4282,51 @@ static void browser_load_images(void){
         n->image_slot=(i16)falco_image_load((const u8*)response+info.head,len-info.head,&n->image_width,&n->image_height);
     }
 }
+/* Read-only child documents. Separate per-tab text buffers, no child
+ * scripts, forms, credentials, nested requests or DOM exposure to parent.
+ * Never treat an iframe preview as a working authentication widget. */
+static const web_frame_preview* browser_frame_at(u32 node){
+    for(u32 i=0;i<WEB_FRAME_PREVIEWS;i++)
+        if(TAB.frames[i].ready&&TAB.frames[i].node==node)return &TAB.frames[i];
+    return 0;
+}
+static void browser_load_frames(const fh_frame_policy*parent,const char*html){
+#ifdef FALCON_BEARSSL
+    if(!parent||browser_host_gateway||!html||sh_contains_ci(html,"content-security-policy"))return;
+    static char url[FH_URL],path[FH_PATH],origin_path[FH_PATH],host[201],origin[201];
+    if(!fh_split(browser_base,origin,origin_path))return;
+    u32 attempts=0;
+    for(u32 i=0;i<browser_dom.count&&attempts<WEB_FRAME_PREVIEWS&&browser_parse_work_poll();i++){
+        fmw_node_t*n=&browser_dom.nodes[i];
+        if(k_strcmp(n->tag,"iframe")||n->hidden||!n->href[0]||
+           !fh_resolve(browser_base,n->href,url,sizeof url)||!fh_split(url,host,path)||
+           !fh_frame_parent_allowed(parent,origin,host))continue;
+        web_frame_preview*f=&TAB.frames[attempts++];
+        browser_phase="Loading read-only embedded document";browser_asset_count++;
+        if(!native_https_browser_get(host,path,browser_asset_response,FH_RAW))continue;
+        fh_frame_policy child;
+        if(!native_https_frame_policy(&child)||!fh_frame_child_allowed(&child,origin,host))continue;
+        u32 len=native_https_response_size(),at=0;
+        while(at+3u<len&&!(browser_asset_response[at]=='\r'&&browser_asset_response[at+1]=='\n'&&browser_asset_response[at+2]=='\r'&&browser_asset_response[at+3]=='\n'))at++;
+        if(at+3u>=len)continue;at+=4;
+        bool valid=true;for(u32 j=at;j<len;j++)if(!browser_asset_response[j]){valid=false;break;}
+        if(!valid||sh_contains_ci(browser_asset_response+at,"content-security-policy"))continue;
+        if(falco_html_extract(browser_asset_response+at,f->text,sizeof f->text)<=0)continue;
+        f->node=i;k_strcpy(f->host,host);f->ready=true;
+        if(!n->height){n->height=150;n->height_unit=0;}
+        if(!n->width){n->width=300;n->width_pct=0;}
+        n->clip=1;
+    }
+#else
+    (void)parent;(void)html;
+#endif
+}
 static void browser_page_from_http(void){
+    k_memset(TAB.frames,0,sizeof TAB.frames);
+    fh_frame_policy frame_policy;bool have_frame_policy=false;
+#ifdef FALCON_BEARSSL
+    if(!browser_host_gateway)have_frame_policy=native_https_frame_policy(&frame_policy);
+#endif
     /* Verified TLS transport is separate from safe display. This pure
      * FalconOS renderer preserves semantic blocks and decodes entities;
      * scripts, styles, SVG and other active payloads remain inert. */
@@ -4316,6 +4363,8 @@ static void browser_page_from_http(void){
 #ifdef FALCON_QUICKJS_WORKER
     fmw_set_module_loader(0,0,0);fmw_quickjs_set_viewport_height(0);
 #endif
+    if(browser_cancelled)return;
+    if(browser_miniweb&&have_frame_policy)browser_load_frames(&frame_policy,p);
     if(browser_cancelled)return;
     if(browser_miniweb)browser_load_images();
     if(browser_cancelled)return;
@@ -5159,6 +5208,19 @@ static i32 browser_miniweb_layout(i32 x,i32 y,i32 w,i32 h,bool paint){
                 }
             }else gfx_rect_a(l,t,right-l,bottom-t,v.bg,(u8)((u32)v.opacity*n->bg_alpha/255u));
         }
+        const web_frame_preview*frame=browser_frame_at(i);
+        if(frame){
+            gfx_rect_a(l,t,right-l,bottom-t,0xf5f7fau,v.opacity);
+            i32 tx=bx+8,ty=by+8,inside=b->w-16;
+            if(inside>10){
+                gfx_web_text(tx,ty,"Read-only frame",13,0x315a91u,false,l,t,right,bottom);
+                gfx_web_text(tx,ty+18,frame->host,12,0x315a91u,false,l,t,right,bottom);
+                char line[224];u32 at=0;
+                for(i32 row=0;ty+38+row*18<bottom&&fmw_text_line_px(frame->text,at,inside,14,line,sizeof line,&at);row++)
+                    gfx_web_text(tx,ty+38+row*18,line,14,0x243346u,false,l,t,right,bottom);
+            }
+            continue;
+        }
         if(n->svg_count&&n->svg_width&&n->svg_height){
             i32 iw=b->w-n->pad[1]-n->pad[3],ih=b->h-n->pad[0]-n->pad[2];
             /* Bounded vector rendering: cap the raster work, preserve
@@ -5241,7 +5303,7 @@ static i32 browser_miniweb_layout(i32 x,i32 y,i32 w,i32 h,bool paint){
     }
 #endif
     if(wm_click_enabled()&&mx>=x&&mx<x+w&&my>=y&&my<y+h)for(i32 order=(i32)browser_dom.count-1;order>=0;order--){
-        i32 i=browser_paint_order[order];fmw_node_t*n=&browser_dom.nodes[i];fmw_box_t*b=&browser_boxes[i];if(!b->valid||n->ignore_pointer||(!n->href[0]&&!n->button&&!n->onclick[0]&&!n->listener[0]))continue;
+        i32 i=browser_paint_order[order];fmw_node_t*n=&browser_dom.nodes[i];fmw_box_t*b=&browser_boxes[i];if(!b->valid||n->ignore_pointer||browser_frame_at((u32)i)||(!n->href[0]&&!n->button&&!n->onclick[0]&&!n->listener[0]))continue;
         fmw_visual_t v=fmw_visual(&browser_dom,(u32)i,elapsed);
         for(i32 parent=n->parent;parent>=0;parent=browser_dom.nodes[parent].parent){fmw_visual_t pv=fmw_visual(&browser_dom,(u32)parent,elapsed);v.dx+=pv.dx;v.dy+=pv.dy;v.opacity=(u8)((u32)v.opacity*pv.opacity/255u);}
         bool fixed=false,clipped=false;

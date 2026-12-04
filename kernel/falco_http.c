@@ -73,14 +73,24 @@ static i32 headers_expected(const char*d,u32 n,fh_info*i,u32 expected,u32 max_ra
         }else if(field(d+at,colon-at,"content-encoding")){
             if(ce)return FH_BAD;ce=true;i->identity=field(d+b,e-b,"identity");
         }else if(browser&&field(d+at,colon-at,"content-type")){
-            if(i->mime_seen){i->js_mime=false;i->content_type[0]=0;}
+            if(i->mime_seen){i->js_mime=false;i->content_type[0]=0;i->frame.html=false;}
             else{
                 if(e-b<sizeof i->content_type){bool valid=true;for(u32 k=b;k<e;k++)if((u8)d[k]<32u||(u8)d[k]>=127u)valid=false;if(valid){for(u32 k=b;k<e;k++)i->content_type[k-b]=d[k];i->content_type[e-b]=0;}}
                 u32 m=b;while(m<e&&d[m]!=';')m++;while(m>b&&(d[m-1]==' '||d[m-1]=='\t'))m--;
+                i->frame.html=field(d+b,m-b,"text/html");
                 i->js_mime=field(d+b,m-b,"text/javascript")||field(d+b,m-b,"application/javascript")||
                     field(d+b,m-b,"application/ecmascript")||field(d+b,m-b,"text/ecmascript")||
                     field(d+b,m-b,"application/x-javascript");
             }i->mime_seen=true;
+        }else if(browser&&field(d+at,colon-at,"content-security-policy")){
+            if(i->frame.csp_seen||b==e||e-b>=sizeof i->frame.csp)i->frame.csp_invalid=true;
+            else{for(u32 k=b;k<e;k++){if(d[k]==',')i->frame.csp_invalid=true;i->frame.csp[k-b]=d[k];}i->frame.csp[e-b]=0;}
+            i->frame.csp_seen=true;
+        }else if(browser&&field(d+at,colon-at,"x-frame-options")){
+            if(i->frame.xfo)i->frame.xfo=3;
+            else if(field(d+b,e-b,"sameorigin"))i->frame.xfo=1;
+            else if(field(d+b,e-b,"deny"))i->frame.xfo=2;
+            else i->frame.xfo=3;
         }else if(browser&&field(d+at,colon-at,"access-control-allow-origin")){
             if(i->cors_seen||b==e||e-b>=sizeof i->module_origin)i->cors_invalid=true;
             else{for(u32 k=b;k<e;k++)i->module_origin[k-b]=d[k];i->module_origin[e-b]=0;}
@@ -111,6 +121,56 @@ bool fh_module_allowed(const fh_info*i,const char*origin,bool same){
     if(i->module_origin[0]=='*'&&!i->module_origin[1])return true;
     const char*a=i->module_origin,*b=origin;while(*a&&*a==*b){a++;b++;}
     return *a==0&&*b==0;
+}
+/* Fail closed on unsupported source expressions. Only HTTPS exact host,
+ * 'self', and 'none' are recognized. No wildcard or path broadening.
+ * Multiple enforced policies, duplicate relevant directives, malformed
+ * policies and sandbox directives are conservatively refused. */
+typedef struct{const char*b,*e;bool found;} frame_directive;
+static bool frame_space(char c){return c==' '||c=='\t';}
+static bool frame_scan(const fh_frame_policy*f,const char*name,frame_directive*out){
+    out->found=false;out->b=out->e=0;
+    if(!f||f->csp_invalid)return false;
+    const char*p=f->csp;
+    while(*p){
+        while(*p==';'||frame_space(*p))p++;
+        if(!*p)break;
+        const char*b=p;while(*p&&*p!=';'&&!frame_space(*p))p++;
+        u32 n=(u32)(p-b);while(frame_space(*p))p++;
+        const char*v=p;while(*p&&*p!=';')p++;
+        if(field(b,n,"sandbox"))return false;
+        if(field(b,n,name)){if(out->found)return false;out->found=true;out->b=v;out->e=p;}
+    }
+    return true;
+}
+static bool frame_match(frame_directive*d,const char*self,const char*target){
+    if(!d->found)return true;
+    const char*p=d->b;bool matched=false,none=false,invalid=false;
+    while(p<d->e){
+        while(p<d->e&&frame_space(*p))p++;
+        if(p==d->e)break;
+        const char*b=p;while(p<d->e&&!frame_space(*p))p++;
+        u32 n=(u32)(p-b);
+        if(field(b,n,"'none'"))none=true;
+        else if(field(b,n,"'self'")){if(field(target,(u32)k_strlen(target),self))matched=true;}
+        else if(n>8u&&eqn(b,"https://",8)){
+            bool valid=true;for(u32 j=8;j<n;j++){char ch=low(b[j]);if(!((ch>='a'&&ch<='z')||(ch>='0'&&ch<='9')||ch=='.'||ch=='-'))valid=false;}
+            if(!valid)invalid=true;
+            else if(n-8u==(u32)k_strlen(target)&&eqn(b+8,target,n-8u))matched=true;
+        }else invalid=true;
+    }
+    return matched&&!none&&!invalid;
+}
+bool fh_frame_parent_allowed(const fh_frame_policy*f,const char*parent,const char*child){
+    frame_directive fr,cs,ds;
+    if(!f||!parent||!child||!frame_scan(f,"frame-src",&fr)||!frame_scan(f,"child-src",&cs)||!frame_scan(f,"default-src",&ds))return false;
+    return frame_match(fr.found?&fr:cs.found?&cs:&ds,parent,child);
+}
+bool fh_frame_child_allowed(const fh_frame_policy*f,const char*parent,const char*child){
+    frame_directive ancestors;
+    if(!f||!f->html||!parent||!child||f->xfo>=2||!frame_scan(f,"frame-ancestors",&ancestors))return false;
+    if(f->xfo==1&&!field(parent,(u32)k_strlen(parent),child))return false;
+    return frame_match(&ancestors,child,parent);
 }
 static i32 parse_limited(const char*d,u32 n,fh_info*i,u32 expected,u32 max_raw,u32 max_body){
     if(expected!=200&&expected!=201)return FH_BAD;

@@ -199,6 +199,9 @@ int main(void){
     assert(!strcmp(node(&page,"after")->text,"After media")&&!strstr(node(&page,"v")->text,"fake"));
     assert(fmw_layout_viewport(&page,800,600,boxes)>0);
     puts("PASS: explicit video/audio sources and inert YouTube embed links; no autoplay");
+    assert(falco_miniweb_parse(&page,"<iframe id='local' src='https://example.com/' srcdoc='&lt;p&gt;inline&lt;/p&gt;'></iframe>"));
+    assert(!node(&page,"local")->href[0]);
+    puts("PASS: unsupported srcdoc never fetches fallback URL");
     static char heavy[1024u*1024u];used=(u32)sprintf(heavy,"<style>");
     for(u32 j=0;j<6000;j++)used+=(u32)sprintf(heavy+used,".heavy%u{color:#123456}",j);
     used+=(u32)sprintf(heavy+used,"</style><template>");

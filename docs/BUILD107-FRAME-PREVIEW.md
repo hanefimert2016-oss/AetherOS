@@ -1,0 +1,7 @@
+# Build 107 - bounded native iframe preview
+
+A static HTTPS iframe can now request a real child document and display a clipped read-only text preview with its hostname. The preview uses separate per-tab buffers after parent JavaScript evaluation. It is not a full nested browser context: child scripts, forms, storage, postMessage, DOM access, srcdoc and nested loading are not supported. At most two frame requests, no redirects, credentials or host bridge. Only HTML over verified TLS is eligible.
+
+Authenticated CSP and X-Frame-Options headers are captured before HTTP normalization. Conservative frame-src/child-src/default-src and frame-ancestors matching recognizes exact HTTPS host sources, self and none; ambiguous or unsupported relevant directives are denied. Multiple CSP policies, sandbox directives, invalid/duplicate XFO and detected meta-policy text are conservatively refused. XFO SAMEORIGIN is enforced. Failed previews remain clearly labeled links; srcdoc suppresses fallback requests. This is not general CSP compliance for the entire browser.
+
+Cloudflare Turnstile requires an active isolated browsing context, network/form APIs and a supported browser environment, not just a preview. Native human verification has NOT been implemented or tested. Existing server-side verification remains unchanged; no fake tokens, simulated success or weakened server checks. Tests exercise the frame header policies and srcdoc fallback suppression; the real native preview and real verification need independent acceptance testing.

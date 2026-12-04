@@ -39,6 +39,25 @@ int main(void){
     assert(fh_parse_expected(data,n,&i,201)==FH_DONE&&fh_finish(data,&n,sizeof data,&i)&&fh_parse_expected(data,n,&i,201)==FH_DONE);
     strcpy(data,"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");n=(u32)strlen(data);
     assert(fh_parse_expected(data,n,&i,201)==FH_BAD);
+    /* Frame policies are checked on authenticated headers before normalization. */
+    strcpy(data,"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; frame-src https://frame.example; frame-ancestors 'self' https://parent.example\r\nContent-Length: 1\r\n\r\nx");
+    assert(fh_browser_parse(data,strlen(data),&i)==FH_DONE);
+    assert(fh_frame_parent_allowed(&i.frame,"parent.example","frame.example"));
+    assert(!fh_frame_parent_allowed(&i.frame,"parent.example","frame.example.evil"));
+    assert(!fh_frame_parent_allowed(&i.frame,"parent.example","parent.example"));
+    assert(fh_frame_child_allowed(&i.frame,"parent.example","frame.example"));
+    assert(!fh_frame_child_allowed(&i.frame,"evil.example","frame.example"));
+    strcpy(data,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nX-Frame-Options: SAMEORIGIN\r\nContent-Length: 1\r\n\r\nx");
+    assert(fh_browser_parse(data,strlen(data),&i)==FH_DONE);
+    assert(fh_frame_child_allowed(&i.frame,"same.example","same.example"));
+    assert(!fh_frame_child_allowed(&i.frame,"parent.example","frame.example"));
+    strcpy(data,"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nX-Frame-Options: DENY\r\nContent-Length: 1\r\n\r\nx");
+    assert(fh_browser_parse(data,strlen(data),&i)==FH_DONE&&!fh_frame_child_allowed(&i.frame,"same.example","same.example"));
+    strcpy(data,"HTTP/1.1 200 OK\r\nContent-Security-Policy: default-src 'self'\r\nContent-Security-Policy: frame-src 'none'\r\nContent-Length: 1\r\n\r\nx");
+    assert(fh_browser_parse(data,strlen(data),&i)==FH_DONE&&!fh_frame_parent_allowed(&i.frame,"same.example","same.example"));
+    strcpy(data,"HTTP/1.1 200 OK\r\nContent-Security-Policy: frame-src *\r\nContent-Length: 1\r\n\r\nx");
+    assert(fh_browser_parse(data,strlen(data),&i)==FH_DONE&&!fh_frame_parent_allowed(&i.frame,"same.example","same.example"));
+    puts("PASS conservative frame CSP and X-Frame-Options policy");
     /* Browser-only large fixed, chunked, close-delimited and oversized bodies. */
     static char large[FH_BROWSER_RAW];u32 body=3u*1024u*1024u;
     n=(u32)sprintf(large,"HTTP/1.1 200 OK\r\nContent-Length: %u\r\n\r\n",body);

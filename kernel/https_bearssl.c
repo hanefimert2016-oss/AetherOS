@@ -37,6 +37,9 @@ static br_sslio_context SSLIO;
 static unsigned char IO_BUFFER[BR_SSL_BUFSIZE_BIDI];
 static const char *last_status="Native TLS not attempted";
 static u32 last_tls_error, last_complete_bytes;
+static fh_frame_policy last_frame;
+static bool last_frame_ready;
+bool native_https_frame_policy(fh_frame_policy*out){if(!out||!last_frame_ready)return false;*out=last_frame;return true;}
 static char redirect_url[FH_URL],effective_url[FH_URL];
 static char module_origin[224];static bool module_same_origin,browser_io,fetch_io;
 static u32 fetch_status;static char fetch_type[128];
@@ -149,7 +152,7 @@ static bool read_stream(void){
 typedef struct {const char*token,*body;u32 bytes;} review_post_t;
 static bool https_request(const char *host,const char *path,char *result,u32 cap,
                           const u8 *override_addr,u16 dest_port,bool allow_preview,bool browser_mode,const review_post_t*review){
-    last_tls_error=0;last_complete_bytes=0;redirect_url[0]=0;last_status="HTTPS: invalid request or missing CA roots";
+    last_frame_ready=false;last_tls_error=0;last_complete_bytes=0;redirect_url[0]=0;last_status="HTTPS: invalid request or missing CA roots";
     if(result && cap)result[0]=0;
     if(!result||cap<128||cap>(browser_mode?FH_BROWSER_RAW:FH_RAW)||!valid_host(host)||!valid_path(path) ||
        falcon_tls_anchor_count==0){
@@ -324,6 +327,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
         framing=fh_parse(result,received,&info);
         if(framing==FH_MORE&&info.head&&info.code==200&&info.identity&&!info.chunked&&received>info.head)result_ok=true;
     }
+    if(result_ok&&browser_mode&&!fetch_io&&!module_origin[0]&&last_complete_bytes){last_frame=info.frame;last_frame_ready=true;}
     if(result_ok){last_status=review?"Publish: GitHub review created":"HTTPS: native TLS verified";if(fetch_io){fetch_status=info.code;k_strcpy(fetch_type,info.content_type);}}
 end:
     k_explicit_bzero(request,sizeof request);
