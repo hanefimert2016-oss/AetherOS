@@ -110,35 +110,61 @@ jobs:
           else
             npx --yes wrangler@4 deploy --config=wrangler.ci.toml
           fi
-      - name: Verify live HTML form policy and strict origin checks without submitting a review
+      - name: Verify live form origin recovery and report actual HTTP diagnostics
         run: |
           python3 - <<'PY'
-          import json, time, urllib.request, urllib.error, urllib.parse
+          import json, re, time, urllib.request, urllib.error, urllib.parse
           base="https://publish.falconos.tech"
-          params=urllib.parse.urlencode({"id":"a"*64,"pkg":"b"*64,"app":"demo-app"})
-          def request(path, origin=None, data=None):
-              headers={}
+          params={"id":"a"*64,"pkg":"b"*64,"app":"demo-app"}
+          revision="form-origin-v2"
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def request(path, origin=None, data=None, cookie=None):
+              headers={"User-Agent":"FalconOS-Publish-CI/1.0"}
               if origin is not None: headers["Origin"]=origin
               if data is not None: headers["Content-Type"]="application/x-www-form-urlencoded"
+              if cookie is not None: headers["Cookie"]=cookie
               req=urllib.request.Request(base+path,headers=headers,data=data)
               try:
-                  with urllib.request.urlopen(req,timeout=15) as r:
-                      return r.status,r.headers,r.read()
+                  r=opener.open(req,timeout=12)
               except urllib.error.HTTPError as e:
-                  return e.code,e.headers,e.read()
-          for attempt in range(5):
+                  r=e
+              with r:
+                  status,h,body=r.code,r.headers,r.read(65536)
+              error=""
               try:
-                  for path in ("/","/pair?"+params):
-                      status,headers,_=request(path)
-                      assert status==200 and headers.get("Referrer-Policy")=="same-origin", "Live page policy mismatch"
-                  for path in ("/code","/pair"):
-                      for origin,expected,message in ((base,400,"verification required"),("null",403,"origin"),("https://example.invalid",403,"origin")):
-                          status,headers,body=request(path,origin,params.encode())
-                          assert status==expected and json.loads(body).get("error")==message, "Live form origin check mismatch"
-                  print("Live HTML policy and origin validation passed; no human-verification token or review submitted")
+                  obj=json.loads(body)
+                  value=obj.get("error") if isinstance(obj,dict) else None
+                  if value in ("origin","verification required","missing edge identity","not configured","unknown host","method","type","invalid pairing","review service unavailable"):
+                      error=value
+              except (ValueError, UnicodeError):
+                  pass
+              # Never log cookies, form tokens, HTML, redirects or credentials.
+              print(f"{req.get_method()} {path.split('?')[0]}: HTTP {status}; revision={h.get('X-Falcon-Publish-Revision','absent')}; policy={h.get('Referrer-Policy','absent')}; type={h.get('Content-Type','absent')}; challenge={h.get('CF-Mitigated','absent')}; error={error or 'none'}",flush=True)
+              return status,h,body,error
+          def check():
+              for path,route,values in (("/","/code",{}),("/pair?"+urllib.parse.urlencode(params),"/pair",params)):
+                  status,h,body,error=request(path)
+                  assert status==200 and h.get("X-Falcon-Publish-Revision")==revision, "Live Worker response missing or blocked"
+                  if h.get("Referrer-Policy")!="same-origin":
+                      print("Warning: edge modified Referrer-Policy; checking signed form fallback",flush=True)
+                  match=re.search(rb'name="form_token" value="([0-9]+\.[0-9a-f]{64})"',body)
+                  cookies=[v.split(";",1)[0] for v in h.get_all("Set-Cookie",[]) if v.startswith("__Host-falcon-publish-form=")]
+                  assert match and len(cookies)==1, "Live signed form or host-only cookie missing"
+                  data=urllib.parse.urlencode(dict(values,form_token=match.group(1).decode())).encode()
+                  for origin,cookie,expected,message in ((base,None,400,"verification required"),("null",None,403,"origin"),("null",cookies[0],400,"verification required"),(None,cookies[0],400,"verification required"),("https://example.invalid",cookies[0],403,"origin")):
+                      status,h,body,error=request(route,origin,data,cookie)
+                      assert status==expected and error==message and h.get("X-Falcon-Publish-Revision")==revision, f"Expected HTTP {expected} / {message}; got {status} / {error or 'non-Worker response'}"
+              print("Live signed form recovery and strict origin validation passed. No verification token or review submitted.",flush=True)
+          for attempt in range(3):
+              try:
+                  check()
                   break
-              except (AssertionError, ValueError, OSError):
-                  if attempt==4: raise SystemExit("Live form checks failed; inspect deployed route and response headers.")
+              except (AssertionError, ValueError, OSError) as e:
+                  print(f"Live check attempt {attempt+1}: {type(e).__name__}: {str(e)[:180]}",flush=True)
+                  if attempt==2: raise SystemExit("Live form checks failed; inspect HTTP diagnostics above.")
                   time.sleep(3)
           PY
   iso:

@@ -7,7 +7,7 @@ const SHORT=/^[1-9a-hjkmnp-z]{10}$/;
 function shortCode(){return Array.from(crypto.getRandomValues(new Uint8Array(10)),x=>SHORT_ALPHABET[x&31]).join("");}
 async function codeHash(env,code){return sha(SHORT.test(code)?env.IP_HASH_SECRET+"\0short-code\0"+code:code);}
 const COMMANDS=new Set(["echo","date","uname","uptime","whoami","pwd","ls","help","cal","hwinfo","free","df","clear","doctor","isostudio","storagecenter","themecreator","codedium","update","ver","version","lscpu","ssdinfo","vmdinfo","batteryinfo","hdainfo","audioinfo","netcards","lspci"]);
-const HEADERS={"cache-control":"no-store","x-content-type-options":"nosniff","referrer-policy":"no-referrer"};
+const HEADERS={"cache-control":"no-store","x-content-type-options":"nosniff","referrer-policy":"no-referrer","x-falcon-publish-revision":"form-origin-v2"};
 function json(status,body){return new Response(JSON.stringify(body),{status,headers:{...HEADERS,"content-type":"application/json; charset=utf-8"}});}
 function hex(bytes){return [...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,"0")).join("");}
 async function sha(data){return hex(await crypto.subtle.digest("SHA-256",typeof data==="string"?new TextEncoder().encode(data):data));}
@@ -117,14 +117,40 @@ function pairParams(params){
 }
 // HTML form navigations must retain the same-origin Origin header.
 // no-referrer can cause browsers to send Origin: null for form POSTs.
-function page(env,code=null,pair=null,approved=false){
+const FORM_COOKIE="__Host-falcon-publish-form";
+const FORM_TTL=900;
+function formMessage(nonce,expires,pair){
+  return new TextEncoder().encode(JSON.stringify(["falcon-form-origin-v2",nonce,expires,pair?["/pair",pair.id,pair.pkg,pair.app]:["/code"]]));
+}
+async function formKey(env){
+  return crypto.subtle.importKey("raw",new TextEncoder().encode(env.IP_HASH_SECRET),{name:"HMAC",hash:"SHA-256"},false,["sign","verify"]);
+}
+async function formPage(env,pair=null){
+  const nonce=hex(crypto.getRandomValues(new Uint8Array(32)));
+  const expires=Math.floor(Date.now()/1000)+FORM_TTL;
+  const mac=hex(await crypto.subtle.sign("HMAC",await formKey(env),formMessage(nonce,expires,pair)));
+  return page(env,null,pair,false,{nonce,token:expires+"."+mac});
+}
+async function validFormSession(request,env,form,pair){
+  const cookies=(request.headers.get("cookie")||"").split(";").map(s=>s.trim()).filter(s=>s.startsWith(FORM_COOKIE+"="));
+  const nonce=cookies.length===1?cookies[0].slice(FORM_COOKIE.length+1):"";
+  const match=/^([0-9]{1,12})\.([0-9a-f]{64})$/.exec(form.get("form_token")||"");
+  if(!/^[0-9a-f]{64}$/.test(nonce)||!match||form.getAll("form_token").length!==1)return false;
+  const expires=Number(match[1]),now=Math.floor(Date.now()/1000);
+  if(!Number.isSafeInteger(expires)||expires<now||expires>now+FORM_TTL)return false;
+  const signature=Uint8Array.from(match[2].match(/../g),s=>parseInt(s,16));
+  return crypto.subtle.verify("HMAC",await formKey(env),signature,formMessage(nonce,expires,pair));
+}
+function page(env,code=null,pair=null,approved=false,session=null){
   const key=env.TURNSTILE_SITE_KEY||"";
   if(!/^[A-Za-z0-9_-]{10,100}$/.test(key))return json(503,{error:"not configured"});
   let form=code?'<h2>Single-use code</h2><p>Select and copy this code. Open Codedium F10, press Ctrl+V or type it, then Enter within 10 minutes:</p><pre>'+code+'</pre><p>Do not share it. It authorizes one public review submission, not GitHub access.</p>':'<p>Complete verification to request a one-use code. Then enter it in Codedium. Your package will be public and requires maintainer approval.</p><p>If verification does not load in Falco, open this page in an up-to-date supported browser on another device. Verification remains required; type the resulting code in Codedium F10.</p><noscript><p>JavaScript is required for human verification. Use a supported browser.</p></noscript><form method="post" action="/code"><div class="cf-turnstile" data-sitekey="'+key+'" data-action="publish"></div><p><label><input type="checkbox" name="short" value="1"> 10-character code (FalconOS Build 111 or newer)</label></p><button>Get submission code</button></form><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>';
   if(pair){
     form=approved?'<h2>Device approved</h2><p>Return to CodeDium and press Enter to submit <strong>'+pair.app+'</strong>. No code to type.</p><p>Approval expires in 10 minutes and is single use. Your package is not yet submitted.</p>':'<h2>Approve FalconOS device</h2><p>Application: <strong>'+pair.app+'</strong></p><p>Package SHA-256:</p><pre>'+pair.pkg+'</pre><p>Only approve a QR code displayed on your own computer. This permits one public review request for this exact package, not automatic publication.</p><form method="post" action="/pair"><input type="hidden" name="id" value="'+pair.id+'"><input type="hidden" name="pkg" value="'+pair.pkg+'"><input type="hidden" name="app" value="'+pair.app+'"><div class="cf-turnstile" data-sitekey="'+key+'" data-action="publish"></div><button>Approve this device and application</button></form><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>';
   }
-  return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>FalconOS Publish</title><style>body{font:17px system-ui;max-width:600px;margin:60px auto;padding:20px;color:#172538}button{padding:12px;margin-top:16px}pre{overflow-wrap:anywhere;white-space:pre-wrap;background:#eef2f8;padding:15px}</style><h1>FalconOS application review</h1>'+form+'</html>',{headers:{...HEADERS,"referrer-policy":"same-origin","content-type":"text/html; charset=utf-8","content-security-policy":"default-src 'none'; script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"}});
+  const cookie=session?{"set-cookie":FORM_COOKIE+"="+session.nonce+"; Path=/; Max-Age="+FORM_TTL+"; Secure; HttpOnly; SameSite=Strict"}:{};
+  if(session)form=form.replace(/<form method="post" action="\/(?:code|pair)">/,opening=>opening+'<input type="hidden" name="form_token" value="'+session.token+'">');
+  return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="referrer" content="same-origin"><meta name="viewport" content="width=device-width"><title>FalconOS Publish</title><style>body{font:17px system-ui;max-width:600px;margin:60px auto;padding:20px;color:#172538}button{padding:12px;margin-top:16px}pre{overflow-wrap:anywhere;white-space:pre-wrap;background:#eef2f8;padding:15px}</style><h1>FalconOS application review</h1>'+form+'</html>',{headers:{...HEADERS,...cookie,"referrer-policy":"same-origin","content-type":"text/html; charset=utf-8","content-security-policy":"default-src 'none'; script-src https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"}});
 }
 async function quota(db,key,limit,day){
   return !!await db.prepare("INSERT INTO quota(k,n,day) VALUES(?1,1,?2) ON CONFLICT(k) DO UPDATE SET n=n+1 WHERE n<?3 RETURNING n").bind(key,day,limit).first();
@@ -133,10 +159,10 @@ async function handle(request,env,fetcher){
   const url=new URL(request.url);
   if(url.hostname!==env.PUBLISH_HOST)return json(404,{error:"unknown host"});
   if(!env.DB||!env.GITHUB_TOKEN||!env.TURNSTILE_SECRET||!env.IP_HASH_SECRET)return json(503,{error:"not configured"});
-  if(request.method==="GET"&&url.pathname==="/")return page(env);
+  if(request.method==="GET"&&url.pathname==="/")return formPage(env);
   if(request.method==="GET"&&url.pathname==="/pair"){
     const pair=pairParams(url.searchParams);
-    return pair?page(env,null,pair):json(400,{error:"invalid pairing"});
+    return pair?formPage(env,pair):json(400,{error:"invalid pairing"});
   }
   if(request.method!=="POST")return json(405,{error:"method"});
   const ip=request.headers.get("CF-Connecting-IP");
@@ -144,10 +170,14 @@ async function handle(request,env,fetcher){
   const day=new Date().toISOString().slice(0,10);
   const iphash=await sha(env.IP_HASH_SECRET+"\0"+ip);
   if(url.pathname==="/code"||url.pathname==="/pair"){
-    if(request.headers.get("origin")!==url.origin)return json(403,{error:"origin"});
+    const origin=request.headers.get("origin"),site=request.headers.get("sec-fetch-site");
+    // Never accept explicitly foreign origins. Privacy browsers may omit Origin
+    // or send "null"; only a signed, cookie-bound, unexpired form can recover.
+    if(url.protocol!=="https:"||(site&&site!=="same-origin"&&site!=="none")||(origin!==null&&origin!=="null"&&origin!==url.origin))return json(403,{error:"origin"});
     if(!/^application\/x-www-form-urlencoded(?:;|$)/i.test(request.headers.get("content-type")||""))return json(415,{error:"type"});
     let form;try{form=new URLSearchParams(await limitedBody(request,4096));}catch{return json(400,{error:"body"});}
     const pair=url.pathname==="/pair"?pairParams(form):null;
+    if(origin!==url.origin&&((url.pathname==="/pair"&&!pair)||!await validFormSession(request,env,form,pair)))return json(403,{error:"origin"});
     if(url.pathname==="/pair"&&!pair)return json(400,{error:"invalid pairing"});
     const token=form.get("cf-turnstile-response");
     if(!token||token.length>2048||form.getAll("cf-turnstile-response").length!==1)return json(400,{error:"verification required"});

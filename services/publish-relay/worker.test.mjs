@@ -169,3 +169,43 @@ test("HTML form origin regression: same-origin policy and strict POST origin val
  }
  assert.equal(calls,0);
 });
+
+test("Privacy browser null or absent Origin needs signed host-only form cookie, exact package and Turnstile",async()=>{
+ const env={PUBLISH_HOST:"publish.falconos.tech",DB:{prepare(sql){assert(sql.startsWith("INSERT INTO quota"));return {bind(){return {async first(){return {n:1};}};}};}},GITHUB_TOKEN:"fixture",TURNSTILE_SECRET:"fixture",IP_HASH_SECRET:"private-fixture",TURNSTILE_SITE_KEY:"fixture_site_key"};
+ const base="https://publish.falconos.tech";
+ let verifies=0;
+ const w=createWorker(async(url)=>{assert(url.endsWith("/siteverify"));verifies++;return Response.json({success:false});});
+ const params=new URLSearchParams({id:"a".repeat(64),pkg:"b".repeat(64),app:"demo-app"});
+ for(const route of ["/code","/pair"]){
+   const page=await w.fetch(new Request(base+(route==="/code"?"/":"/pair?"+params)),env);
+   assert.equal(page.status,200);
+   const set=page.headers.get("set-cookie");
+   assert.match(set,/^__Host-falcon-publish-form=[0-9a-f]{64}; Path=\/; Max-Age=900; Secure; HttpOnly; SameSite=Strict$/);
+   const cookie=set.split(";")[0],token=/name="form_token" value="([0-9]+\.[0-9a-f]{64})"/.exec(await page.text())[1];
+   const values=route==="/pair"?new URLSearchParams(params):new URLSearchParams();
+   values.set("form_token",token);
+   const post=async({origin="null",site="same-origin",session=cookie,body=values}={})=>{
+     const headers={"content-type":"application/x-www-form-urlencoded","CF-Connecting-IP":"192.0.2.1"};
+     if(origin!==null)headers.origin=origin;
+     if(site!==null)headers["sec-fetch-site"]=site;
+     if(session!==null)headers.cookie=session;
+     const res=await w.fetch(new Request(base+route,{method:"POST",headers,body}),env);
+     return [res.status,(await res.json()).error];
+   };
+   assert.deepEqual(await post(),[400,"verification required"]);
+   assert.deepEqual(await post({origin:null,site:null}),[400,"verification required"]);
+   assert.deepEqual(await post({session:null}),[403,"origin"]);
+   assert.deepEqual(await post({origin:"https://other.invalid"}),[403,"origin"]);
+   assert.deepEqual(await post({site:"cross-site"}),[403,"origin"]);
+   assert.deepEqual(await post({site:"same-site"}),[403,"origin"]);
+   assert.deepEqual(await post({session:cookie+"; "+cookie}),[403,"origin"]);
+   const bad=new URLSearchParams(values);bad.set("form_token",token.slice(0,-1)+(token.endsWith("a")?"b":"a"));
+   assert.deepEqual(await post({body:bad}),[403,"origin"]);
+   bad.set("form_token","1."+token.split(".")[1]);
+   assert.deepEqual(await post({body:bad}),[403,"origin"]);
+   if(route==="/pair"){const altered=new URLSearchParams(values);altered.set("pkg","c".repeat(64));assert.deepEqual(await post({body:altered}),[403,"origin"]);}
+   const attempt=new URLSearchParams(values);attempt.set("cf-turnstile-response","invalid-fixture");
+   assert.deepEqual(await post({body:attempt}),[403,"verification failed"]);
+ }
+ assert.equal(verifies,2);
+});
