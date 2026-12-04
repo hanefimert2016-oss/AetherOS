@@ -1,0 +1,171 @@
+name: FalconOS Build 106 CodeDium native GUI SDK
+on:
+  push:
+    branches: [ci/build106-web-compat]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify native clipboard bounds, selection replacement and review-code validation
+        run: |
+          set -Eeuo pipefail
+          mkdir -p build
+          cc -O2 -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ikernel tests/native_clipboard_test.c -o build/native-clipboard-test
+          build/native-clipboard-test
+      - name: Verify CodeDium SDK 1.4 interpreter, package export and publishing policies
+        run: |
+          set -Eeuo pipefail
+          mkdir -p build
+          cc -O2 -std=gnu11 -Wall -Wextra -Wno-misleading-indentation -fsanitize=address,undefined -Ikernel tests/fapp_sdk_test.c -o build/fapp-sdk-test
+          build/fapp-sdk-test | tee build/codedium-sdk-preflight.log
+          cc -O2 -std=gnu11 -Wall -Wextra -Wno-misleading-indentation -fsanitize=address,undefined -Ikernel tests/fapp_ui_test.c -o build/fapp-ui-test
+          build/fapp-ui-test | tee -a build/codedium-sdk-preflight.log
+          cc -O2 -std=gnu11 -Ikernel tests/codedium_package_test.c kernel/codedium_pkg.c kernel/fapp_policy.c kernel/market_version.c -o build/codedium-package-test
+          build/codedium-package-test | tee -a build/codedium-sdk-preflight.log
+          python3 -m unittest discover -s tests -p test_codedium_sdk.py -v
+          python3 -m unittest discover -s tests -p test_market_bridge.py -v
+          python3 -m unittest discover -s tests -p test_host_publisher.py -v
+          python3 tests/test_app_submission.py
+          node --test services/publish-relay/worker.test.mjs
+      - name: Verify legacy and extended FalconFS app and project persistence
+        run: |
+          set -Eeuo pipefail
+          cc -O2 -std=gnu11 -Ikernel tests/pfs_test.c kernel/pfs.c kernel/shfs.c -o build/pfs2-test
+          build/pfs2-test | tee build/falcon-pfs2-test.log
+          cc -O2 -std=gnu11 -Ikernel tests/market_storage_test.c kernel/market_data.c kernel/shfs.c -o build/market-store2-test
+          build/market-store2-test | tee build/falcon-market-store2-test.log
+      - name: Verify media view geometry and PS/2 controller protocols
+        run: |
+          set -Eeuo pipefail
+          cc -std=gnu11 -O2 -Ikernel tests/media_view_test.c -o build/media-view-test
+          build/media-view-test | tee build/falco-media-view-preflight.log
+          cc -std=gnu11 -O2 -Ikernel tests/ps2_controller_test.c kernel/ps2.c -o build/ps2-controller-test
+          build/ps2-controller-test | tee build/falco-ps2-preflight.log
+          cc -std=gnu11 -O2 -Ikernel tests/ps2_mouse_packet_test.c kernel/mouse.c -o build/ps2-mouse-test
+          build/ps2-mouse-test | tee -a build/falco-ps2-preflight.log
+      - name: Compile and test actual native CSS parser and layout
+        run: |
+          mkdir -p build
+          cc -O2 -std=gnu11 -Ikernel tests/falco_miniweb_test.c kernel/falco_miniweb.c kernel/falco_layout.c kernel/falco_js.c -o build/falco-miniweb-test
+          set -o pipefail
+          build/falco-miniweb-test | tee build/falco-css-preflight.log
+      - name: Fetch current public GitHub HTML and CSS and test native layout
+        run: |
+          python3 tools/falco_visual_inputs.py --layout-only
+          python3 tools/falco_live_css_preflight.py
+      - name: Test actual private allocator, RAM tier selection and IPC boundaries
+        run: |
+          cc -std=gnu11 -O2 -DFALCO_JS_NATIVE -DFALCO_HEAP_TEST -Dmalloc=fj_test_malloc -Dcalloc=fj_test_calloc -Drealloc=fj_test_realloc -Dfree=fj_test_free -Dmalloc_usable_size=fj_test_usable_size -c workers/falco_js_libc.c -o build/falco-heap-test.o
+          cc -std=gnu11 -O2 -DFALCO_JS_NATIVE -Iworkers tests/falco_js_memory_test.c build/falco-heap-test.o -o build/falco-heap-test
+          set -o pipefail
+          build/falco-heap-test | tee build/falco-heap-preflight.log
+      - name: Check kernel worker integration before ISO
+        run: |
+          cc -std=gnu11 -ffreestanding -fno-builtin -DFALCON_RING3_TEST -DFALCON_IMAGE_WORKER -DFALCON_QUICKJS_WORKER -DFALCON_QEMU_BROWSER_TEST -Ikernel -fsyntax-only kernel/ring3_test.c
+          cc -std=gnu11 -ffreestanding -fno-builtin -DFALCON_QUICKJS_WORKER -DFALCON_QEMU_BROWSER_TEST -Ikernel -fsyntax-only kernel/falco_quickjs.c
+          python3 -m py_compile tools/qemu_installer_wifi_test.py
+      - name: Fetch pinned QuickJS-ng engine and apply verified source-span patch
+        run: |
+          git init build/quickjs-ng
+          git -C build/quickjs-ng fetch --depth=1 https://github.com/quickjs-ng/quickjs.git d7215b0ad3fc2c562e8317fd9bca058fd4863804
+          git -C build/quickjs-ng checkout --detach FETCH_HEAD
+          git -C build/quickjs-ng rev-parse HEAD | grep -Fx d7215b0ad3fc2c562e8317fd9bca058fd4863804
+          python3 tools/patch_quickjs_sources.py build/quickjs-ng
+      - name: Compile and run real QuickJS regression tests
+        run: |
+          cc -std=gnu11 -O2 -DNDEBUG -D_GNU_SOURCE -Ibuild/quickjs-ng workers/falco_quickjs_port.c build/quickjs-ng/quickjs.c build/quickjs-ng/dtoa.c build/quickjs-ng/libregexp.c build/quickjs-ng/libunicode.c -lm -pthread -o build/falco-quickjs-reference
+          set -o pipefail
+          timeout 60 build/falco-quickjs-reference | tee build/falco-regressions.log
+      - name: Verify real separate fragmented media through QuickJS and native parser
+        run: |
+          set -Eeuo pipefail
+          command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y ffmpeg)
+          mkdir -p build/mse-fixtures
+          ffmpeg -v error -f lavfi -i testsrc2=size=160x90:rate=8:duration=2 -c:v libx264 -profile:v baseline -pix_fmt yuv420p -threads 1 -g 8 -keyint_min 8 -sc_threshold 0 -bf 0 -an -b:v 72k -maxrate 100k -bufsize 100k -movflags empty_moov+default_base_moof+frag_keyframe -y build/mse-fixtures/video.mp4
+          ffmpeg -v error -f lavfi -i sine=frequency=523:duration=2 -c:a aac -b:a 48k -ar 48000 -ac 2 -movflags empty_moov+default_base_moof+frag_keyframe -frag_duration 500000 -use_editlist 0 -y build/mse-fixtures/audio.mp4
+          ffmpeg -v error -f lavfi -i testsrc2=size=160x90:rate=8:duration=2 -f lavfi -i sine=frequency=523:duration=2 -c:v libx264 -profile:v baseline -pix_fmt yuv420p -threads 1 -g 8 -bf 0 -c:a aac -ar 48000 -ac 2 -movflags empty_moov+default_base_moof+frag_keyframe -use_editlist 0 -y build/mse-fixtures/muxed.mp4
+          build/falco-quickjs-reference --mse-fixture build/mse-fixtures/video.mp4 build/mse-fixtures/audio.mp4 | tee build/falco-mse-preflight.log
+          cc -O2 -std=gnu11 -Ikernel tests/falco_source_buffer_test.c kernel/falco_source_buffer.c -o build/falco-source-buffer-test
+          build/falco-source-buffer-test build/mse-fixtures/muxed.mp4 build/mse-fixtures/video.mp4 build/mse-fixtures/audio.mp4 | tee -a build/falco-mse-preflight.log
+      - name: Verify hardware discovery and driver admission labels
+        run: |
+          cc -O2 -std=gnu11 -Ikernel -Idrivers tests/pci_match_test.c -o build/falcon-pci-match-test
+          set -o pipefail
+          build/falcon-pci-match-test | tee build/falco-pci-preflight.log
+      - name: Run current public JavaScript graphs before ISO
+        run: python3 tools/falco_live_preflight.py build/falco-quickjs-reference --fixtures build/preflight-fixtures
+      - name: Package reproducible source and host tests
+        if: always()
+        run: |
+          mkdir -p build/preflight-transfer/kernel build/preflight-transfer/tests
+          cp -a workers build/preflight-transfer/
+          cp kernel/falcon.h kernel/falco_http.h kernel/falco_quickjs.c kernel/falco_miniweb.h kernel/falco_miniweb.c kernel/falco_layout.c kernel/falco_js.c kernel/ring3_test.c build/preflight-transfer/kernel/
+          cp tests/falco_miniweb_test.c tests/falco_js_memory_test.c tests/fapp_sdk_test.c tests/fapp_ui_test.c tests/codedium_package_test.c tests/test_codedium_sdk.py build/preflight-transfer/tests/
+          cp kernel/fapp_sdk.h kernel/fapp_ui.h kernel/fapp_policy.c kernel/codedium_pkg.c kernel/market_version.c build/preflight-transfer/kernel/
+          cp tools/falco_live_preflight.py tools/qemu_installer_wifi_test.py tools/patch_quickjs_sources.py build/preflight-transfer/
+          if test -d build/quickjs-ng; then cp -a build/quickjs-ng build/preflight-transfer/quickjs-ng; rm -rf build/preflight-transfer/quickjs-ng/.git; fi
+          test ! -f build/falco-quickjs-reference || cp build/falco-quickjs-reference build/preflight-transfer/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Falco-Build106-preflight
+          path: |
+            build/preflight-transfer/
+            build/falco-*-preflight.log
+            build/falco-regressions.log
+            build/codedium-sdk-preflight.log
+            build/falcon-pfs2-test.log
+            build/falcon-market-store2-test.log
+            build/falco-preflight.json
+            build/preflight-fixtures/
+            build/visual-inputs/github/
+            build/mse-fixtures/
+          retention-days: 7
+  native-after-host:
+    needs: host
+    if: ${{ needs.host.result == 'success' }}
+    uses: ./.github/workflows/build-falconos-uefi-iso.yml
+    with:
+      with_intro: true
+  web-diagnostics:
+    name: Public web diagnostics - ${{ matrix.site }}
+    needs: host
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        site: [youtube, wikipedia, python, mozilla, mdn, w3c, hackernews, rust, stackoverflow, falcon-publish, gokhanlab-olimpiyat]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Falco-Build106-preflight
+          path: matrix-input
+      - name: Report real public HTML and JS compatibility, not visual or playback certification
+        shell: bash
+        run: |
+          set -eu
+          binary=$(find matrix-input -name falco-quickjs-reference -type f -print -quit)
+          test -n "$binary"
+          chmod +x "$binary"
+          mkdir -p web-diagnostics
+          if timeout 180 python3 tools/falco_live_preflight.py "$binary" --diagnostic-site "${{ matrix.site }}" --report web-diagnostics/result.json > web-diagnostics/run.log 2>&1; then
+            echo "Diagnostic host script pass; not a native rendering or media playback pass."
+          else
+            code=$?
+            if [ ! -s web-diagnostics/result.json ]; then printf '{"status":"INCOMPLETE","exit_code":%s}\n' "$code" > web-diagnostics/result.json; fi
+            echo "::warning::Diagnostic did not fully pass (exit $code); inspect report."
+          fi
+          cat web-diagnostics/result.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Falco-Web-Diagnostic-${{ matrix.site }}
+          path: web-diagnostics/
+          retention-days: 7

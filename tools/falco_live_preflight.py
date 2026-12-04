@@ -33,7 +33,7 @@ class Rect(C.Structure):
 class Module(C.Structure):
     _fields_=[("offset",U),("size",U),("url",S*2048)]
 class Input(C.Structure):
-    _fields_=[(x,U) for x in "size module module_count pool_used external_root import_map_size viewport viewport_height meta_count data_count data_used fetch_count fetch_used".split()]+[
+    _fields_=[(x,U) for x in "size module module_count pool_used external_root import_map_size viewport viewport_height meta_count data_count data_used fetch_count fetch_used current_script".split()]+[
         ("epoch_seconds",C.c_uint64),("uptime_ms",C.c_uint64),("page",Page),
         ("source",S*(256*1024)),("root",S*2048),("document_url",S*2048),("import_map",S*(64*1024)),
         ("attrs",(S*384)*N),("root_attrs",(S*512)*3),("meta_attrs",(S*384)*32),
@@ -62,6 +62,7 @@ class Snapshot(HTMLParser):
         self.roots=["","",""]
         self.metas=[]
         self.scripts=[]
+        self.script_meta=[]
         self.data=[]
         self.importmap=""
         self.capture=None
@@ -110,7 +111,9 @@ class Snapshot(HTMLParser):
             t=(a.get("type") or "").lower();src=a.get("src") or "";body="".join(chunks)
             if t=="importmap" and not self.importmap:self.importmap=body
             elif t in ("application/json","application/ld+json") and not src:self.data.append((raw,body,parent_ref,before))
-            elif t in ("","module","text/javascript","application/javascript","text/ecmascript","application/ecmascript"):self.scripts.append((src,body,t=="module"))
+            elif t in ("","module","text/javascript","application/javascript","text/ecmascript","application/ecmascript"):
+                self.scripts.append((src,body,t=="module"))
+                self.script_meta.append((raw,parent_ref,before))
             return
         if tag=="body":self.body=False;return
         for i in range(len(self.stack)-1,-1,-1):
@@ -210,6 +213,10 @@ def run(binary,url,fixtures,extra_hosts=(),allow_static=False):
                     job.source=b;job.size=len(b)
                 else:
                     job.root=fit(roots[0],2048);job.external_root=int(bool(src))
+                    raw,parent_ref,before=doc.script_meta[idx]
+                    if not module and job.data_count<32 and len(raw.encode())<512:
+                        d=job.data_scripts[job.data_count];d.offset=job.data_used;d.size=0;d.parent_ref=parent_ref;d.before=before;d.attrs=fit(raw,512)
+                        job.data_count+=1;job.current_script=job.data_count
                     if src:add_module(job,job.root.decode(),hosts)
                     else:
                         b=text.encode()
@@ -255,6 +262,8 @@ DIAGNOSTIC_SITES={
     "hackernews":("https://news.ycombinator.com/",("news.ycombinator.com",)),
     "rust":("https://www.rust-lang.org/",("www.rust-lang.org","static.rust-lang.org","rust-lang.github.io")),
     "stackoverflow":("https://stackoverflow.com/",("cdn.sstatic.net","stacks.stackoverflow.com")),
+    "falcon-publish":("https://publish.falconos.tech/",("challenges.cloudflare.com",)),
+    "gokhanlab-olimpiyat":("https://olimpiyat.gokhanlab.com/",()),
 }
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("binary");p.add_argument("--report",default="build/falco-preflight.json");p.add_argument("--fixtures",type=Path,default=None);p.add_argument("--diagnostic-site",choices=DIAGNOSTIC_SITES);a=p.parse_args()

@@ -16,6 +16,11 @@ static const char *doc_map,*doc_attrs,*doc_roots,*doc_meta;
 static u32 doc_map_size,doc_meta_count,doc_viewport,doc_data_count;
 static const char*const*doc_data;static const u32*doc_data_sizes,*doc_data_parents,*doc_data_before;static const char*doc_data_attrs;
 static char doc_cookie[FJ_COOKIE];
+static const char *doc_current_script;
+static u32 doc_current_parent,doc_current_before;
+void fmw_quickjs_set_current_script(const char*attrs,u32 parent,u32 before){
+    doc_current_script=attrs;doc_current_parent=parent;doc_current_before=before;
+}
 static u32 doc_viewport_height;
 static fmw_box_t snapshot_boxes[FMW_NODES];
 void fmw_quickjs_set_viewport_height(u32 height){doc_viewport_height=height;}
@@ -23,7 +28,7 @@ void fmw_quickjs_set_data_scripts(const char*const*data,const u32*sizes,const ch
 void fmw_quickjs_set_document(const char*map,u32 size,const char*attrs,const char*roots,const char*meta,u32 count,u32 viewport){
     if(attrs)fmw_quickjs_clear_media();
     doc_map=map;doc_map_size=size;doc_attrs=attrs;doc_roots=roots;doc_meta=meta;doc_meta_count=count;doc_viewport=viewport;
-    fmw_quickjs_set_data_scripts(0,0,0,0,0,0);doc_cookie[0]=0;
+    fmw_quickjs_set_data_scripts(0,0,0,0,0,0);fmw_quickjs_set_current_script(0,0,0);doc_cookie[0]=0;
 }
 extern bool falco_quickjs_isolated(const fj_input*,fj_output*);
 static u64 epoch(void){
@@ -55,6 +60,13 @@ static bool prepare(fmw_page_t*p,const char*source,u32 size,bool module){
             bounded(d->attrs,sizeof d->attrs,doc_data_attrs+i*FJ_DATA_ATTR);
             k_memcpy(job.data_pool+job.data_used,doc_data[i],n);job.data_used+=n;
         }
+    }
+    if(!module&&doc_current_script&&job.data_count<FJ_DATA_SCRIPTS&&
+       doc_current_parent<=p->count+1u&&doc_current_before<=p->count){
+        fj_data_script*d=&job.data_scripts[job.data_count++];
+        d->offset=job.data_used;d->size=0;d->parent_ref=doc_current_parent;d->before=doc_current_before;
+        bounded(d->attrs,sizeof d->attrs,doc_current_script);
+        job.current_script=job.data_count;
     }
     bounded(job.cookie,sizeof job.cookie,doc_cookie);
     /* Native initial layout, once per graph, not per missing-module retry. */

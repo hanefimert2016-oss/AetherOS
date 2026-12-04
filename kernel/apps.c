@@ -4792,7 +4792,7 @@ static void browser_load(void){
         k_strcat(browser_status,"limit | nodes ");k_itoa(browser_dom.count,num,10);k_strcat(browser_status,num);
         k_strcat(browser_status," CSS ");k_itoa(browser_dom.css_rules,num,10);k_strcat(browser_status,num);
     }
-    else if(browser_loaded&&browser_miniweb&&(browser_dom.resources_failed||browser_dom.js_errors||browser_dom.module_scripts)){
+    else if(browser_loaded&&browser_miniweb&&(browser_dom.resources_failed||browser_dom.js_errors||browser_dom.script_failed||browser_dom.module_scripts)){
         char num[16];k_strcpy(browser_status,"HTTPS | CSS missing ");
         k_itoa(browser_dom.css_failed,num,10);k_strcat(browser_status,num);
         k_strcat(browser_status," | JS errors ");k_itoa(browser_dom.js_errors+browser_dom.script_failed,num,10);k_strcat(browser_status,num);

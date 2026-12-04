@@ -71,7 +71,7 @@ typedef struct {unsigned offset,size,status;char url[FJ_MODULE_URL],content_type
 typedef struct {char id[32],klass[256],tag[32],text[224];int parent;unsigned char hidden,removed;} fj_node;
 typedef struct {unsigned count;fj_node nodes[FJ_NODES];} fj_page;
 typedef struct {
-    unsigned size,module,module_count,pool_used,external_root,import_map_size,viewport,viewport_height,meta_count,data_count,data_used,fetch_count,fetch_used;
+    unsigned size,module,module_count,pool_used,external_root,import_map_size,viewport,viewport_height,meta_count,data_count,data_used,fetch_count,fetch_used,current_script; /* 1-based descriptor in data_scripts; zero for modules. */
     unsigned long long epoch_seconds,uptime_ms;
     fj_page page;char source[FJ_SOURCE_MAX];
     char root[FJ_MODULE_URL],document_url[FJ_MODULE_URL];
