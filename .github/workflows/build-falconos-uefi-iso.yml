@@ -208,7 +208,7 @@ jobs:
           mkdir -p build
           find /usr/share/ca-certificates/mozilla -type f -name '*.crt' -print0 | sort -z | xargs -0 cat > build/mozilla-roots.pem
           test -s build/mozilla-roots.pem
-          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=1 ENABLE_NATIVE_MARKET=1 ENABLE_FALCO_IMAGE=1 ENABLE_FALCO_JS=1 EXTRA_CFLAGS="-DFALCON_BUILD102 -DFALCON_QEMU_BROWSER_TEST" TLS_CA_BUNDLE="$PWD/build/mozilla-roots.pem" 2>&1 | tee actions-compile.log
+          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=1 ENABLE_NATIVE_MARKET=1 ENABLE_FALCO_IMAGE=1 ENABLE_FALCO_JS=1 EXTRA_CFLAGS="-DFALCON_BUILD103 -DFALCON_QEMU_BROWSER_TEST" TLS_CA_BUNDLE="$PWD/build/mozilla-roots.pem" 2>&1 | tee actions-compile.log
           python3 tools/patch_quickjs_sources.py build/quickjs-ng
           cc -std=gnu11 -O2 -DNDEBUG -D_GNU_SOURCE -Ibuild/quickjs-ng workers/falco_quickjs_port.c build/quickjs-ng/quickjs.c build/quickjs-ng/dtoa.c build/quickjs-ng/libregexp.c build/quickjs-ng/libunicode.c -lm -pthread -o /tmp/falco-quickjs-reference
           timeout 30 /tmp/falco-quickjs-reference
@@ -311,7 +311,7 @@ jobs:
                   im=Image.open(shot); im.save('dist/FalconOS-Screenshot.png')
                   print('PASS: UEFI framebuffer screenshot',im.size)
                   from qemu_installer_wifi_test import verify_wifi_skip
-                  verify_wifi_skip(mon,debug,proc,capture,shot,devices=True,media_test=True)
+                  verify_wifi_skip(mon,debug,proc,capture,shot,devices=True,media_test=True,codedium_ui_test=True)
               finally:
                   proc.terminate()
                   try:proc.communicate(timeout=4)

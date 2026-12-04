@@ -31,6 +31,21 @@ function allowed(line){
   return sdkSimple([cmd,...args]);
 }
 function field(s,n){return s.length>0&&s.length<n&&!/[|<>&$]/.test(s);}
+function modernUI(line,seen){
+  const eq=line.indexOf("=");if(eq<0)return false;
+  const key=line.slice(4,eq),v=line.slice(eq+1);
+  const choices={theme:["system","midnight","light"],accent:["blue","teal","violet","amber","rose"],layout:["grid","stack"]};
+  if(Object.hasOwn(choices,key)||key==="badge"){
+    if(seen.has(key))return false;seen.add(key);
+    return key==="badge"?field(v,30):choices[key].includes(v);
+  }
+  if(!["card","progress","note"].includes(key))return false;
+  const count=[...seen].filter(k=>k.startsWith("widget-")).length;
+  if(count>=8)return false;seen.add("widget-"+count);
+  if(key==="note")return field(v,65);
+  const p=v.split("|");
+  return p.length===(key==="card"?2:3)&&field(p[0],65)&&p[1].length<19&&sdkOperand(p[1])&&(key==="card"||sdkInteger(p[2])&&Number(p[2])>0);
+}
 export function validPackage(s){
   if(typeof s!=="string"||s.length<70||s.length>4095||/[^\x20-\x7e\n]/.test(s)||!s.endsWith("\n"))return null;
   const l=s.split("\n");
@@ -39,14 +54,14 @@ export function validPackage(s){
   if(!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[a-z0-9-]+(?:\.[a-z0-9-]+)*)?$/.test(v))return null;
   const [main,pre]=v.split(/-(.*)/s);
   if(main.split(".").some(x=>Number(x)>4294967295)||pre&&pre.split(".").some(x=>/^0\d+$/.test(x)))return null;
-  let title=0,desc=0,buttons=0,commands=0;
+  let title=0,desc=0,buttons=0,commands=0;const modernSeen=new Set();
   for(const line of l.slice(6,-1)){
     if(line.length>182)return null;
     if(line.startsWith("#ui:")){
       if(line.startsWith("#ui:title=")){if(title++||!field(line.slice(10),70))return null;}
       else if(line.startsWith("#ui:text=")){if(desc++||!field(line.slice(9),164))return null;}
       else if(line.startsWith("#ui:button=")){const i=line.indexOf("|",11);if(++buttons>12||i<0||!field(line.slice(11,i),30)||!allowed(line.slice(i+1)))return null;}
-      else return null;
+      else if(!modernUI(line,modernSeen))return null;
     }else if(line&&!line.startsWith("#")){if(!allowed(line))return null;commands++;}
   }
   return commands?{id:l[1].slice(3),version:v}:null;

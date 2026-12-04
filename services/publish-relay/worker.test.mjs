@@ -50,3 +50,12 @@ test("CodeDium SDK 1.2 extended numeric grammar",()=>{
    assert.equal(validPackage(pkg.replace("echo hello",line)),null,line);
  }
 });
+
+test("SDK 1.3 declarative GUI policy",()=>{
+ const body="let count 25\n#ui:theme=midnight\n#ui:accent=teal\n#ui:layout=grid\n#ui:badge=LOCAL\n#ui:card=Count|@count\n#ui:progress=Goal|@count|100\n#ui:note=Local data only\n#ui:button=Add|inc count";
+ assert.equal(validPackage(pkg.replace("echo hello",body)).id,"demo-app");
+ for(const bad of ["#ui:theme=light","#ui:progress=Bad|1|0","#ui:card=Bad|@Invalid","#ui:note=<bad>","#ui:card=x|1|2","#ui:accent=custom"]){
+   assert.equal(validPackage(pkg.replace("echo hello",body+"\n"+bad)),null,bad);
+ }
+ assert.equal(validPackage(pkg.replace("echo hello",body+("\n#ui:card=Extra|1").repeat(6))),null);
+});

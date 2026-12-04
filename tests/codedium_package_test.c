@@ -49,6 +49,11 @@ int main(void){
     must(codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),14);
     strcpy(gui,extended);strcat(gui,"repeat 2 unsetvar total\n");
     must(!codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),15);
-    puts("PASS CodeDium SDK 1.2 metadata, 12 GUI actions, SDK grammar and consistent 4095-byte package boundary");
+    strcpy(gui,extended);strcat(gui,"#ui:theme=midnight\n#ui:accent=teal\n#ui:layout=grid\n#ui:badge=LOCAL\n#ui:card=Total|@total\n#ui:progress=Goal|@total|100\n#ui:note=Local only\n#ui:button=Add|inc total\n");
+    must(codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),16);
+    strcat(gui,"#ui:theme=light\n");must(!codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),17);
+    strcpy(gui,extended);strcat(gui,"#ui:progress=Goal|@total|0\n");must(!codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),18);
+    strcpy(gui,extended);for(int i=0;i<9;i++)strcat(gui,"#ui:card=Total|@total\n");must(!codedium_build_pkg(gui,(u32)strlen(gui),package,sizeof package,&result),19);
+    puts("PASS CodeDium SDK 1.3 GUI directives, metadata, 12 actions and package boundary");
     return 0;
 }

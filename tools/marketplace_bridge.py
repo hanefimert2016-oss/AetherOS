@@ -87,6 +87,31 @@ def command_allowed(line):
 def ui_field(value, limit):
     return 0 < len(value) < limit and all(32 <= ord(c) <= 126 and c not in "|<>&$" for c in value)
 
+def modern_ui(line, seen):
+    key, sep, value = line[4:].partition("=")
+    if not sep:
+        return None
+    choices = {"theme": {"system", "midnight", "light"},
+               "accent": {"blue", "teal", "violet", "amber", "rose"},
+               "layout": {"grid", "stack"}}
+    if key in choices or key == "badge":
+        if key in seen:
+            return False
+        seen.add(key)
+        return ui_field(value, 30) if key == "badge" else value in choices[key]
+    if key in {"card", "progress", "note"}:
+        count = sum(1 for k in seen if k.startswith("widget-"))
+        if count >= 8:
+            return False
+        seen.add("widget-" + str(count))
+        if key == "note":
+            return ui_field(value, 65)
+        fields = value.split("|")
+        if len(fields) != (3 if key == "progress" else 2):
+            return False
+        return ui_field(fields[0], 65) and len(fields[1]) < 19 and sdk_operand(fields[1]) and (key == "card" or (sdk_integer(fields[2]) and int(fields[2]) > 0))
+    return None
+
 def validate_package(raw, app_id):
     if not 70 <= len(raw) <= 4095 or any(c != 10 and not 32 <= c <= 126 for c in raw):
         raise ValueError("invalid or oversized package")
@@ -115,6 +140,7 @@ def validate_package(raw, app_id):
     if not script.endswith("\n"):
         raise ValueError("script must end with newline")
     title = desc = buttons = commands = 0
+    modern_seen = set()
     for number, line in enumerate(script.split("\n")[:-1], 1):
         if len(line) > 182:
             raise ValueError(f"line too long: {number}")
@@ -130,7 +156,7 @@ def validate_package(raw, app_id):
                 caption, sep, action = line[11:].partition("|")
                 valid = buttons <= 12 and bool(sep) and ui_field(caption, 30) and command_allowed(action)
             else:
-                valid = False
+                valid = modern_ui(line, modern_seen)
             if not valid:
                 raise ValueError(f"invalid GUI directive on line {number}")
         elif line and not line.startswith("#"):

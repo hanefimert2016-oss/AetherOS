@@ -44,7 +44,7 @@ def click_right(monitor):
 def send_enter(monitor):
     send_key(monitor,"ret")
 
-def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False,media_test=False):
+def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False,media_test=False,codedium_ui_test=False):
     def wait_step(name,timeout=90):
         marker=("SETUP:"+name+"\n").encode()
         until=time.monotonic()+timeout
@@ -149,6 +149,45 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False,media_test=Fa
         send_key(monitor,"s");time.sleep(.2)
         send_key(monitor,"esc");time.sleep(.35);send_key(monitor,"esc");time.sleep(.35)
         print("PASS: real local PNG decoded and displayed, and FVID video rendered advancing distinct frames in QEMU")
+    if codedium_ui_test:
+        # Exercise ordinary keyboard-driven CodeDium template, in-memory
+        # package builder and native GUI. The real progress fill must change.
+        send_key(monitor,"f2");time.sleep(.65)
+        mark=len(debug.read_bytes())
+        for ch in "codedium":
+            send_key(monitor,ch);time.sleep(.12)
+        send_enter(monitor)
+        wait_marker(b"CODEDIUM:EDITOR-READY",mark,timeout=30)
+        send_key(monitor,"f11");time.sleep(.4)
+        mark=len(debug.read_bytes());send_key(monitor,"f11")
+        wait_marker(b"CODEDIUM:TEMPLATE-LOADED",mark)
+        capture(monitor,shot)
+        with Image.open(shot) as image:image.save("dist/FalconOS-CodeDium-GUI-Designer.png")
+        mark=len(debug.read_bytes());send_key(monitor,"f9")
+        wait_marker(b"PKG:FAPP-LAUNCHED\n",mark)
+        def ui_pixels(name):
+            capture(monitor,shot)
+            with Image.open(shot) as image:
+                image.save("dist/"+name)
+                rgb=image.convert("RGB")
+                hist=rgb.getcolors(rgb.width*rgb.height)
+                assert hist is not None
+                counts={c:n for n,c in hist}
+                assert counts.get((16,24,32),0)>20000,"Native dashboard background absent"
+                assert counts.get((25,37,49),0)>20000,"Native cards absent"
+                return counts.get((45,212,191),0)
+        before=ui_pixels("FalconOS-CodeDium-Dashboard-Before.png")
+        mark=len(debug.read_bytes());send_enter(monitor)
+        wait_marker(b"CODEDIUM:UI-ACTION-OK\n",mark)
+        after=ui_pixels("FalconOS-CodeDium-Dashboard-After.png")
+        assert after-before>200,(before,after,"Progress bar did not grow")
+        send_key(monitor,"tab");time.sleep(.5)
+        ui_pixels("FalconOS-CodeDium-Actions.png")
+        send_key(monitor,"esc");time.sleep(.5)
+        # Restore editor text without saving/publishing the template.
+        command(monitor,"send-key",{"keys":[{"type":"qcode","data":"ctrl"},{"type":"qcode","data":"z"}],"hold-time":80})
+        time.sleep(.35);send_key(monitor,"esc");time.sleep(.6)
+        print("PASS: CodeDium SDK 1.3 GUI preview, native dashboard and user action changed rendered live progress")
     # QMP button events must traverse the guest PS/2 device. A real right
     # click on unused desktop (the pointer starts in the middle) opens menu.
     offset=len(debug.read_bytes())

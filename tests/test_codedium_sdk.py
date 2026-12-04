@@ -21,6 +21,15 @@ class SDKTests(unittest.TestCase):
         for line in ["abs x 1", "swap x @y", "clamp x 0", "repeat 65 inc x", "repeat 2 unsetvar x", "when 1 eq 1 unsetvar x;reboot"]:
             self.assertFalse(command_allowed(line), line)
 
+    def test_modern_ui(self):
+        body="let count 25\n#ui:theme=midnight\n#ui:accent=teal\n#ui:layout=grid\n#ui:badge=LOCAL\n#ui:card=Count|@count\n#ui:progress=Goal|@count|100\n#ui:note=Local data only\n#ui:button=Add|inc count\n"
+        self.assertEqual(validate_package((HEAD+body).encode(),"sdk-demo")["id"],"sdk-demo")
+        for bad in ["#ui:theme=light","#ui:progress=Bad|1|0","#ui:card=Bad|@Invalid","#ui:note=<bad>","#ui:card=x|1|2","#ui:accent=custom"]:
+            with self.assertRaises(ValueError):
+                validate_package((HEAD+body+bad+"\n").encode(),"sdk-demo")
+        with self.assertRaises(ValueError):
+            validate_package((HEAD+body+"#ui:card=Extra|1\n"*6).encode(),"sdk-demo")
+
     def test_packages(self):
         body = "let count 0\n" + "".join(f"#ui:button=Action {i}|add count 1\n" for i in range(12))
         self.assertEqual(validate_package((HEAD+body).encode(), "sdk-demo")["id"], "sdk-demo")

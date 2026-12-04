@@ -1,6 +1,7 @@
 /* One shared command policy for FAPP/1 builder, loader and execution. */
 #include "falcon.h"
 #include "fapp_sdk.h"
+#include "fapp_ui.h"
 
 bool market_line_allowed(const char *line, i32 size) {
     static const char *allowed[] = {
@@ -48,10 +49,11 @@ static bool ui_text(const char*p,u32 n,u32 cap){
 }
 bool fapp_ui_validate(const char*script,u32 bytes){
  if(!script||bytes>4095)return false;
- u32 title=0,desc=0,buttons=0;
+ u32 title=0,desc=0,buttons=0;fui_spec ui={0};
  for(u32 pos=0;pos<bytes;){u32 start=pos;while(pos<bytes&&script[pos]!='\n')pos++;u32 n=pos-start;const char*p=script+start;
   if(pos<bytes)pos++;
   if(n<4||k_strncmp(p,"#ui:",4))continue;
+  i32 modern=fui_parse(&ui,p,n);if(modern<0)return false;if(modern>0)continue;
   if(n>=10&&!k_strncmp(p,"#ui:title=",10)){if(title++||!ui_text(p+10,n-10,70))return false;}
   else if(n>=9&&!k_strncmp(p,"#ui:text=",9)){if(desc++||!ui_text(p+9,n-9,164))return false;}
   else if(n>=11&&!k_strncmp(p,"#ui:button=",11)){
