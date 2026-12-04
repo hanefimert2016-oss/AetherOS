@@ -524,7 +524,7 @@ typedef struct {
     char heading[70],description[164];
     fsdk_state sdk;
     fui_spec ui;
-    i32 ui_page,widget_cursor,result_cursor,action_status;
+    i32 ui_page,widget_cursor,result_cursor,action_status,input_focus;
 } fapp_context_t;
 static fapp_context_t FAPP_CONTEXTS[49];
 static fapp_context_t *FAPP_CTX=&FAPP_CONTEXTS[0];
@@ -4698,7 +4698,7 @@ static bool browser_work_poll(void){
         const char*tag="\nFALCO:STILL-LOADING-AFTER-60S\n";while(*tag)outb(0xe9,(u8)*tag++);
 #endif
     }
-    if(now-browser_last_paint>=250u){
+    if(now-browser_last_paint>=1000u){
         browser_last_paint=now;
         i32 w=(i32)FB.width,h=(i32)FB.height;
         if(w>=340&&h>=130){
@@ -4740,7 +4740,7 @@ static void browser_load(void){
     for(u32 i=0;i+8<=n;i++)if(k_strncmp(u+i,".app.pkg",8)==0&&(i+8==n||u[i+8]=='?'||u[i+8]=='#')){pkg=true;break;}
     if(browser_download_requested||pkg){browser_load_inner();return;}
     browser_busy=true;browser_cancelled=browser_long_load_reported=false;browser_asset_count=0;
-    browser_work_start=pit_ms();browser_last_paint=browser_work_start-250u;browser_last_net_poll=browser_work_start-20u;browser_phase="Preparing page / network";
+    browser_work_start=pit_ms();browser_last_paint=browser_work_start-1000u;browser_last_net_poll=browser_work_start-20u;browser_phase="Preparing page / network";
     native_tcp_set_wait_hook(browser_work_poll);native_net_set_wait_hook(browser_work_poll);native_dhcp_set_wait_hook(browser_work_poll);fmw_set_work_hook(browser_parse_work_poll);
 #ifdef FALCON_RING3_TEST
     ring3_set_escape_cancel(true);
@@ -5974,9 +5974,9 @@ static void fapp_gui_reset(void){
     fapp_button_count=0;fapp_button_selected=0;fapp_gui_custom=false;
     fapp_gui_heading[0]=0;fapp_gui_description[0]=0;
     k_memset(fapp_buttons,0,sizeof fapp_buttons);
-    fsdk_reset(&FAPP_CTX->sdk);
+    k_memset(&FAPP_CTX->sdk,0,sizeof FAPP_CTX->sdk);
     k_memset(&FAPP_CTX->ui,0,sizeof FAPP_CTX->ui);
-    FAPP_CTX->ui_page=FAPP_CTX->widget_cursor=FAPP_CTX->result_cursor=FAPP_CTX->action_status=0;
+    FAPP_CTX->ui_page=FAPP_CTX->widget_cursor=FAPP_CTX->result_cursor=FAPP_CTX->action_status=FAPP_CTX->input_focus=0;
 }
 static bool fapp_gui_field(const char *start,i32 length,char *dest,i32 capacity){
     if(length<=0||length>=capacity)return false;
@@ -6032,7 +6032,7 @@ static bool fapp_gui_parse(const char *script){
         }
         line=*end?end+1:end;
     }
-    return true;
+    return fui_init_inputs(&FAPP_CTX->ui,&FAPP_CTX->sdk);
 }
 /* SDK arithmetic is interpreted before the limited shell allowlist.
  * No variable can become a shell command or change the global shell state. */
@@ -6074,7 +6074,24 @@ static void fapp_gui_run_action(i32 index){
 #endif
 }
 static void fapp_gui_input(i32 key){
+    if(FAPP_CTX->input_focus>0){
+        i32 i=FAPP_CTX->input_focus-1;
+        if(i>=FAPP_CTX->ui.count||key==KEY_ENTER||key==KEY_TAB||key==KEY_ESC){FAPP_CTX->input_focus=0;return;}
+        if(!(kbd_mod_state()&KMOD_CTRL)&&fsdk_text_edit(&FAPP_CTX->sdk,FAPP_CTX->ui.widgets[i].operand,key)){
+#ifdef FALCON_QEMU_BROWSER_TEST
+            if(!k_strcmp(fapp_running_source,"CodeDium in-memory preview")){const char*t="\nCODEDIUM:TEXT-EDITED\n";while(*t)outb(0xe9,(u8)*t++);}
+#endif
+        }
+        return;
+    }
     if(fui_active(&FAPP_CTX->ui)){
+        if(key==KEY_F4&&FAPP_CTX->ui_page==0){
+            for(u32 n=0;n<FAPP_CTX->ui.count;n++){
+                u32 i=(FAPP_CTX->widget_cursor+n)%FAPP_CTX->ui.count;
+                if(FAPP_CTX->ui.widgets[i].kind==FUI_INPUT){FAPP_CTX->widget_cursor=(i32)i;FAPP_CTX->input_focus=(i32)i+1;break;}
+            }
+            return;
+        }
         if(key==KEY_TAB){FAPP_CTX->ui_page=(FAPP_CTX->ui_page+1)%3;return;}
         if(FAPP_CTX->ui_page==0){
             i32 n=FAPP_CTX->ui.count;
@@ -6532,7 +6549,12 @@ static void code_run(void)
 {
     /* Preview has its own variables; validate every line before executing. */
     if(!fapp_ui_validate(code_text,(u32)code_len)){code_status="Invalid GUI directive";return;}
-    fsdk_state preview={0};
+    fsdk_state preview={0};fui_spec ui={0};
+    for(i32 at=0;at<code_len;){i32 end=at;while(end<code_len&&code_text[end]!='\n')end++;
+        if(fui_parse(&ui,code_text+at,(u32)(end-at))<0){code_status="Invalid UI directive";return;}
+        at=end+1;
+    }
+    if(!fui_init_inputs(&ui,&preview)){code_status="Text field initialization failed";return;}
     for(i32 pass=0;pass<2;pass++){
         if(pass==1)term_init();
         for(i32 at=0;at<code_len;){
@@ -6865,12 +6887,38 @@ static bool fapp_modern_button(i32 x,i32 y,i32 w,i32 h,const char*label,bool sel
     market_trim(x+9,y+(h-16)/2,label,chars,selected?c.ink:c.text);
     if(*click&&hover){*click=false;(void)mouse_consume_click();return true;}return false;
 }
-static void fapp_modern_widget(const fui_widget*w,i32 x,i32 y,i32 width,i32 height,fapp_colors c){
+static void fapp_draw_canvas(const fui_spec*u,i32 x,i32 y,i32 w,i32 h){
+    if(w<2||h<2)return;gfx_rect(x,y,w,h,0x0D141C);
+    i32 side=w<h?w:h;side--;x+=(w-side-1)/2;y+=(h-side-1)/2;
+    for(u32 i=0;i<u->shape_count;i++){
+        const fui_shape*s=&u->shapes[i];
+        i32 sx=x+s->x*side/1000,sy=y+s->y*side/1000;
+        if(s->kind==FUI_RECT){i32 ex=x+(s->x+s->a)*side/1000,ey=y+(s->y+s->b)*side/1000;gfx_rect(sx,sy,ex-sx+1,ey-sy+1,s->color);}
+        else if(s->kind==FUI_LINE)gfx_line(sx,sy,x+s->a*side/1000,y+s->b*side/1000,s->color);
+        else if(s->kind==FUI_CIRCLE){i32 radius=s->a*side/1000;if(radius>0)gfx_circle(sx,sy,radius,s->color);}
+    }
+}
+static void fapp_modern_widget(const fui_widget*w,i32 index,i32 x,i32 y,i32 width,i32 height,fapp_colors c){
     if(width<60||height<56)return;
     gfx_round_rect(x,y,width,height,11,c.surface);
     gfx_round_rect(x+8,y+12,3,height-24,1,c.accent);
     i32 v=0;bool known=fui_value(&FAPP_CTX->sdk,w,&v);
     char num[16];
+    if(w->kind==FUI_INPUT){
+        bool focus=FAPP_CTX->input_focus==index+1;
+        market_trim(x+21,y+7,w->label,(width-36)/8,c.muted);
+        gfx_round_rect(x+17,y+26,width-29,height-33,7,c.sub);
+        if(focus)gfx_round_outline(x+17,y+26,width-29,height-33,7,c.accent);
+        const char*value=fsdk_text_get(&FAPP_CTX->sdk,w->operand);if(!value)value="";
+        i32 chars=(width-49)/8;if(chars<1)chars=1;
+        u32 n=fsdk_length(value);if(focus&&n>(u32)chars)value+=n-(u32)chars;
+        market_trim(x+23,y+32,value[0]?value:focus?"Type text":"Click or F4 to edit",chars,value[0]?c.text:c.muted);
+        return;
+    }
+    if(w->kind==FUI_CANVAS){
+        market_trim(x+21,y+7,w->label,(width-36)/8,c.muted);
+        fapp_draw_canvas(&FAPP_CTX->ui,x+17,y+25,width-29,height-32);return;
+    }
     if(w->kind==FUI_NOTE){
         gfx_text(x+21,y+8,"NOTE",c.muted);
         market_trim(x+21,y+30,w->label,(width-36)/8,c.text);return;
@@ -6910,7 +6958,7 @@ static void render_fapp_modern(i32 x,i32 y,i32 w,i32 h){
     i32 mx,my;bool held;mouse_get(&mx,&my,&held);(void)held;bool click=wm_click_enabled();
     const char*tabs[]={"Dashboard","Actions","Results"};
     i32 tw=(wide-16)/3;
-    for(i32 i=0;i<3;i++)if(fapp_modern_button(left+i*(tw+8),y+83,tw,29,tabs[i],FAPP_CTX->ui_page==i,c,&click,mx,my))FAPP_CTX->ui_page=i;
+    for(i32 i=0;i<3;i++)if(fapp_modern_button(left+i*(tw+8),y+83,tw,29,tabs[i],FAPP_CTX->ui_page==i,c,&click,mx,my)){FAPP_CTX->ui_page=i;FAPP_CTX->input_focus=0;}
     i32 top=y+122,bottom=y+h-27,footer_width=wide;
     if(FAPP_CTX->ui_page==0){
         i32 quick=fapp_button_count>2?2:fapp_button_count;
@@ -6921,7 +6969,11 @@ static void render_fapp_modern(i32 x,i32 y,i32 w,i32 h){
             i32 shown=(i32)u->count-first;if(shown>grid.per_page)shown=grid.per_page;
             for(i32 i=0;i<shown;i++){
                 i32 wx=left+(i%grid.cols)*(grid.cell_w+12),wy=top+(i/grid.cols)*(grid.cell_h+8);
-                fapp_modern_widget(&u->widgets[first+i],wx,wy,grid.cell_w,grid.cell_h,c);
+                i32 index=first+i;
+                if(click&&u->widgets[index].kind==FUI_INPUT&&mx>=wx&&mx<wx+grid.cell_w&&my>=wy&&my<wy+grid.cell_h){
+                    click=false;(void)mouse_consume_click();FAPP_CTX->input_focus=index+1;FAPP_CTX->widget_cursor=index;
+                }
+                fapp_modern_widget(&u->widgets[index],index,wx,wy,grid.cell_w,grid.cell_h,c);
             }
             if(!u->count)gfx_text(left+8,top+12,"Choose an action to begin.",c.muted);
             if(u->count>grid.per_page&&wide>=360){
@@ -6933,7 +6985,7 @@ static void render_fapp_modern(i32 x,i32 y,i32 w,i32 h){
         if(quick){
             i32 bw=(wide-(quick-1)*8)/quick;
             for(i32 i=0;i<quick;i++)if(fapp_modern_button(left+i*(bw+8),bottom-34,bw,31,fapp_buttons[i].caption,fapp_button_selected%quick==i,c,&click,mx,my)){
-                fapp_button_selected=i;fapp_gui_run_action(i);
+                FAPP_CTX->input_focus=0;fapp_button_selected=i;fapp_gui_run_action(i);
             }
         }
     }else if(FAPP_CTX->ui_page==1){
@@ -7434,6 +7486,9 @@ void apps_input_active(i32 key)
         return;
     }
     if(active_app==CODEDIUM_APP_ID&&code_review_input){code_input_key(key);return;}
+    if(key==KEY_ESC&&(active_app>=builtin_app_count()||active_app==FAPP_RUNNER_APP_ID)){
+        fapp_select_context(active_app);if(FAPP_CTX->input_focus){fapp_gui_input(key);return;}
+    }
     if (key == KEY_ESC) { if(active_app==22)fpassword_lock();if(active_app==21&&nc_edit){nc_wipe();return;}if((active_app==14||active_app==13)&&web_downloads){web_downloads=false;return;}if(active_app==21)nc_wipe();apps_close(); return; }
     if(active_app>=builtin_app_count()||active_app==FAPP_RUNNER_APP_ID){fapp_select_context(active_app);fapp_gui_input(key);return;}
     if (APPS[active_app].input) APPS[active_app].input(key);
