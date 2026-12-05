@@ -1,0 +1,13 @@
+name: FalconOS Build 114 browser and media pipeline
+on:
+  push:
+    branches: [ci/build114-media-pipeline]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-build-and-test:
+    uses: ./.github/workflows/build-falconos-uefi-iso.yml
+    with:
+      with_intro: true
+      fast_iso: false

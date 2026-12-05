@@ -232,7 +232,7 @@ typedef bool (*worker_result_fn)(const void*,void*);
 #endif
 static bool worker_run(const u8*start,const u8*end,u32 text_bytes,const void*prefix,u32 prefix_size,const void*data,u32 bytes,u32 output_size,u64 fs_base,worker_result_fn read_result,void*ctx){
     u32 input_cap=sizeof(fi_input),output_offset=FI_OUTPUT,input_offset=FI_INPUT,stack_offset=FI_STACK,arena=FI_ARENA;
-    bool large_avc=false;
+    bool large_avc=false;u32 job_ticks=300u;
     if(!fs_base&&text_bytes==FI_TEXT&&prefix&&prefix_size==sizeof(favc_request)){
         const favc_request*r=prefix;
         if(r->magic==FAVC_MAGIC&&favc_large_request(r)){
@@ -256,6 +256,9 @@ static bool worker_run(const u8*start,const u8*end,u32 text_bytes,const void*pre
         if(available>low_end)available=low_end;
         heap_bytes=fj_select_heap(available,request->size+request->pool_used);
         if(!heap_bytes)return false;
+        /* Heavy module graphs need time for actual compilation and initial jobs.
+         * Retain a hard watchdog and the user's Escape cancellation. */
+        job_ticks=request->pool_used>=FJ_MIB?4500u:1600u;
         arena=FJ_ARENA_FOR(heap_bytes);input_offset=FJ_INPUT;output_offset=FJ_OUTPUT;stack_offset=FJ_STACK_FOR(heap_bytes);input_cap=output_offset-input_offset-4096u;
         if(output_size>FJ_HEAP_BASE-FJ_OUTPUT-4096u)return false;
     }
@@ -309,7 +312,7 @@ static bool worker_run(const u8*start,const u8*end,u32 text_bytes,const void*pre
 #if defined(FALCON_QEMU_BROWSER_TEST) && defined(FALCON_QUICKJS_WORKER)
     if(heap_bytes){const char*tag="\nFALCO:HEAP js_mib=";while(*tag)outb(0xe9,(u8)*tag++);char num[16];k_itoa((i32)(FJ_MEMORY_LIMIT(heap_bytes)/FJ_MIB),num,10);for(u32 k=0;num[k];k++)outb(0xe9,(u8)num[k]);outb(0xe9,'\n');}
 #endif
-    ring3_user_fs_base=fs_base;sandbox_begin(fs_base?1600u:large_avc?800u:300u);
+    ring3_user_fs_base=fs_base;sandbox_begin(large_avc?1200u:job_ticks);
     ring3_enter(FI_BASE,FI_BASE+arena-8u);
     sandbox_end();image_job=false;ring3_user_fs_base=0;
     __asm__ volatile("wrmsr"::"a"(fs_lo),"d"(fs_hi),"c"(0xc0000100u):"memory");
@@ -364,11 +367,11 @@ bool falco_mp3_isolated(const fm3_request*r,const u8*p,fm3_result*out){
  return worker_run(_binary_falco_image_worker_bin_start,_binary_falco_image_worker_bin_end,FI_TEXT,r,sizeof *r,p,r->size,sizeof *out,0,read_mp3,out)&&out->consumed<=r->size;
 }
 #include "../workers/falco_avc_aac_abi.h"
-typedef struct{u8*rgb;u32 w,h;} avc_copy;
-static bool read_avc(const void*p,void*ctx){const favc_result*r=p;avc_copy*c=ctx;if(r->status!=FAVC_OK||r->width!=c->w||r->height!=c->h)return false;k_memcpy(c->rgb,r->rgb565,c->w*c->h*2u);return true;}
+typedef struct{u8*rgb;u32 w,h,frames;} avc_copy;
+static bool read_avc(const void*p,void*ctx){const favc_result*r=p;avc_copy*c=ctx;if(r->status!=FAVC_OK||r->width!=c->w||r->height!=c->h||r->frames!=c->frames)return false;k_memcpy(c->rgb,r->rgb565,c->w*c->h*2u*c->frames);return true;}
 bool falco_avc_isolated(const favc_request*r,const u8*p,u8*out){
- if(!r||!p||!out||r->magic!=FAVC_MAGIC||!r->bytes||r->bytes>FAVC_INPUT||!r->w||r->w>FAVC_MAX_W||!r->h||r->h>FAVC_MAX_H||r->target>FAVC_MAX_GOP)return false;
- avc_copy c={out,r->w,r->h};return worker_run(_binary_falco_image_worker_bin_start,_binary_falco_image_worker_bin_end,FI_TEXT,r,sizeof *r,p,r->bytes,(u32)__builtin_offsetof(favc_result,rgb565)+r->w*r->h*2u,0,read_avc,&c);
+ if(!r||!p||!out||r->magic!=FAVC_MAGIC||!r->bytes||r->bytes>FAVC_INPUT||!r->w||r->w>FAVC_MAX_W||!r->h||r->h>FAVC_MAX_H||r->target>FAVC_MAX_GOP||favc_count(r)>favc_batch_limit(r->w,r->h)||favc_count(r)-1u>FAVC_MAX_GOP-r->target)return false;
+ avc_copy c={out,r->w,r->h,favc_count(r)};return worker_run(_binary_falco_image_worker_bin_start,_binary_falco_image_worker_bin_end,FI_TEXT,r,sizeof *r,p,r->bytes,(u32)__builtin_offsetof(favc_result,rgb565)+r->w*r->h*2u*c.frames,0,read_avc,&c);
 }
 static bool read_aac(const void*p,void*ctx){const faac_result*r=p;if(r->status!=FAAC_OK||!r->consumed||r->consumed>FAAC_INPUT||r->last_offset>=r->consumed||!r->frames||r->frames>FAAC_MAX_FRAMES)return false;k_memcpy(ctx,r,sizeof *r);return true;}
 bool falco_aac_isolated(const faac_request*r,const u8*p,faac_result*out){

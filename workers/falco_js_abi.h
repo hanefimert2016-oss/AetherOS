@@ -9,14 +9,14 @@
 #define FJ_NEED_MODULE 0x464a4d4fu
 #define FJ_NEED_FETCH 0x464a4654u
 #define FJ_FETCH_MAX 8u
-#define FJ_FETCH_POOL (512u*1024u)
+#define FJ_FETCH_POOL (1024u*1024u)
 #define FJ_CONTENT_TYPE 128u
 #define FJ_FAILED 0x464a4641u
 /* Fixed read-only IPC followed by a RAM-sized private heap and guarded stack. */
 #define FJ_MIB (1024u*1024u)
 #define FJ_INPUT FI_WORK
 #define FJ_OUTPUT (20u*FJ_MIB)
-#define FJ_HEAP_BASE (22u*FJ_MIB)
+#define FJ_HEAP_BASE (24u*FJ_MIB)
 #define FJ_HEAP_CONFIG (FJ_TLS+2048u)
 #define FJ_MIN_WORK_BYTES (48u*FJ_MIB)
 #define FJ_MAX_WORK_BYTES (384u*FJ_MIB)
@@ -54,7 +54,7 @@ static inline unsigned fj_native_heap_bytes(void){
 #define FJ_ATTR 384u
 #define FJ_INLINE_STYLE 384u
 #define FJ_STYLE_POOL (256u*1024u)
-#define FJ_MEDIA_TRACK (48u*1024u)
+#define FJ_MEDIA_TRACK (512u*1024u)
 #define FJ_ROOT_ATTR 512u
 #define FJ_HEAD_META 32u
 #define FJ_META_ATTR 384u

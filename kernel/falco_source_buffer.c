@@ -1,5 +1,5 @@
-/* Bounded incremental ISO BMFF backend; no JS DOM compatibility claim.
- * One selected AVC Baseline or AAC-LC track per source, including muxed input. */
+/* Bounded ISO BMFF backend: incremental fragmented sources or a complete
+ * conventional MP4 with validated sample tables. One selected track. */
 #include "falco_source_buffer.h"
 #define T(a,b,c,d) ((u32)(a)<<24|(u32)(b)<<16|(u32)(c)<<8|(u32)(d))
 typedef struct {u32 at,p,end,t;} box;
@@ -28,7 +28,7 @@ static bool has(const fms_source*s,box p,u32 t){
 static bool avcc(fms_source*s,box e){
  if(e.end-e.p<78)return false;
  u32 wh=be(s->data+e.p+24);s->w=wh>>16;s->h=wh&65535u;
- if(!s->w||s->w>320||!s->h||s->h>180)return false;
+ if(!s->w||s->w>FAVC_MAX_W||!s->h||s->h>FAVC_MAX_H)return false;
  box a,p={0,e.p+78,e.end,0};
  if(!find(s,p,T('a','v','c','C'),&a)||a.end-a.p<7)return false;
  const u8*v=s->data+a.p;if(v[0]!=1||v[1]!=66||(v[4]&3)!=3)return false;
@@ -98,6 +98,119 @@ static bool track_init(fms_source*s,box moov){
  }
  return defaults;
 }
+/* Validate the complete, non-fragmented sample tables before admitting
+ * any bytes to a decoder. No guessed offsets or compressed/encrypted tables. */
+static bool table_size(box b,u32 head,u32 stride,u32 count){
+ return head<=b.end-b.p&&(u64)stride*count==b.end-b.p-head;
+}
+static bool full_zero(const fms_source*s,box b){u32 v;return val(s,b,0,&v)&&v==0;}
+static bool wide_val(const fms_source*s,box b,u32 at,u64*out){
+ u32 hi,lo;if(!val(s,b,at,&hi)||!val(s,b,at+4,&lo))return false;*out=((u64)hi<<32)|lo;return true;
+}
+static bool classic_edit(fms_source*s,box moov,box tr){
+ box ed,el,mv;u32 ver,entries,rate,mvver,mvscale;u64 segment,skip;
+ if(!has(s,tr,T('e','d','t','s')))return true;
+ if(!find(s,tr,T('e','d','t','s'),&ed)||!find(s,ed,T('e','l','s','t'),&el)||
+    !val(s,el,0,&ver)||(ver!=0&&ver!=0x01000000u)||!val(s,el,4,&entries)||entries!=1||
+    !table_size(el,8,ver?20u:12u,1)||!find(s,moov,T('m','v','h','d'),&mv)||
+    !val(s,mv,0,&mvver)||(mvver>>24)>1||!val(s,mv,(mvver>>24)?20:12,&mvscale)||!mvscale)return false;
+ if(ver){if(!wide_val(s,el,8,&segment)||!wide_val(s,el,16,&skip)||!val(s,el,24,&rate))return false;}
+ else{u32 a,b;if(!val(s,el,8,&a)||!val(s,el,12,&b)||!val(s,el,16,&rate))return false;segment=a;skip=b;}
+ if(rate!=0x10000u||!segment||segment>(u64)mvscale*604800u||skip>=s->end_ticks)return false;
+ /* Admit the conventional one-access-unit AAC encoder priming edit.
+  * Other nonzero/empty edits need a general timeline engine. */
+ if(skip&&(s->kind!=FMS_AUDIO||s->count<2||skip!=1024u||s->samples[0].duration!=1024u))return false;
+ u64 duration=(segment/mvscale)*s->scale+((segment%mvscale)*s->scale+mvscale/2u)/mvscale;
+ u64 available=s->end_ticks-skip,tolerance=((u64)s->scale+mvscale-1u)/mvscale;
+ if(!duration||duration>available+tolerance)return false;
+ if(duration>available)duration=available;
+ if(available-duration>=s->samples[s->count-1].duration)return false;
+ s->samples[s->count-1].duration-=(u32)(available-duration);
+ s->first_playable=skip?1u:0u;
+ for(u32 i=0;i<s->count;i++)s->samples[i].pts=i<s->first_playable?0:s->samples[i].pts-skip;
+ s->end_ticks=duration;return true;
+}
+static bool classic_tables(fms_source*s,box st,box mdat){
+ box sz,ts,sc,co,ss,ct;u32 count,def,runs,chunks,times;
+ if(!find(s,st,T('s','t','s','z'),&sz)||!full_zero(s,sz)||!val(s,sz,4,&def)||!val(s,sz,8,&count)||!count||count>FMS_MAX_SAMPLES||!table_size(sz,12,4,def?0:count)||
+    !find(s,st,T('s','t','t','s'),&ts)||!full_zero(s,ts)||!val(s,ts,4,&times)||!times||times>count||!table_size(ts,8,8,times)||
+    !find(s,st,T('s','t','s','c'),&sc)||!full_zero(s,sc)||!val(s,sc,4,&runs)||!runs||runs>count||!table_size(sc,8,12,runs))return false;
+ bool wide=false;
+ if(has(s,st,T('s','t','c','o'))){if(!find(s,st,T('s','t','c','o'),&co)||has(s,st,T('c','o','6','4')))return false;}
+ else{if(!find(s,st,T('c','o','6','4'),&co))return false;wide=true;}
+ if(!full_zero(s,co)||!val(s,co,4,&chunks)||!chunks||chunks>count||!table_size(co,8,wide?8:4,chunks))return false;
+ u32 i=0;u64 pts=0,limit=(u64)s->scale*604800u;
+ for(u32 t=0;t<times;t++){
+  u32 n,d;if(!val(s,ts,8+8*t,&n)||!n||n>count-i||!val(s,ts,12+8*t,&d)||!d)return false;
+  if(s->kind==FMS_AUDIO){if(d>1024u||((i+n<count||n>1)&&d!=1024u))return false;}
+  else if(d>s->scale||(u64)d*60u<s->scale)return false;
+  for(u32 j=0;j<n;j++){if(d>limit-pts)return false;s->samples[i++]=(fms_sample){0,0,d,pts,0};pts+=d;}
+ }
+ if(i!=count)return false;
+ /* AVC Baseline has no display/decode reordering. Accept only zero CTS
+  * offsets, not B-frame timelines or ambiguous nonzero compositions. */
+ if(has(s,st,T('c','t','t','s'))){
+  u32 n,total=0;if(!find(s,st,T('c','t','t','s'),&ct)||!full_zero(s,ct)||!val(s,ct,4,&n)||!n||n>count||!table_size(ct,8,8,n))return false;
+  for(u32 j=0;j<n;j++){u32 k,o;if(!val(s,ct,8+8*j,&k)||!k||k>count-total||!val(s,ct,12+8*j,&o)||o)return false;total+=k;}
+  if(total!=count)return false;
+ }
+ u32 run=0,first,per,descid,next_run=0,previous=mdat.p;
+ if(!val(s,sc,8,&first)||first!=1||!val(s,sc,12,&per)||!per||!val(s,sc,16,&descid)||descid!=1)return false;
+ if(runs>1&&(!val(s,sc,20,&next_run)||next_run<=1||next_run>chunks))return false;
+ i=0;
+ for(u32 chunk=1;chunk<=chunks;chunk++){
+  if(next_run&&chunk==next_run){
+   run++;u32 pos=8+run*12;
+   if(!val(s,sc,pos,&first)||first!=chunk||!val(s,sc,pos+4,&per)||!per||!val(s,sc,pos+8,&descid)||descid!=1)return false;
+   next_run=0;if(run+1<runs&&(!val(s,sc,pos+12,&next_run)||next_run<=chunk||next_run>chunks))return false;
+  }
+  u32 pos=8+(chunk-1)*(wide?8:4),at;if(wide){u32 hi;if(!val(s,co,pos,&hi)||hi)return false;pos+=4;}
+  if(!val(s,co,pos,&at)||at<previous||at>mdat.end||per>count-i)return false;
+  for(u32 j=0;j<per;j++){
+   u32 n=def;if(!n&&!val(s,sz,12+4*i,&n))return false;
+   if(!n||n>mdat.end-at||n>(s->kind==FMS_AUDIO?8184u:512u*1024u))return false;
+   s->samples[i].offset=at;s->samples[i].size=n;
+   if(s->kind==FMS_AUDIO)s->samples[i].sync=1;
+   else{
+    u32 p=at,end=at+n;bool idr=false;
+    while(p<end){if(end-p<5)return false;u32 z=be(s->data+p);u8 b=s->data[p+4];
+     if(!z||z>end-p-4||(b&128))return false;if((b&31)==5)idr=true;p+=z+4;}
+    s->samples[i].sync=(u8)idr;
+   }
+   i++;at+=n;
+  }previous=at;
+ }
+ if(i!=count||run+1!=runs)return false;
+ if(s->kind==FMS_VIDEO){
+  if(has(s,st,T('s','t','s','s'))){
+   u32 n,last=0;if(!find(s,st,T('s','t','s','s'),&ss)||!full_zero(s,ss)||!val(s,ss,4,&n)||!n||n>count||!table_size(ss,8,4,n))return false;
+   for(u32 j=0;j<n;j++){u32 k;if(!val(s,ss,8+4*j,&k)||k<=last||k>count||!s->samples[k-1].sync)return false;last=k;}
+  }
+  if(!s->samples[0].sync)return false;
+ }
+ s->count=count;s->end_ticks=pts;s->has_time=true;return true;
+}
+static bool classic_track(fms_source*s,box moov,box mdat){
+ bool chosen=false;
+ for(u32 at=moov.p;at<moov.end;){
+  box tr,md,h,mdhd,minf,st,sd,e,tk;u32 type,ver,n,id;
+  if(!box_at(s,at,moov.end,&tr))return false;at=tr.end;
+  if(tr.t!=T('t','r','a','k'))continue;
+  if(!find(s,tr,T('m','d','i','a'),&md)||!find(s,md,T('h','d','l','r'),&h)||!val(s,h,8,&type))return false;
+  if(type!=(s->kind==FMS_VIDEO?T('v','i','d','e'):T('s','o','u','n')))continue;
+  if(chosen||!find(s,tr,T('t','k','h','d'),&tk)||!val(s,tk,0,&ver)||(ver>>24)>1||!val(s,tk,(ver>>24)?20:12,&id)||!id||
+     !find(s,md,T('m','d','h','d'),&mdhd)||!val(s,mdhd,0,&ver)||(ver>>24)>1||!val(s,mdhd,(ver>>24)?20:12,&s->scale)||!s->scale||
+     !find(s,md,T('m','i','n','f'),&minf)||!find(s,minf,T('s','t','b','l'),&st)||
+     !find(s,st,T('s','t','s','d'),&sd)||!full_zero(s,sd)||!val(s,sd,4,&n)||n!=1||
+     sd.end-sd.p<16||!box_at(s,sd.p+8,sd.end,&e)||e.end!=sd.end)return false;
+  if(has(s,st,T('s','e','n','c'))||has(s,st,T('s','a','i','z'))||has(s,st,T('s','a','i','o')))return false;
+  s->track=id;
+  if(s->kind==FMS_VIDEO?(e.t!=T('a','v','c','1')||!avcc(s,e)):(e.t!=T('m','p','4','a')||!aacconf(s,e)))return false;
+  if(!classic_tables(s,st,mdat)||!classic_edit(s,moov,tr))return false;
+  chosen=true;
+ }
+ return chosen;
+}
 static bool samples(fms_source*s,box moof,box mdat,box traf,u32*count,u64*end,bool*timed){
  box h,t;u32 flags,id,pos,dur=s->def_duration,size=s->def_size,sf=s->def_flags,ver,hi=0,lo,descid=1;
  if(!find(s,traf,T('t','f','h','d'),&h)||!val(s,h,0,&flags)||!val(s,h,4,&id))return false;
@@ -133,7 +246,7 @@ static bool samples(fms_source*s,box moof,box mdat,box traf,u32*count,u64*end,bo
    bool sync=!(f&0x10000u);
    if(s->kind==FMS_AUDIO){if(z>8184||d>1024)return false;sync=true;}
    else {
-    if(z>96000||d>s->scale||((u64)d*60u<s->scale))return false;
+    if(z>512u*1024u||d>s->scale||((u64)d*60u<s->scale))return false;
     u32 q=p,last=p+z;bool idr=false;
     while(q<last){if(last-q<5)return false;u32 len=be(s->data+q);u8 b=s->data[q+4];if(!len||len>last-q-4||(b&128))return false;if((b&31)==5)idr=true;q+=len+4;}
     if((sync&&!idr)||(!*timed&&!*count&&!sync))return false;
@@ -185,23 +298,35 @@ fail:s->failed=true;return false;
 bool fms_end(fms_source*s){
  if(!s||s->failed||!s->initialized||!s->count||s->parsed!=s->used)return false;s->ended=true;return true;
 }
+bool fms_open_file(fms_source*s,u32 n){
+ if(!s||s->failed||s->used||s->ended||!n||n>s->cap)return false;
+ s->used=n;box file={0,0,n,0},moov,ftyp,mdat;
+ if(!find(s,file,T('f','t','y','p'),&ftyp)||ftyp.end-ftyp.p<8||!find(s,file,T('m','o','o','v'),&moov))goto fail;
+ if(has(s,moov,T('m','v','e','x'))){
+  s->used=0;return fms_append(s,s->data,n)&&fms_end(s);
+ }
+ if(has(s,file,T('m','o','o','f'))||!find(s,file,T('m','d','a','t'),&mdat)||!classic_track(s,moov,mdat))goto fail;
+ s->classic=true;s->initialized=s->seen_ftyp=s->ended=true;s->parsed=n;return true;
+fail:s->failed=true;s->count=0;return false;
+}
 u64 fms_us(const fms_source*s,u64 ticks){return s&&s->scale?(ticks/s->scale)*1000000u+(ticks%s->scale)*1000000u/s->scale:0;}
 bool fms_at(const fms_source*s,u64 us,u32*out){
- if(!s||!out||!s->count||us<fms_us(s,s->samples[0].pts))return false;
- u32 lo=0,hi=s->count;while(lo+1<hi){u32 m=lo+(hi-lo)/2;if(fms_us(s,s->samples[m].pts)<=us)lo=m;else hi=m;}*out=lo;return true;
+ if(!s||!out||s->first_playable>=s->count||us<fms_us(s,s->samples[s->first_playable].pts))return false;
+ u32 lo=s->first_playable,hi=s->count;while(lo+1<hi){u32 m=lo+(hi-lo)/2;if(fms_us(s,s->samples[m].pts)<=us)lo=m;else hi=m;}*out=lo;return true;
 }
-bool fms_video_group(const fms_source*s,u32 id,u8*out,u32 cap,u32*bytes,u32*target){
- if(!s||s->failed||s->kind!=FMS_VIDEO||!out||!bytes||!target||id>=s->count||!s->config_size||s->config_size>cap)return false;
- u32 first=id;while(first&&!s->samples[first].sync){if(id-first>=31)return false;first--;}
- if(!s->samples[first].sync)return false;u32 at=s->config_size;cp(out,s->config,at);
- for(u32 i=first;i<=id;i++){fms_sample a=s->samples[i];if(a.size>cap-at||a.offset>s->used||a.size>s->used-a.offset)return false;
+bool fms_video_range(const fms_source*s,u32 id,u32 frames,u8*out,u32 cap,u32*bytes,u32*target){
+ if(!s||s->failed||s->kind!=FMS_VIDEO||!out||!bytes||!target||id>=s->count||!frames||frames>s->count-id||frames>FAVC_BATCH_FRAMES||!s->config_size||s->config_size>cap)return false;
+ u32 first=id;while(first&&!s->samples[first].sync){if(id-first>=FAVC_MAX_GOP)return false;first--;}
+ if(!s->samples[first].sync||frames-1u>FAVC_MAX_GOP-(id-first))return false;u32 at=s->config_size;cp(out,s->config,at);
+ for(u32 i=first;i<id+frames;i++){fms_sample a=s->samples[i];if(a.size>cap-at||a.offset>s->used||a.size>s->used-a.offset)return false;
   cp(out+at,s->data+a.offset,a.size);u32 end=at+a.size;
   while(at<end){if(end-at<5)return false;u32 n=be(out+at);if(!n||n>end-at-4)return false;out[at]=out[at+1]=out[at+2]=0;out[at+3]=1;at+=n+4;}
  }
  *bytes=at;*target=id-first;return true;
 }
+bool fms_video_group(const fms_source*s,u32 id,u8*out,u32 cap,u32*bytes,u32*target){return fms_video_range(s,id,1u,out,cap,bytes,target);}
 bool fms_audio_group(const fms_source*s,u32 first,u32 max,u8*out,u32 cap,u32*bytes,u32*count){
- if(!s||s->failed||s->kind!=FMS_AUDIO||!out||!bytes||!count||first>=s->count||!max||max>8)return false;
+ if(!s||s->failed||s->kind!=FMS_AUDIO||!out||!bytes||!count||first<s->first_playable||first>=s->count||!max||max>8)return false;
  u32 at=0,begin=first?first-1:first,end=first+max;if(end>s->count)end=s->count;
  for(u32 i=begin;i<end;i++){fms_sample a=s->samples[i];u32 len=a.size+7;
   if(len>cap-at||a.offset>s->used||a.size>s->used-a.offset)return false;
@@ -211,7 +336,7 @@ bool fms_audio_group(const fms_source*s,u32 first,u32 max,u8*out,u32 cap,u32*byt
  *bytes=at;*count=end-first;return true;
 }
 void fms_remove_before(fms_source*s,u64 us){
- if(!s||s->failed||!s->count)return;u32 i;
+ if(!s||s->failed||s->classic||!s->count)return;u32 i;
  if(!fms_at(s,us,&i))return;
  if(s->kind==FMS_VIDEO){while(i&&!s->samples[i].sync)i--;}else if(i)i--;
  if(!i)return;u32 offset=s->samples[i].offset;if(offset>s->parsed||offset>s->used)return;

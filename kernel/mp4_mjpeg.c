@@ -207,12 +207,12 @@ bool fmp4_parse(fmp4_read_fn fn,void*ctx,u32 length,fmp4_movie*out){
 
 /* Reconstruct Annex B from the nearest declared sync sample. Bounded GOP,
  * no untrusted decoder in the kernel; the worker checks actual SPS/profile. */
-bool fmp4_avc_group(const fmp4_movie*m,fmp4_read_fn read,void*ctx,u32 id,u8*out,u32 cap,u32*size,u32*target){
- if(!m||m->codec!=FMP4_AVC||!read||!out||!size||!target||id>=m->count||!m->config_size||m->config_size>sizeof m->config||m->config_size>cap)return false;
+bool fmp4_avc_range(const fmp4_movie*m,fmp4_read_fn read,void*ctx,u32 id,u32 frames,u8*out,u32 cap,u32*size,u32*target){
+ if(!m||m->codec!=FMP4_AVC||!read||!out||!size||!target||id>=m->count||!frames||frames>m->count-id||frames>FAVC_BATCH_FRAMES||!m->config_size||m->config_size>sizeof m->config||m->config_size>cap)return false;
  u32 first=id;while(first&&!m->sync[first]){if(id-first>=FAVC_MAX_GOP)return false;first--;}
- if(!m->sync[first]||id-first>FAVC_MAX_GOP)return false;
+ if(!m->sync[first]||id-first>FAVC_MAX_GOP||frames-1u>FAVC_MAX_GOP-(id-first))return false;
  u32 at=m->config_size;for(u32 j=0;j<at;j++)out[j]=m->config[j];
- for(u32 i=first;i<=id;i++){
+ for(u32 i=first;i<id+frames;i++){
   fmp4_sample sample=m->sample[i];if(sample.bytes>cap-at||!read(ctx,sample.at,out+at,sample.bytes))return false;
   u32 end=at+sample.bytes;while(at<end){if(end-at<5)return false;u32 n=(u32)out[at]<<24|(u32)out[at+1]<<16|(u32)out[at+2]<<8|out[at+3];
    if(!n||n>end-at-4u||(out[at+4]&128u))return false;
@@ -221,3 +221,5 @@ bool fmp4_avc_group(const fmp4_movie*m,fmp4_read_fn read,void*ctx,u32 id,u8*out,
  }
  *size=at;*target=id-first;return true;
 }
+
+bool fmp4_avc_group(const fmp4_movie*m,fmp4_read_fn read,void*ctx,u32 id,u8*out,u32 cap,u32*size,u32*target){return fmp4_avc_range(m,read,ctx,id,1u,out,cap,size,target);}

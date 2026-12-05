@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 static unsigned clamp(int x){return x<0?0u:x>255?255u:(unsigned)x;}
-static int copy_yuv(storage_t*d,const u8*p,favc_result*out,unsigned ew,unsigned eh){
+static int copy_yuv(storage_t*d,const u8*p,u8*dst,unsigned ew,unsigned eh){
  unsigned sw=h264bsdPicWidth(d)*16u,sh=h264bsdPicHeight(d)*16u,flag,x,w,y,h;
  if(!sw||sw>FAVC_MAX_W||!sh||sh>((FAVC_MAX_H+15u)&~15u))return 0;
  h264bsdCroppingParams(d,&flag,&x,&w,&y,&h);if(!flag){x=y=0;w=sw;h=sh;}
@@ -17,19 +17,23 @@ static int copy_yuv(storage_t*d,const u8*p,favc_result*out,unsigned ew,unsigned 
   unsigned a=x+i,b=y+j;int Y=(int)p[b*sw+a]-16,u=(int)U[(b/2u)*(sw/2u)+a/2u]-128,v=(int)V[(b/2u)*(sw/2u)+a/2u]-128;
   unsigned r=clamp((298*Y+409*v+128)>>8),g=clamp((298*Y-100*u-208*v+128)>>8),bl=clamp((298*Y+516*u+128)>>8);
   unsigned z=((r>>3)<<11)|((g>>2)<<5)|(bl>>3),at=(j*w+i)*2u;
-  out->rgb565[at]=(u8)z;out->rgb565[at+1]=(u8)(z>>8);
+  dst[at]=(u8)z;dst[at+1]=(u8)(z>>8);
  }
- out->width=w;out->height=h;out->status=FAVC_OK;return 1;
+ return 1;
 }
 static int pop_picture(storage_t*d,const favc_request*r,favc_result*out,unsigned*count){
  unsigned id,isidr,err;u8*p;
  for(unsigned j=0;j<=FAVC_MAX_GOP&&(p=h264bsdNextOutputPicture(d,&id,&isidr,&err))!=0;j++){
-  if((*count)++==r->target)return !err&&copy_yuv(d,p,out,r->w,r->h)?1:-1;
+  unsigned id=(*count)++;
+  if(id<r->target)continue;
+  if(out->frames>=favc_count(r)||err||!copy_yuv(d,p,out->rgb565+out->frames*r->w*r->h*2u,r->w,r->h))return -1;
+  out->frames++;
+  if(out->frames==favc_count(r))return 1;
  }return 0;
 }
 int falco_avc_decode(const favc_request*r,const unsigned char*p,favc_result*out){
- out->status=out->width=out->height=0;
- if(r->magic!=FAVC_MAGIC||!r->bytes||r->bytes>FAVC_INPUT||r->target>FAVC_MAX_GOP||!r->w||r->w>FAVC_MAX_W||!r->h||r->h>FAVC_MAX_H)return 0;
+ out->status=out->width=out->height=out->frames=0;
+ if(r->magic!=FAVC_MAGIC||!r->bytes||r->bytes>FAVC_INPUT||r->target>FAVC_MAX_GOP||favc_count(r)>favc_batch_limit(r->w,r->h)||favc_count(r)-1u>FAVC_MAX_GOP-r->target)return 0;
  storage_t*d=h264bsdAlloc();u8*input=malloc(r->bytes);if(!d||!input){free(d);free(input);return 0;}
  memcpy(input,p,r->bytes);memset(d,0,sizeof *d);
  if(h264bsdInit(d,1)!=0){free(input);h264bsdFree(d);return 0;}
@@ -44,7 +48,7 @@ int falco_avc_decode(const favc_request*r,const unsigned char*p,favc_result*out)
  }
  if(at==r->bytes&&h264bsdPicWidth(d)&&h264bsdPicHeight(d)){h264bsdFlushBuffer(d);success=pop_picture(d,r,out,&count)>0;}
 end:
- h264bsdShutdown(d);h264bsdFree(d);free(input);if(!success)out->status=0;return success;
+ h264bsdShutdown(d);h264bsdFree(d);free(input);if(success&&out->frames==favc_count(r)){out->width=r->w;out->height=r->h;out->status=FAVC_OK;return 1;}out->status=out->frames=0;return 0;
 }
 int falco_aac_decode(const faac_request*r,const unsigned char*input,faac_result*out){
  out->status=out->consumed=out->last_offset=out->frames=0;

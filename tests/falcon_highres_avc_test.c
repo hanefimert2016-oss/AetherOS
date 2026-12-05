@@ -25,6 +25,13 @@ static void decode_file(const char*path,u32 w,u32 h,u32 fps){
    assert(varied>w*h/10u);hashes[j]=hash;
  }
  assert(hashes[0]!=hashes[1]);
+ u32 n=0,target=0;assert(fmp4_avc_range(&movie,read_at,f,0,2,group,sizeof group,&n,&target)&&target==0);
+ favc_request batch={FAVC_MAGIC,n,target,w,h,2};
+ assert(falco_avc_decode(&batch,group,&frame)&&frame.frames==2&&frame.status==FAVC_OK);
+ u32 first=2166136261u,second=2166136261u,size=w*h*2u;
+ for(u32 k=0;k<size;k++){first=(first^frame.rgb565[k])*16777619u;second=(second^frame.rgb565[size+k])*16777619u;}
+ assert(first!=second&&first==hashes[0]);
+ printf("PASS: %ux%u consecutive frames decoded in a single isolated-compatible batch\n",w,h);
  fclose(f);
  printf("PASS: actual %ux%u/%u fps AVC Baseline container, first and last changing frames decoded to RGB565\n",w,h,fps);
 }

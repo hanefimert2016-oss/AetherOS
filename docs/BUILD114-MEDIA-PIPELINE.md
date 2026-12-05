@@ -1,0 +1,7 @@
+# Build 114 — browser and video pipeline
+- Existing H.264 Baseline decoder can return multiple adjacent RGB565 frames in one isolated invocation, with a bounded 8 MiB cache and a fallback to smaller batches. At 1080p the maximum batch is two frames; lower resolutions can use up to 16. The decoder is not yet a persistent streaming decoder.
+- Conventional non-fragmented AVC Baseline/AAC-LC MP4 files up to 8 MiB use validated time, chunk, size, sync and offset tables, including a single 1024-sample AAC priming edit and final padding trim. Unsupported edits, nonzero composition offsets, encrypted samples and malformed offsets fail closed. Existing separate fragmented tracks remain supported.
+- Initial MediaSource staging expands to 512 KiB per track with geometric allocation, a 1 MiB broker pool and checked IPC layout. This is still staged initial media, not continuous MSE.
+- Heavy JavaScript module graphs get a 45 s outer watchdog; pending dependency replay stops immediately; common tag and ID selectors use mutation-invalidated candidate indexes. The watchdog and Escape cancellation remain enabled.
+- Host regression tests use genuine encoded AVC/AAC files, corrupt chunk tables and expanded MSE fixtures. The existing native UEFI, HDA, 1080p, and live-site gates remain required.
+- H.264 Main/High, HEVC, AV1, VP9, general YouTube, arbitrary A/V edit lists, sustained 60 FPS, large synchronized MP4 beyond 8 MiB and accurate synchronized seeking are not claimed.
