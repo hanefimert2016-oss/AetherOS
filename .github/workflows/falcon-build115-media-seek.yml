@@ -1,0 +1,13 @@
+name: FalconOS Build 115 synchronized seek and bounded media staging
+on:
+  push:
+    branches: [ci/build115-media-seek]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-build-and-test:
+    uses: ./.github/workflows/build-falconos-uefi-iso.yml
+    with:
+      with_intro: true
+      fast_iso: false

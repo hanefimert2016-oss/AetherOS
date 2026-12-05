@@ -18,6 +18,11 @@ static void check(const char*path,int edit){
  assert(v.classic&&a.classic&&v.w==320&&v.h==180&&v.count>=25&&a.count>=45&&a.channels==2&&a.scale==48000);
  assert(a.first_playable==(u32)edit&&a.samples[a.first_playable].pts==0);
  assert(fms_at(&a,0,&idx)&&idx==a.first_playable);
+ u64 actual=1;assert(fms_audio_seek(&a,0,&idx,&actual)&&idx==a.first_playable&&actual==0);
+ assert(fms_audio_seek(&a,750000,&idx,&actual)&&actual<=750000&&750000-actual<=22000&&idx>a.first_playable);
+ assert(fms_audio_seek(&a,~(u64)0,&idx,&actual)&&idx==a.count-1&&actual<fms_us(&a,a.end_ticks));
+ assert(!fms_audio_seek(&v,0,&idx,&actual));
+ puts("PASS AAC seek boundary, priming exclusion, forward seek, end clamp and wrong-track rejection");
  assert(fms_video_range(&v,0,4,packet,sizeof packet,&bytes,&target)&&target==0);
  favc_request req={FAVC_MAGIC,bytes,target,v.w,v.h,4};
  assert(falco_avc_decode(&req,packet,&frames)&&frames.status==FAVC_OK&&frames.frames==4);

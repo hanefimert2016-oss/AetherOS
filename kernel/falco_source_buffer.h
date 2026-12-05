@@ -22,6 +22,8 @@ bool fms_end(fms_source*);
 bool fms_open_file(fms_source*,u32);
 u64 fms_us(const fms_source*,u64);
 bool fms_at(const fms_source*,u64,u32*);
+/* Seek to an AAC sample boundary, excluding encoder priming. */
+bool fms_audio_seek(const fms_source*,u64,u32*,u64*);
 bool fms_video_range(const fms_source*,u32,u32,u8*,u32,u32*,u32*);
 bool fms_video_group(const fms_source*,u32,u8*,u32,u32*,u32*);
 bool fms_audio_group(const fms_source*,u32,u32,u8*,u32,u32*,u32*);

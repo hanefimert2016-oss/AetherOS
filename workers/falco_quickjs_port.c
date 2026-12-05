@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include "falco_js_abi.h"
-_Static_assert(FJ_MEDIA_TRACK==524288u,"MediaSource JS and IPC capacity mismatch");
+_Static_assert(FJ_MEDIA_TRACK==786432u,"MediaSource JS and IPC capacity mismatch");
 _Static_assert(sizeof(fj_input)<=FJ_OUTPUT-FJ_INPUT-4096u,"input exceeds IPC region");
 _Static_assert(sizeof(fj_output)<=FJ_HEAP_BASE-FJ_OUTPUT-4096u,"output exceeds IPC region");
 #ifndef FALCO_JS_NATIVE
@@ -454,12 +454,12 @@ static int eval_graph(page*p,const char*source,size_t size,int module,const char
 #ifndef FALCO_JS_NATIVE
   if(test_first_drain_delay_ms){unsigned delay=test_first_drain_delay_ms;test_first_drain_delay_ms=0;timer_wait(delay);}
 #endif
-  /* MSE emits one asynchronous task per appendBuffer chunk. Two 512 KiB
-   * tracks can require over 1,050 such tasks at 997-byte granularity.
+  /* MSE emits one asynchronous task per appendBuffer chunk. Two 768 KiB
+   * tracks can require over 1,580 such tasks at 997-byte granularity.
    * Only the private MSE scheduler may use its separate bounded allowance;
    * ordinary timers, microtasks, interrupt quota and wall limit stay bounded. */
   const int wall_exhausted=monotonic_ms()-task_start>=wall_limit;
-  JSValue allow[2]={JS_NewBool(c,!wall_exhausted&&timer_steps<256u),JS_NewBool(c,!wall_exhausted&&media_steps<2048u)};
+  JSValue allow[2]={JS_NewBool(c,!wall_exhausted&&timer_steps<256u),JS_NewBool(c,!wall_exhausted&&media_steps<4096u)};
   JSValue wait=JS_Call(c,timer_pump,JS_UNDEFINED,2,allow);
   if(JS_IsException(wait)){JS_FreeValue(c,wait);goto done;}
   int32_t ms=0;int converted=JS_ToInt32(c,&ms,wait);JS_FreeValue(c,wait);
@@ -557,10 +557,10 @@ static int mse_fixture(const char*vpath,const char*apath){
  static fj_input in;static fj_output out;const char*paths[]={vpath,apath};const char*urls[]={"https://example.com/video","https://example.com/audio"};
  in.page.count=1;in.page.nodes[0].parent=-1;strcpy(in.page.nodes[0].tag,"video");strcpy(in.page.nodes[0].id,"player");strcpy(in.root,"https://example.com/");strcpy(in.document_url,in.root);
  for(unsigned i=0;i<2;i++){FILE*f=fopen(paths[i],"rb");if(!f)return 2;size_t capacity=FJ_FETCH_POOL-in.fetch_used;if(capacity>FJ_MEDIA_TRACK)capacity=FJ_MEDIA_TRACK;size_t n=fread(in.fetch_pool+in.fetch_used,1,capacity,f);int extra=fgetc(f);fclose(f);if(!n||n>FJ_MEDIA_TRACK||extra!=EOF)return 2;fj_fetch*r=&in.fetches[i];strcpy(r->url,urls[i]);strcpy(r->content_type,i?"audio/mp4":"video/mp4");r->status=200;r->offset=in.fetch_used;r->size=(unsigned)n;in.fetch_used+=(unsigned)n;in.fetch_count++;}
- const char script[]="const el=document.getElementById('player'),m=new MediaSource();if(MediaSource.isTypeSupported('video/webm')||!MediaSource.isTypeSupported('video/mp4; codecs=avc1.42c01e'))throw Error('codec admission');let opened=new Promise(r=>m.addEventListener('sourceopen',r,{once:true}));el.src=URL.createObjectURL(m);await opened;const v=m.addSourceBuffer('video/mp4; codecs=avc1.42c01e'),a=m.addSourceBuffer('audio/mp4; codecs=mp4a.40.2');async function append(b,url){const raw=new Uint8Array(await (await fetch(url)).arrayBuffer());const step=Math.min(997,Math.max(1,Math.floor(raw.length/300)));for(let i=0;i<raw.length;i+=step){const done=new Promise(r=>b.addEventListener('updateend',r,{once:true}));b.appendBuffer(raw.subarray(i,i+step));if(!b.updating)throw Error('updating');await done;if(b.updating)throw Error('updateend')}}await append(v,'/video');await append(a,'/audio');m.endOfStream();if(m.readyState!=='ended'||typeof __falcoMedia!=='undefined')throw Error('staging');let blocked=false;try{await el.play()}catch(e){blocked=e.name==='NotAllowedError'}if(!blocked)throw Error('autoplay');";
+ const char script[]="const el=document.getElementById('player'),m=new MediaSource();if(MediaSource.isTypeSupported('video/webm')||!MediaSource.isTypeSupported('video/mp4; codecs=avc1.42c01e'))throw Error('codec admission');let opened=new Promise(r=>m.addEventListener('sourceopen',r,{once:true}));el.src=URL.createObjectURL(m);await opened;const v=m.addSourceBuffer('video/mp4; codecs=avc1.42c01e'),a=m.addSourceBuffer('audio/mp4; codecs=mp4a.40.2');let events=[];v.addEventListener('abort',()=>events.push('abort'));v.addEventListener('updateend',()=>events.push('end'));let ended=new Promise(r=>v.addEventListener('updateend',r,{once:true}));v.appendBuffer(new Uint8Array([1,2,3]));v.abort();if(v.updating)throw Error('abort state');await ended;if(events.join(',')!=='abort,end')throw Error('abort order');events=[];v.addEventListener('updatestart',()=>v.abort(),{once:true});ended=new Promise(r=>v.addEventListener('updateend',r,{once:true}));v.appendBuffer(new Uint8Array([4,5,6]));await ended;if(events.join(',')!=='abort,end')throw Error('abort during start');let quota=false;try{v.appendBuffer(new Uint8Array(786433))}catch(e){quota=e.name==='QuotaExceededError'}if(!quota||v.updating)throw Error('media quota');async function append(b,url){const raw=new Uint8Array(await (await fetch(url)).arrayBuffer());const step=Math.min(997,Math.max(1,Math.floor(raw.length/300)));for(let i=0;i<raw.length;i+=step){const done=new Promise(r=>b.addEventListener('updateend',r,{once:true}));b.appendBuffer(raw.subarray(i,i+step));if(!b.updating)throw Error('updating');await done;if(b.updating)throw Error('updateend')}}await append(v,'/video');await append(a,'/audio');m.endOfStream();if(m.readyState!=='ended'||typeof __falcoMedia!=='undefined')throw Error('staging');let blocked=false;try{await el.play()}catch(e){blocked=e.name==='NotAllowedError'}if(!blocked)throw Error('autoplay');";
  out.page=in.page;
  if(!eval_graph(&out.page,script,sizeof script-1,1,in.root,&in,&out)||out.media_video_size!=in.fetches[0].size||out.media_audio_size!=in.fetches[1].size||memcmp(out.media_video,in.fetch_pool,out.media_video_size)||memcmp(out.media_audio,in.fetch_pool+in.fetches[1].offset,out.media_audio_size)){fprintf(stderr,"MSE fixture failed: %u %s\n",out.failure,out.detail);return 1;}
- puts("PASS actual fragmented MP4 bytes via fetch, object URL, sourceopen, separate SourceBuffers, updateend, endOfStream, exact IPC and autoplay refusal");return 0;
+ puts("PASS actual fragmented MP4 bytes via fetch, object URL, sourceopen, separate SourceBuffers, abort rollback, media quota, updateend, endOfStream, exact IPC and autoplay refusal");return 0;
 }
 int main(int argc,char**argv){
  if(argc==4&&!strcmp(argv[1],"--mse-fixture"))return mse_fixture(argv[2],argv[3]);

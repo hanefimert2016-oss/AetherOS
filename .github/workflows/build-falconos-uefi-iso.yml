@@ -229,7 +229,7 @@ jobs:
           mkdir -p build
           find /usr/share/ca-certificates/mozilla -type f -name '*.crt' -print0 | sort -z | xargs -0 cat > build/mozilla-roots.pem
           test -s build/mozilla-roots.pem
-          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=1 ENABLE_NATIVE_MARKET=1 ENABLE_FALCO_IMAGE=1 ENABLE_FALCO_JS=1 EXTRA_CFLAGS="-DFALCON_BUILD114 -DFALCON_QEMU_BROWSER_TEST" TLS_CA_BUNDLE="$PWD/build/mozilla-roots.pem" 2>&1 | tee actions-compile.log
+          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=1 ENABLE_NATIVE_MARKET=1 ENABLE_FALCO_IMAGE=1 ENABLE_FALCO_JS=1 EXTRA_CFLAGS="-DFALCON_BUILD115 -DFALCON_QEMU_BROWSER_TEST" TLS_CA_BUNDLE="$PWD/build/mozilla-roots.pem" 2>&1 | tee actions-compile.log
           if [[ "$FAST_ISO" != 1 ]]; then
           python3 tools/patch_quickjs_sources.py build/quickjs-ng
           cc -std=gnu11 -O2 -DNDEBUG -D_GNU_SOURCE -Ibuild/quickjs-ng workers/falco_quickjs_port.c build/quickjs-ng/quickjs.c build/quickjs-ng/dtoa.c build/quickjs-ng/libregexp.c build/quickjs-ng/libunicode.c -lm -pthread -o /tmp/falco-quickjs-reference
@@ -237,7 +237,10 @@ jobs:
           # Prove staged MediaSource bytes above the old 48 KiB ceiling.
           ffmpeg -v error -f lavfi -i testsrc2=size=640x360:rate=24:duration=2 -c:v libx264 -profile:v baseline -pix_fmt yuv420p -threads 1 -g 12 -bf 0 -refs 1 -crf 22 -an -movflags empty_moov+default_base_moof+frag_keyframe -y /tmp/falcon-mse-expanded-video.mp4
           ffmpeg -v error -f lavfi -i sine=frequency=523:sample_rate=48000:duration=2 -c:a aac -b:a 64k -ar 48000 -ac 2 -movflags empty_moov+default_base_moof+frag_keyframe -frag_duration 500000 -use_editlist 0 -y /tmp/falcon-mse-expanded-audio.mp4
-          test "$(wc -c </tmp/falcon-mse-expanded-video.mp4)" -gt 49152
+          # Retain actual encoded fMP4 and append a standards-compliant free box
+          # to exercise IPC beyond the former 512 KiB track limit deterministically.
+          python3 -c 'import pathlib,struct; p=pathlib.Path("/tmp/falcon-mse-expanded-video.mp4"); n=700*1024-p.stat().st_size; assert n>=8; p.open("ab").write(struct.pack(">I4s",n,b"free")+bytes(n-8))'
+          test "$(wc -c </tmp/falcon-mse-expanded-video.mp4)" -gt 524288
           timeout 60 /tmp/falco-quickjs-reference --mse-fixture /tmp/falcon-mse-expanded-video.mp4 /tmp/falcon-mse-expanded-audio.mp4
           cc -std=gnu11 -O2 -Ikernel tests/falco_http_test.c kernel/falco_http.c -o /tmp/falco-http-test
           /tmp/falco-http-test

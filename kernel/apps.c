@@ -5593,9 +5593,9 @@ static fms_source mux_v,mux_a;
 static union {u8 file[FMS_MAX_BYTES];struct {u8 v[FMS_SEPARATE_BYTES],a[FMS_SEPARATE_BYTES];} tracks;} mux_storage;
 #define mux_v_bytes (mux_storage.tracks.v)
 #define mux_a_bytes (mux_storage.tracks.a)
-static bool media_muxed,mux_wait;
+static bool media_muxed,mux_wait,mux_seek_pending;
 static u32 mux_next,mux_pending;
-static u64 mux_anchor,mux_last;
+static u64 mux_anchor,mux_last,mux_seek_target;
 
 #endif
 #ifdef FALCON_IMAGE_WORKER
@@ -5739,6 +5739,18 @@ static bool media_open_web_staged(void){
  return true;
 }
 #endif
+/* Never interrupt an in-flight DMA buffer. Coalesce repeated seek requests
+ * and apply at the next completed PCM boundary, retaining AAC preroll. */
+static void mux_request_seek(u64 target){
+ mux_seek_target=target;mux_seek_pending=true;media_message="Seeking at next audio boundary";
+}
+static bool mux_apply_seek(void){
+ u32 index;u64 actual;
+ if(!fms_audio_seek(&mux_a,mux_seek_target,&index,&actual))return false;
+ mux_next=index;mux_pending=0;mux_wait=false;mux_anchor=mux_last=actual;
+ mux_seek_pending=false;media_message=media_video_play?"Synchronized media playing":"Synchronized media paused";
+ return true;
+}
 static void mux_tick(void){
  if(media_owner!=SET.active_user)return;
  (void)mux_time();
@@ -5746,6 +5758,9 @@ static void mux_tick(void){
   if(audio_pcm_busy())return;
   if(!audio_pcm_success()){mux_wait=false;media_video_play=false;media_message=audio_pcm_status();return;}
   mux_wait=false;
+ }
+ if(mux_seek_pending&&!audio_pcm_busy()&&!mux_apply_seek()){
+  mux_seek_pending=false;media_video_play=false;media_message="AAC seek rejected";return;
  }
  if(!media_video_play)return;
  if(mux_next>=mux_a.count){media_video_play=false;media_message="Synchronized media completed";return;}
@@ -5771,7 +5786,7 @@ static void mux_tick(void){
 static void media_wallpaper_clear(void){media_background=false;}
 static void media_stop_current(void){
 #ifdef FALCON_IMAGE_WORKER
- media_muxed=mux_wait=media_aac=false;media_batch_count=0;
+ media_muxed=mux_wait=mux_seek_pending=media_aac=false;media_batch_count=0;
 #endif
  media_background=media_video_play=media_audio_play=media_audio_wait=media_mp3=mp3_decoded=media_mp4=media_loop=false;
  media_video_path[0]=media_audio_path[0]=media_photo_path[0]=0;
@@ -5956,8 +5971,15 @@ static void video_input_key(i32 key){
  }
 #ifdef FALCON_IMAGE_WORKER
  if(media_muxed){
-  if(key==' '){media_video_play=!media_video_play;media_message=media_video_play?"Resuming synchronized media":"Pause after submitted PCM chunk";}
-  else if(key==KEY_LEFT||key==KEY_RIGHT||key==KEY_HOME)media_message="Synchronized A/V seek not implemented";
+  if(key==' '){
+   if(!media_video_play&&mux_next>=mux_a.count&&!mux_seek_pending)mux_request_seek(0);
+   media_video_play=!media_video_play;media_message=media_video_play?"Resuming synchronized media":"Pause after submitted PCM chunk";
+  }else if(key==KEY_LEFT||key==KEY_RIGHT||key==KEY_HOME){
+   u64 t=mux_seek_pending?mux_seek_target:mux_time(),end=fms_us(&mux_a,mux_a.end_ticks);
+   if(t>end)t=end;
+   if(key==KEY_HOME)t=0;else if(key==KEY_LEFT)t=t>1500000u?t-1500000u:0;else t=end-t<1500000u?end:t+1500000u;
+   mux_request_seek(t);
+  }
   return;
  }
 #endif
@@ -6037,7 +6059,16 @@ static void render_video(i32 x,i32 y,i32 w,i32 h,u32 frame){
   else
 #endif
   {duration=fmedia_duration(media_video.frames,media_video.fps);elapsed=fmedia_position(media_silent_time(),duration,media_loop||media_background);}
-  if(duration){gfx_round_rect(x+20,fy+20,w-40,7,3,aero_soft());i32 filled=(i32)((u64)(w-40)*(elapsed>duration?duration:elapsed)/duration);if(filled>0)gfx_round_rect(x+20,fy+20,filled,7,3,aero_accent());}
+  if(duration&&w>40){gfx_round_rect(x+20,fy+20,w-40,7,3,aero_soft());i32 filled=(i32)((u64)(w-40)*(elapsed>duration?duration:elapsed)/duration);if(filled>0)gfx_round_rect(x+20,fy+20,filled,7,3,aero_accent());
+   i32 tx,ty;bool held;mouse_get(&tx,&ty,&held);(void)held;
+   if(wm_click_enabled()&&tx>=x+20&&tx<x+w-20&&ty>=fy+14&&ty<fy+30){
+    (void)mouse_consume_click();u32 target=(u32)((u64)(tx-x-20)*duration/(u32)(w-40));
+#ifdef FALCON_IMAGE_WORKER
+    if(media_muxed)mux_request_seek((u64)target*1000u);else
+#endif
+    {media_pause=target;if(media_video_play)media_epoch=pit_ms()-target;}
+   }
+  }
   k_itoa(elapsed/1000u,num,10);k_strcat(detail,num);k_strcat(detail,"s / ");k_itoa(duration/1000u,num,10);k_strcat(detail,num);k_strcat(detail,media_video_play?"s | Playing":"s | Paused");
  }else if(media_audio_path[0]){k_strcpy(detail,media_audio_play?"Audio playing":"Audio paused / completed");}
  if(detail[0])gfx_text(x+20,fy+31,detail,aero_dim());

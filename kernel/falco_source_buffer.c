@@ -314,6 +314,15 @@ bool fms_at(const fms_source*s,u64 us,u32*out){
  if(!s||!out||s->first_playable>=s->count||us<fms_us(s,s->samples[s->first_playable].pts))return false;
  u32 lo=s->first_playable,hi=s->count;while(lo+1<hi){u32 m=lo+(hi-lo)/2;if(fms_us(s,s->samples[m].pts)<=us)lo=m;else hi=m;}*out=lo;return true;
 }
+bool fms_audio_seek(const fms_source*s,u64 requested,u32*index,u64*actual){
+ if(!s||s->failed||s->kind!=FMS_AUDIO||!s->scale||!index||!actual||s->first_playable>=s->count)return false;
+ u64 first=fms_us(s,s->samples[s->first_playable].pts),end=fms_us(s,s->end_ticks);
+ if(end<=first)return false;
+ if(requested<first)requested=first;
+ if(requested>=end)requested=end-1u;
+ u32 i;if(!fms_at(s,requested,&i))return false;
+ *index=i;*actual=fms_us(s,s->samples[i].pts);return true;
+}
 bool fms_video_range(const fms_source*s,u32 id,u32 frames,u8*out,u32 cap,u32*bytes,u32*target){
  if(!s||s->failed||s->kind!=FMS_VIDEO||!out||!bytes||!target||id>=s->count||!frames||frames>s->count-id||frames>FAVC_BATCH_FRAMES||!s->config_size||s->config_size>cap)return false;
  u32 first=id;while(first&&!s->samples[first].sync){if(id-first>=FAVC_MAX_GOP)return false;first--;}
