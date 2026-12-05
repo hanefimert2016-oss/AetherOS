@@ -10,6 +10,7 @@
  */
 #include "falcon.h"
 #include "falco_http.h"
+#include "fmail_core.h"
 #ifdef FALCON_BEARSSL
 #include "bearssl.h"
 /* Keep third-party standard headers in the TLS translation unit, whose
@@ -43,6 +44,10 @@ bool native_https_frame_policy(fh_frame_policy*out){if(!out||!last_frame_ready)r
 static char redirect_url[FH_URL],effective_url[FH_URL];
 static char module_origin[224];static bool module_same_origin,browser_io,fetch_io,classic_io;
 static u32 fetch_status;static char fetch_type[128];
+/* Dedicated, enum-routed mail requests; never available to web JS. */
+static bool mail_io,mail_post,mail_auth;
+static u32 mail_op,mail_bytes;
+static const char *mail_token,*mail_body;
 static https_stream_begin_fn stream_begin;
 static https_stream_data_fn stream_data;
 static void *stream_context;
@@ -91,7 +96,7 @@ static int tcp_read_cb(void *ctx,unsigned char *dest,size_t len){
     (void)ctx;
     if(!len)return -1;
     u32 n=(u32)(len>4096?4096:len);
-    int got=native_tcp_read(dest,n,browser_io?3000u:1000u);
+    int got=native_tcp_read(dest,n,browser_io&&!mail_io?3000u:1000u);
 #if defined(FALCON_QEMU_TLS_TEST) || defined(FALCON_QEMU_TLS_PUBLIC_TEST)
     outb(0xE9,got>0?'r':got==0?'0':'!');
 #endif
@@ -201,7 +206,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
     outb(0xE9,'C'); /* native TCP connected */
 #endif
     bool result_ok=false;browser_io=browser_mode;
-    char request[FH_URL+512u];
+    static char request[FM_TOKEN_CAP+FH_URL+1024u];
     u32 received=0;
     last_status="HTTPS: TLS handshake or certificate check failed";
     br_ssl_client_init_full(&CLIENT,&X509,falcon_tls_anchors,falcon_tls_anchor_count);
@@ -228,14 +233,19 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
 #endif
     br_sslio_init(&SSLIO,&CLIENT.eng,tcp_read_cb,NULL,tcp_write_cb,NULL);
     u32 at=0;
-    const char*p=review?"POST ":"GET ";
+    const char*p=(review||(mail_io&&mail_post))?"POST ":"GET ";
     const char*middle=browser_mode||review?" HTTP/1.1\r\nHost: ":" HTTP/1.0\r\nHost: ";
     const char*suffix=review?"\r\nUser-Agent: FalconOS-Codedium/2\r\nAccept: application/json\r\nContent-Type: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\nAuthorization: Bearer ":browser_mode?"\r\nUser-Agent: FalconOS-Falco/15\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n":"\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
-    char len_header[64]="";
+    char len_header[192]="";
     if(review){char number[16];k_itoa(review->bytes,number,10);k_strcpy(len_header,"\r\nContent-Length: ");k_strcat(len_header,number);k_strcat(len_header,"\r\n\r\n");}
+    if(mail_io){suffix=mail_auth?"\r\nUser-Agent: FalconOS-Fmail/1\r\nAccept: application/json\r\nAccept-Encoding: identity\r\nConnection: close\r\nAuthorization: Bearer ":"\r\nUser-Agent: FalconOS-Fmail/1\r\nAccept: application/json\r\nAccept-Encoding: identity\r\nConnection: close";
+        len_header[0]=0;
+        if(mail_op==FM_MS_MESSAGE)k_strcpy(len_header,"\r\nPrefer: outlook.body-content-type=\"text\"");
+    }
     if(classic_io)suffix="\r\nUser-Agent: FalconOS-Falco/16\r\nAccept: text/javascript, application/javascript, */*;q=0.1\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
     if(module_origin[0])suffix="\r\nUser-Agent: FalconOS-Falco/16\r\nAccept: text/javascript, application/javascript, */*;q=0.1\r\nOrigin: ";
-    const char*pieces[]={p,path,middle,host,suffix,review?review->token:"",len_header,module_origin,
+    if(mail_io){if(mail_post){char number[16];k_itoa(mail_bytes,number,10);k_strcat(len_header,mail_auth?"\r\nContent-Type: application/json":"\r\nContent-Type: application/x-www-form-urlencoded");k_strcat(len_header,"\r\nContent-Length: ");k_strcat(len_header,number);}k_strcat(len_header,"\r\n\r\n");}
+    const char*pieces[]={p,path,middle,host,suffix,review?review->token:mail_io&&mail_auth?mail_token:"",len_header,module_origin,
         module_origin[0]?"\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n":""};
     for(unsigned j=0;j<sizeof pieces/sizeof pieces[0];j++)
         for(u32 i=0;pieces[j][i];i++){
@@ -248,6 +258,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
     if(br_sslio_write_all(&SSLIO,request,at)<0)goto end;
     k_explicit_bzero(request,sizeof request);
     if(review&&br_sslio_write_all(&SSLIO,review->body,review->bytes)<0)goto end;
+    if(mail_io&&mail_post&&br_sslio_write_all(&SSLIO,mail_body,mail_bytes)<0)goto end;
     if(br_sslio_flush(&SSLIO)<0)goto end;
 #if defined(FALCON_QEMU_TLS_TEST) || defined(FALCON_QEMU_TLS_PUBLIC_TEST)
     outb(0xE9,'X'); /* TLS write+flush succeeded */
@@ -256,7 +267,7 @@ static bool https_request(const char *host,const char *path,char *result,u32 cap
     last_status="HTTPS: incomplete or unsupported HTTP response";
     static fh_info info;k_memset(&info,0,sizeof info);fh_progress progress={0};u32 informational=0;i32 framing=FH_MORE;u32 started=pit_ms();bool clean_close=false;
     for(u32 i=0;i<(browser_mode?16384u:4096u)&&received+1<cap;i++){
-        if(!browser_mode&&pit_ms()-started>60000u){last_status="HTTPS: response time limit";break;}
+        if((mail_io&&pit_ms()-started>20000u)||(!browser_mode&&pit_ms()-started>60000u)){last_status="HTTPS: response time limit";break;}
         int n=br_sslio_read(&SSLIO,result+received,cap-received-1u);
         if(n<1){clean_close=br_ssl_engine_current_state(&CLIENT.eng)==BR_SSL_CLOSED&&br_ssl_engine_last_error(&CLIENT.eng)==0;break;}
         received+=(u32)n;result[received]=0;
@@ -340,7 +351,7 @@ end:
 #ifdef FALCON_QEMU_TLS_PUBLIC_TEST
     /* Bounded, sanitized test-only HTTP response diagnostics. No secrets
      * should ever be logged in production builds. */
-    if(!review){outb(0xE9,'{');
+    if(!review&&!mail_io){outb(0xE9,'{');
     for(u32 j=0;j<received && j<420u;j++){
         u8 c=(u8)result[j];
         outb(0xE9,c=='\r'||c=='\n'?'|':
@@ -361,8 +372,26 @@ end:
 #endif
     if(!result_ok)result[0]=0;
     native_tcp_close();browser_io=false;
-    if(review){k_explicit_bzero(&CLIENT,sizeof CLIENT);k_explicit_bzero(&X509,sizeof X509);k_explicit_bzero(&SSLIO,sizeof SSLIO);k_explicit_bzero(IO_BUFFER,sizeof IO_BUFFER);}
+    if(review||mail_io){k_explicit_bzero(&CLIENT,sizeof CLIENT);k_explicit_bzero(&X509,sizeof X509);k_explicit_bzero(&SSLIO,sizeof SSLIO);k_explicit_bzero(IO_BUFFER,sizeof IO_BUFFER);}
     return result_ok;
+}
+/* Private Fmail transport. A token can reach only graph.microsoft.com
+ * and the device/refresh secret only login.microsoftonline.com. */
+bool native_fmail_http(u32 op,const char*id,const char*token,const char*body,char*response,u32 cap,u32*status){
+    char path[FH_PATH];const char*host;bool post,auth;
+    if(status)*status=0;
+    if(!status||!response||cap<128||cap>FM_HTTP_CAP||mail_io||fetch_io||classic_io||module_origin[0]||stream_begin||stream_data||
+       !fm_target(op,id,path,sizeof path,&host,&post,&auth)||(auth&&!fm_bearer(token))||(!auth&&token)||
+       (post&&(!body||!*body||k_strlen(body)>=FM_FORM_CAP))||(!post&&body))return false;
+    mail_io=fetch_io=true;mail_post=post;mail_auth=auth;mail_op=op;mail_token=token;mail_body=body;mail_bytes=post?(u32)k_strlen(body):0;
+    fetch_status=0;fetch_type[0]=0;effective_url[0]=0;
+    bool ok=https_request(host,path,response,cap,NULL,443,false,true,NULL);
+    *status=ok?fetch_status:0;
+    mail_io=fetch_io=mail_post=mail_auth=false;mail_op=mail_bytes=0;mail_token=mail_body=0;redirect_url[0]=0;
+    if(!ok||(*status!=202&&*status!=204&&(k_strncmp(fetch_type,"application/json",16)|| (fetch_type[16]&&fetch_type[16]!=';'&&fetch_type[16]!=' ')))){
+        k_explicit_bzero(response,cap);*status=0;return false;
+    }
+    return true;
 }
 bool native_https_get(const char *host,const char *path,char *response,u32 capacity){
     effective_url[0]=0;return https_request(host,path,response,capacity,NULL,443,false,false,NULL);

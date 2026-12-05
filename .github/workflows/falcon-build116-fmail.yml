@@ -1,0 +1,13 @@
+name: FalconOS Build 116 Fmail native mail foundation
+on:
+  push:
+    branches: [ci/build116-fmail]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-build-and-test:
+    uses: ./.github/workflows/build-falconos-uefi-iso.yml
+    with:
+      with_intro: true
+      fast_iso: false

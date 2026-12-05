@@ -126,6 +126,7 @@ static bool wm_click_enabled(void) {
     return mx>=x&&mx<x+w&&my>=y+44&&my<y+h;
 }
 bool fpassword_click_enabled(void){return active_app==22&&wm_click_enabled();}
+bool fmail_click_enabled(void){return active_app==24&&wm_click_enabled();}
 static void wm_store_top(void) {
     if (wm_slot_count <= 0 || active_app < 0) return;
     wm_slot_t *w=&wm_slots[wm_slot_count-1];
@@ -199,7 +200,7 @@ bool apps_is_open(i32 app) {
 void apps_open(i32 app) {
     if(app<0||app>=apps_count())return;
     if(app!=22&&active_app==22)fpassword_lock();
-    if(app==22)capture_studio_privacy_pause();
+    if(app==22||app==24)capture_studio_privacy_pause();
     if(app>=builtin_app_count()){
         i32 idx=app-builtin_app_count();
         if(apps_is_open(app)){apps_open_window(app);return;}
@@ -232,7 +233,7 @@ static void apps_open_window(i32 app) {
     static const i32 y_off[8]={-95,-35,45,105,0,80,115,-115};
     i32 cascade=wm_slot_count;
     wm_slot_t item={.app=app,.dx=x_off[cascade],.dy=y_off[cascade],
-                    .dw=0,.dh=0,.maximized=(app==13),.minimized=false};
+                    .dw=0,.dh=0,.maximized=(app==13||app==24),.minimized=false};
     wm_slots[wm_slot_count++]=item;
     wm_load_top();
     if(app==2)outb(0xE9,'S');
@@ -266,6 +267,7 @@ i32 apps_minimized(void) {return minimized_app;}
 void apps_close_all(void) {
     fc_clip_clear(&os_clip);
     fpassword_lock();
+    fmail_reset();
     falco_tabs_clear();
     code_review_wipe();
     fapp_clear_contexts();
@@ -7729,6 +7731,10 @@ static void render_audio_center(i32 x,i32 y,i32 w,i32 h,u32 frame){
   gfx_text(x+20,y+205+row*24,label,aero_text());row++;
  }if(!row)gfx_text(x+20,y+205,"No PCI audio device",aero_dim());
 }
+static void render_fmail(i32 x,i32 y,i32 w,i32 h,u32 frame){
+ if(wm_passive_paint){gfx_rect(x+2,y,w-4,h-2,PAL_PANEL);gfx_text_lg(x+18,y+18,"Fmail - private window",PAL_TEXT);return;}
+ fmail_render(x,y,w,h,frame);
+}
 static app_def_t APPS[] = {
     { "Home",       "quick links",         0x3070FF, render_home,     NULL,             icon_home     },
     { "Files",      "live guest RAM files", 0xF59F1A, render_files,    files_input_key,  icon_files    },
@@ -7755,6 +7761,7 @@ static app_def_t APPS[] = {
     { "Network Center","Wi-Fi and Ethernet",0x087EC2,render_network_center,nc_input,icon_settings },
     { "Fpassword","Private encrypted password vault",0x6757C9,render_fpassword,fpassword_input,icon_settings },
     { "Audio Center","PCM audio diagnostic",0xAE397C,render_audio_center,audio_center_input,icon_settings },
+    { "Fmail","Unified mail | Microsoft OAuth",0x2969E7,render_fmail,fmail_input,fmail_icon },
 };
 
 static i32 builtin_app_count(void) { return (i32)(sizeof APPS / sizeof *APPS); }
@@ -7764,9 +7771,9 @@ static i32 builtin_app_count(void) { return (i32)(sizeof APPS / sizeof *APPS); }
  * connected AI) are deliberately absent rather than mislabeled as working.
  * USB UVC camera is not yet implemented and is never faked.
  */
-static const i32 LAUNCH_FAVORITES[] = {1,14,21,22,2,4,13,18,7,3,5,20,12};
+static const i32 LAUNCH_FAVORITES[] = {1,14,24,21,22,2,4,13,18,7,3,5,20,12};
 static const i32 LAUNCH_SYSTEM[] = {21,23,22,3,9,4,17,18,20,5};
-static const i32 LAUNCH_ALL[] = {1,14,21,23,22,13,20,6,7,3,5,2,8,9,4,17,18,10};
+static const i32 LAUNCH_ALL[] = {1,14,24,21,23,22,13,20,6,7,3,5,2,8,9,4,17,18,10};
 i32 apps_launcher_count(i32 group) {
     if(group==0) return (i32)(sizeof LAUNCH_FAVORITES/sizeof *LAUNCH_FAVORITES);
     if(group==1) return (i32)(sizeof LAUNCH_SYSTEM/sizeof *LAUNCH_SYSTEM);
@@ -7840,6 +7847,7 @@ const char *apps_display_name(i32 i)
         case 21: return "Ag Merkezi";
         case 22: return "Fpassword";
         case 23: return "Ses Merkezi";
+        case 24: return "Fmail";
         default: return APPS[i].name;
     }
 }
@@ -7963,6 +7971,9 @@ void apps_draw_icon(i32 i,i32 cx,i32 cy){
     case 21: /* Network Center */
         for(i32 j=0;j<4;j++)gfx_rect(cx-11+j*6,cy+9-j*5,4,5+j*5,white);
         break;
+    case 24: /* Fmail */
+        gfx_round_rect(cx-12,cy-9,24,18,3,white);gfx_line(cx-11,cy-7,cx,cy+2,0x2969E7u);gfx_line(cx,cy+2,cx+11,cy-7,0x2969E7u);
+        if(fmail_unseen()){gfx_circle(cx+13,cy-13,7,0xd83c42u);gfx_circle(cx+13,cy-13,3,white);}break;
     case 22: /* Fpassword */
         gfx_round_rect(cx-11,cy-3,22,14,4,white);gfx_circle_outline(cx,cy-5,7,white);gfx_circle(cx,cy+3,2,0x6740b0u);break;
     case 20: /* FalconOS Capture Studio */
@@ -8016,6 +8027,7 @@ void apps_input_active(i32 key)
     if(key==KEY_ESC&&(active_app>=builtin_app_count()||active_app==FAPP_RUNNER_APP_ID)){
         fapp_select_context(active_app);if(FAPP_CTX->input_focus){fapp_gui_input(key);return;}
     }
+    if(key==KEY_ESC&&active_app==24){fmail_input(key);return;}
     if (key == KEY_ESC) { if(active_app==22)fpassword_lock();if(active_app==21&&nc_edit){nc_wipe();return;}if((active_app==14||active_app==13)&&web_downloads){web_downloads=false;return;}if(active_app==21)nc_wipe();apps_close(); return; }
     if(active_app>=builtin_app_count()||active_app==FAPP_RUNNER_APP_ID){fapp_select_context(active_app);fapp_gui_input(key);return;}
     if (APPS[active_app].input) APPS[active_app].input(key);

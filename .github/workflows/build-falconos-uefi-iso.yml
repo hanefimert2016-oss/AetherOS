@@ -189,6 +189,8 @@ jobs:
           done
           cc -O2 -std=gnu11 -Ikernel -Iworkers -Iworkers/codec_compat -Ibuild/media-codecs/h264 -Ibuild/media-codecs/aac -DUSE_DEFAULT_STDLIB -DESP8266 tests/falcon_classic_mp4_test.c kernel/falco_source_buffer.c workers/falco_avc_aac_decode.c build/media-codecs/h264/*.c build/media-codecs/aac/*.c -o /tmp/falcon-classic-mp4-test
           /tmp/falcon-classic-mp4-test /tmp/falcon-classic-0.mp4 /tmp/falcon-classic-1.mp4 | tee /tmp/falcon-classic-mp4.log
+          cc -O2 -std=gnu11 -Ikernel tests/fmail_core_test.c kernel/fmail_core.c -o /tmp/falcon-fmail-test
+          /tmp/falcon-fmail-test | tee /tmp/falcon-fmail.log
           cc -O2 -std=gnu11 -Ikernel -Idrivers tests/fpassword_test.c kernel/fpassword_crypto.c kernel/auth.c drivers/wifi_aes.c drivers/wpa2_psk.c -o /tmp/falcon-fpassword-test
           /tmp/falcon-fpassword-test
           python3 tests/test_stage_efi_update.py
@@ -229,7 +231,7 @@ jobs:
           mkdir -p build
           find /usr/share/ca-certificates/mozilla -type f -name '*.crt' -print0 | sort -z | xargs -0 cat > build/mozilla-roots.pem
           test -s build/mozilla-roots.pem
-          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=1 ENABLE_NATIVE_MARKET=1 ENABLE_FALCO_IMAGE=1 ENABLE_FALCO_JS=1 EXTRA_CFLAGS="-DFALCON_BUILD115 -DFALCON_QEMU_BROWSER_TEST" TLS_CA_BUNDLE="$PWD/build/mozilla-roots.pem" 2>&1 | tee actions-compile.log
+          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=1 ENABLE_NATIVE_MARKET=1 ENABLE_FALCO_IMAGE=1 ENABLE_FALCO_JS=1 EXTRA_CFLAGS="-DFALCON_BUILD116 -DFALCON_QEMU_BROWSER_TEST" TLS_CA_BUNDLE="$PWD/build/mozilla-roots.pem" 2>&1 | tee actions-compile.log
           if [[ "$FAST_ISO" != 1 ]]; then
           python3 tools/patch_quickjs_sources.py build/quickjs-ng
           cc -std=gnu11 -O2 -DNDEBUG -D_GNU_SOURCE -Ibuild/quickjs-ng workers/falco_quickjs_port.c build/quickjs-ng/quickjs.c build/quickjs-ng/dtoa.c build/quickjs-ng/libregexp.c build/quickjs-ng/libunicode.c -lm -pthread -o /tmp/falco-quickjs-reference

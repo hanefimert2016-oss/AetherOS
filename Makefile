@@ -217,6 +217,7 @@ $(BUILD)/rtl8723be_firmware.inc: firmware/rtl8723befw_36.bin tools/embed_rtl8723
 	python3 tools/embed_rtl8723be_fw.py $< $@
 $(BUILD)/kernel/main.o $(BUILD)/kernel/mmap.o: boot/falcon_boot_abi.h
 $(BUILD)/kernel/apps.o $(BUILD)/kernel/fapp_policy.o: kernel/fapp_sdk.h kernel/fapp_ui.h
+$(BUILD)/kernel/fmail.o $(BUILD)/kernel/fmail_core.o $(BUILD)/kernel/https_bearssl.o: kernel/fmail_core.h
 $(BUILD)/kernel/apps.o: kernel/media_view.h kernel/media_test_fixture.h workers/falco_avc_aac_abi.h kernel/mp4_mjpeg.h
 $(BUILD)/kernel/ring3_test.o $(BUILD)/kernel/mp4_mjpeg.o: workers/falco_avc_aac_abi.h
 ifneq ($(findstring -DFALCON_QEMU_BROWSER_TEST,$(EXTRA_CFLAGS)),)

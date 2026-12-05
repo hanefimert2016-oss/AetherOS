@@ -112,6 +112,7 @@ static i32 step_user_cursor(i32 dir)
 void lockscreen_lock(void)
 {
     fpassword_lock();
+    fmail_reset();
     falco_tabs_clear();
     g_unlocked    = false;
     g_input[0]    = 0;

@@ -862,6 +862,14 @@ u32 native_tcp_socket_capacity(void);
 bool native_http_get(const char *hostname,const char *path,char *result,u32 cap);
 bool native_http_get_port(const char *hostname,u16 port,const char *path,char *result,u32 cap);
 bool native_https_get(const char *hostname,const char *path,char *result,u32 cap);
+bool native_fmail_http(u32,const char*,const char*,const char*,char*,u32,u32*);
+void fmail_tick(void);
+u32 fmail_unseen(void);
+void fmail_reset(void);
+void fmail_input(i32);
+void fmail_render(i32,i32,i32,i32,u32);
+void fmail_icon(i32,i32);
+bool fmail_click_enabled(void);
 /* TLS verified, HTTP body may be incomplete. Only render as inert text. */
 bool native_https_get_preview(const char *hostname,const char *path,char *result,u32 cap);
 const char *native_https_status(void);
