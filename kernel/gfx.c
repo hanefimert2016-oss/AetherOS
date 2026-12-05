@@ -1015,7 +1015,7 @@ void gfx_web_text(i32 x,i32 y,const char*text,i32 size,u32 color,bool stroke,i32
 /* Native nearest-neighbor RGB565 scaling; no framebuffer outside the
  * validated destination, no per-pixel function call or division in x. */
 void gfx_media_rgb565(const u8*src,u32 sw,u32 sh,i32 x,i32 y,i32 w,i32 h){
- if(!src||!sw||sw>320u||!sh||sh>180u||w<=0||h<=0)return;
+ if(!src||!sw||sw>1920u||!sh||sh>1080u||w<=0||h<=0)return;
  i64 right=(i64)x+w,bottom=(i64)y+h;
  if(right<=0||bottom<=0||x>=BACK_W||y>=BACK_H)return;
  i32 l=x<0?0:x,t=y<0?0:y,r=right>BACK_W?BACK_W:(i32)right,b=bottom>BACK_H?BACK_H:(i32)bottom;

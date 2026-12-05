@@ -217,7 +217,14 @@ $(BUILD)/rtl8723be_firmware.inc: firmware/rtl8723befw_36.bin tools/embed_rtl8723
 	python3 tools/embed_rtl8723be_fw.py $< $@
 $(BUILD)/kernel/main.o $(BUILD)/kernel/mmap.o: boot/falcon_boot_abi.h
 $(BUILD)/kernel/apps.o $(BUILD)/kernel/fapp_policy.o: kernel/fapp_sdk.h kernel/fapp_ui.h
-$(BUILD)/kernel/apps.o: kernel/media_view.h kernel/media_test_fixture.h
+$(BUILD)/kernel/apps.o: kernel/media_view.h kernel/media_test_fixture.h workers/falco_avc_aac_abi.h kernel/mp4_mjpeg.h
+$(BUILD)/kernel/ring3_test.o $(BUILD)/kernel/mp4_mjpeg.o: workers/falco_avc_aac_abi.h
+ifneq ($(findstring -DFALCON_QEMU_BROWSER_TEST,$(EXTRA_CFLAGS)),)
+$(BUILD)/media-hd-fixture.inc: tools/gen_media_hd_fixture.py | $(BUILD)
+	python3 tools/gen_media_hd_fixture.py $@
+$(BUILD)/kernel/apps.o: $(BUILD)/media-hd-fixture.inc
+$(BUILD)/kernel/apps.o: CFLAGS += -I$(BUILD)
+endif
 $(BUILD)/drivers/rtl8723be_native.o: drivers/rtl8723be_bsd_tables.inc
 $(BUILD)/drivers/rtl8723be_firmware.o: $(BUILD)/rtl8723be_firmware.inc
 $(BUILD)/drivers/rtl8723be_firmware.o: CFLAGS += -I$(BUILD)
@@ -282,7 +289,7 @@ iso: $(ISO)
 
 $(KERNEL_BIN): $(KERNEL)
 	objcopy -O binary $(KERNEL) $@
-	@test $$(wc -c < $@) -lt 201326592 || { echo "Kernel exceeds FalconBoot reserved 192MiB"; exit 1; }
+	@test $$(wc -c < $@) -lt 234881024 || { echo "Kernel exceeds FalconBoot reserved 224MiB"; exit 1; }
 
 # Alternate identity-linked kernels use exactly the same compiled objects.
 # The primary 32 MiB load address is tried first; 128 and 256 MiB are

@@ -190,6 +190,7 @@ bool ring3_sandbox_demo(void){
 
 #ifdef FALCON_IMAGE_WORKER
 #include "../workers/falco_image_abi.h"
+#include "../workers/falco_avc_aac_abi.h"
 /* One synchronous worker, identity-mapped only while it is executing.
  * No user pointer syscall, no mapping of kernel or other physical RAM.
  * Restore the original supervisor PDEs and wipe the entire arena afterward.
@@ -198,7 +199,7 @@ bool ring3_sandbox_demo(void){
 #include "../workers/falco_js_abi.h"
 #define WORKER_MAX_REGIONS (FJ_MAX_ARENA/0x200000u)
 #else
-#define WORKER_MAX_REGIONS (FI_ARENA/0x200000u)
+#define WORKER_MAX_REGIONS (FAVC_LARGE_ARENA/0x200000u)
 #endif
 static u64 image_pt[WORKER_MAX_REGIONS][512] __attribute__((aligned(4096)));
 /* A synchronous private worker wipes every exposed byte before and after
@@ -231,6 +232,15 @@ typedef bool (*worker_result_fn)(const void*,void*);
 #endif
 static bool worker_run(const u8*start,const u8*end,u32 text_bytes,const void*prefix,u32 prefix_size,const void*data,u32 bytes,u32 output_size,u64 fs_base,worker_result_fn read_result,void*ctx){
     u32 input_cap=sizeof(fi_input),output_offset=FI_OUTPUT,input_offset=FI_INPUT,stack_offset=FI_STACK,arena=FI_ARENA;
+    bool large_avc=false;
+    if(!fs_base&&text_bytes==FI_TEXT&&prefix&&prefix_size==sizeof(favc_request)){
+        const favc_request*r=prefix;
+        if(r->magic==FAVC_MAGIC&&favc_large_request(r)){
+            large_avc=true;arena=FAVC_LARGE_ARENA;input_cap=FAVC_INPUT+sizeof *r;
+            output_offset=FAVC_LARGE_OUTPUT;stack_offset=FAVC_LARGE_STACK;
+            if(output_size>FAVC_LARGE_HEAP-FAVC_LARGE_OUTPUT-4096u)return false;
+        }
+    }
 #ifdef FALCON_QUICKJS_WORKER
     u32 heap_bytes=0;
     if(fs_base==FI_BASE+FJ_TLS&&text_bytes==FJ_TEXT){
@@ -287,6 +297,7 @@ static bool worker_run(const u8*start,const u8*end,u32 text_bytes,const void*pre
 #ifdef FALCON_QUICKJS_WORKER
         else if(heap_bytes&&offset>=FJ_HEAP_BASE&&offset<FJ_HEAP_BASE+heap_bytes)flags=7u|(1ull<<63);
 #endif
+        else if(large_avc&&offset>=FAVC_LARGE_HEAP&&offset<FAVC_LARGE_HEAP+FAVC_LARGE_HEAP_BYTES)flags=7u|(1ull<<63);
         else if((offset>=output_offset&&offset<output_end)||offset>=stack_offset)flags=7u|(1ull<<63);
         if(flags)image_pt[j/512u][j%512u]=(FI_BASE+offset)|flags;
     }
@@ -298,7 +309,7 @@ static bool worker_run(const u8*start,const u8*end,u32 text_bytes,const void*pre
 #if defined(FALCON_QEMU_BROWSER_TEST) && defined(FALCON_QUICKJS_WORKER)
     if(heap_bytes){const char*tag="\nFALCO:HEAP js_mib=";while(*tag)outb(0xe9,(u8)*tag++);char num[16];k_itoa((i32)(FJ_MEMORY_LIMIT(heap_bytes)/FJ_MIB),num,10);for(u32 k=0;num[k];k++)outb(0xe9,(u8)num[k]);outb(0xe9,'\n');}
 #endif
-    ring3_user_fs_base=fs_base;sandbox_begin(fs_base?1600u:300u);
+    ring3_user_fs_base=fs_base;sandbox_begin(fs_base?1600u:large_avc?800u:300u);
     ring3_enter(FI_BASE,FI_BASE+arena-8u);
     sandbox_end();image_job=false;ring3_user_fs_base=0;
     __asm__ volatile("wrmsr"::"a"(fs_lo),"d"(fs_hi),"c"(0xc0000100u):"memory");
@@ -356,12 +367,12 @@ bool falco_mp3_isolated(const fm3_request*r,const u8*p,fm3_result*out){
 typedef struct{u8*rgb;u32 w,h;} avc_copy;
 static bool read_avc(const void*p,void*ctx){const favc_result*r=p;avc_copy*c=ctx;if(r->status!=FAVC_OK||r->width!=c->w||r->height!=c->h)return false;k_memcpy(c->rgb,r->rgb565,c->w*c->h*2u);return true;}
 bool falco_avc_isolated(const favc_request*r,const u8*p,u8*out){
- if(!r||!p||!out||r->magic!=FAVC_MAGIC||!r->bytes||r->bytes>FAVC_INPUT||!r->w||r->w>320||!r->h||r->h>180||r->target>31)return false;
- avc_copy c={out,r->w,r->h};return worker_run(_binary_falco_image_worker_bin_start,_binary_falco_image_worker_bin_end,FI_TEXT,r,sizeof *r,p,r->bytes,sizeof(favc_result),0,read_avc,&c);
+ if(!r||!p||!out||r->magic!=FAVC_MAGIC||!r->bytes||r->bytes>FAVC_INPUT||!r->w||r->w>FAVC_MAX_W||!r->h||r->h>FAVC_MAX_H||r->target>FAVC_MAX_GOP)return false;
+ avc_copy c={out,r->w,r->h};return worker_run(_binary_falco_image_worker_bin_start,_binary_falco_image_worker_bin_end,FI_TEXT,r,sizeof *r,p,r->bytes,(u32)__builtin_offsetof(favc_result,rgb565)+r->w*r->h*2u,0,read_avc,&c);
 }
-static bool read_aac(const void*p,void*ctx){const faac_result*r=p;if(r->status!=FAAC_OK||!r->consumed||r->consumed>FAVC_INPUT||r->last_offset>=r->consumed||!r->frames||r->frames>FAAC_MAX_FRAMES)return false;k_memcpy(ctx,r,sizeof *r);return true;}
+static bool read_aac(const void*p,void*ctx){const faac_result*r=p;if(r->status!=FAAC_OK||!r->consumed||r->consumed>FAAC_INPUT||r->last_offset>=r->consumed||!r->frames||r->frames>FAAC_MAX_FRAMES)return false;k_memcpy(ctx,r,sizeof *r);return true;}
 bool falco_aac_isolated(const faac_request*r,const u8*p,faac_result*out){
- if(!r||!p||!out||r->magic!=FAAC_MAGIC||!r->bytes||r->bytes>FAVC_INPUT)return false;
+ if(!r||!p||!out||r->magic!=FAAC_MAGIC||!r->bytes||r->bytes>FAAC_INPUT)return false;
  return worker_run(_binary_falco_image_worker_bin_start,_binary_falco_image_worker_bin_end,FI_TEXT,r,sizeof *r,p,r->bytes,sizeof *out,0,read_aac,out)&&out->consumed<=r->bytes;
 }
 #ifdef FALCON_QUICKJS_WORKER

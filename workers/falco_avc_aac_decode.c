@@ -9,9 +9,9 @@
 static unsigned clamp(int x){return x<0?0u:x>255?255u:(unsigned)x;}
 static int copy_yuv(storage_t*d,const u8*p,favc_result*out,unsigned ew,unsigned eh){
  unsigned sw=h264bsdPicWidth(d)*16u,sh=h264bsdPicHeight(d)*16u,flag,x,w,y,h;
- if(!sw||sw>320||!sh||sh>192)return 0;
+ if(!sw||sw>FAVC_MAX_W||!sh||sh>((FAVC_MAX_H+15u)&~15u))return 0;
  h264bsdCroppingParams(d,&flag,&x,&w,&y,&h);if(!flag){x=y=0;w=sw;h=sh;}
- if(!w||w>320||!h||h>180||x>sw||w>sw-x||y>sh||h>sh-y||w!=ew||h!=eh)return 0;
+ if(!w||w>FAVC_MAX_W||!h||h>FAVC_MAX_H||x>sw||w>sw-x||y>sh||h>sh-y||w!=ew||h!=eh)return 0;
  const u8*U=p+sw*sh,*V=U+sw*sh/4u;
  for(unsigned j=0;j<h;j++)for(unsigned i=0;i<w;i++){
   unsigned a=x+i,b=y+j;int Y=(int)p[b*sw+a]-16,u=(int)U[(b/2u)*(sw/2u)+a/2u]-128,v=(int)V[(b/2u)*(sw/2u)+a/2u]-128;
@@ -23,22 +23,22 @@ static int copy_yuv(storage_t*d,const u8*p,favc_result*out,unsigned ew,unsigned 
 }
 static int pop_picture(storage_t*d,const favc_request*r,favc_result*out,unsigned*count){
  unsigned id,isidr,err;u8*p;
- for(unsigned j=0;j<32&&(p=h264bsdNextOutputPicture(d,&id,&isidr,&err))!=0;j++){
+ for(unsigned j=0;j<=FAVC_MAX_GOP&&(p=h264bsdNextOutputPicture(d,&id,&isidr,&err))!=0;j++){
   if((*count)++==r->target)return !err&&copy_yuv(d,p,out,r->w,r->h)?1:-1;
  }return 0;
 }
 int falco_avc_decode(const favc_request*r,const unsigned char*p,favc_result*out){
  out->status=out->width=out->height=0;
- if(r->magic!=FAVC_MAGIC||!r->bytes||r->bytes>FAVC_INPUT||r->target>31u||!r->w||r->w>320||!r->h||r->h>180)return 0;
+ if(r->magic!=FAVC_MAGIC||!r->bytes||r->bytes>FAVC_INPUT||r->target>FAVC_MAX_GOP||!r->w||r->w>FAVC_MAX_W||!r->h||r->h>FAVC_MAX_H)return 0;
  storage_t*d=h264bsdAlloc();u8*input=malloc(r->bytes);if(!d||!input){free(d);free(input);return 0;}
  memcpy(input,p,r->bytes);memset(d,0,sizeof *d);
  if(h264bsdInit(d,1)!=0){free(input);h264bsdFree(d);return 0;}
  unsigned at=0,count=0,stalled=0;int success=0;
- for(unsigned i=0;i<512&&at<r->bytes;i++){
+ for(unsigned i=0;i<4096&&at<r->bytes;i++){
   unsigned used=0,ret=h264bsdDecode(d,input+at,r->bytes-at,0,&used);
   if(used>r->bytes-at||ret==H264BSD_ERROR||ret==H264BSD_PARAM_SET_ERROR||ret==H264BSD_MEMALLOC_ERROR)goto end;
   if(ret==H264BSD_HDRS_RDY){
-   if(h264bsdProfile(d)!=66u||h264bsdPicWidth(d)>20u||h264bsdPicHeight(d)>12u)goto end;
+   if(h264bsdProfile(d)!=66u||h264bsdPicWidth(d)>(FAVC_MAX_W+15u)/16u||h264bsdPicHeight(d)>(FAVC_MAX_H+15u)/16u)goto end;
   }else if(ret==H264BSD_PIC_RDY){int result=pop_picture(d,r,out,&count);if(result){success=result>0;goto end;}}
   if(!used){if(++stalled>4u)goto end;}else stalled=0;at+=used;
  }
@@ -48,7 +48,7 @@ end:
 }
 int falco_aac_decode(const faac_request*r,const unsigned char*input,faac_result*out){
  out->status=out->consumed=out->last_offset=out->frames=0;
- if(r->magic!=FAAC_MAGIC||!r->bytes||r->bytes>FAVC_INPUT||r->skip_first>1u)return 0;
+ if(r->magic!=FAAC_MAGIC||!r->bytes||r->bytes>FAAC_INPUT||r->skip_first>1u)return 0;
  HAACDecoder dec=AACInitDecoder();if(!dec)return 0;
  unsigned at=0,total=0,phase=0,prev_rate=0,last=0;short pcm[2048];int ok=0;
  for(unsigned j=0;j<64&&at<r->bytes&&total+1200u<=FAAC_MAX_FRAMES;j++){

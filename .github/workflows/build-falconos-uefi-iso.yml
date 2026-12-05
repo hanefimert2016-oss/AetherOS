@@ -127,6 +127,9 @@ jobs:
           python3 "$overlay" "$PWD" --check
           python3 "$overlay" "$PWD"
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Test experimental Wi-Fi protocols
         if: ${{ !inputs.fast_iso }}
         run: |
@@ -169,6 +172,13 @@ jobs:
           ffmpeg -v error -f lavfi -i testsrc2=size=160x90:rate=8:duration=2 -c:v libx264 -profile:v baseline -pix_fmt yuv420p -threads 1 -g 8 -keyint_min 8 -sc_threshold 0 -bf 0 -an -movflags empty_moov+default_base_moof+frag_keyframe -y /tmp/falcon-fragmented.mp4
           cc -O2 -std=gnu11 -Ikernel -Iworkers -Iworkers/codec_compat -Ibuild/media-codecs/h264 -Ibuild/media-codecs/aac -DUSE_DEFAULT_STDLIB -DESP8266 tests/falco_fragmented_mp4_test.c kernel/mp4_mjpeg.c workers/falco_avc_aac_decode.c build/media-codecs/h264/*.c build/media-codecs/aac/*.c -o /tmp/falcon-fragmented-mp4-test
           /tmp/falcon-fragmented-mp4-test /tmp/falcon-fragmented.mp4
+          # Actual 720p and 1080p Baseline bitstreams, short bounded GOP;
+          # host codec correctness, not a claim of native real-time FPS.
+          ffmpeg -v error -f lavfi -i testsrc2=size=1280x720:rate=30 -frames:v 6 -c:v libx264 -profile:v baseline -pix_fmt yuv420p -threads 1 -g 6 -bf 0 -refs 1 -crf 30 -an -y /tmp/falcon-720p.mp4
+          ffmpeg -v error -f lavfi -i testsrc2=size=1920x1080:rate=60 -frames:v 6 -c:v libx264 -profile:v baseline -pix_fmt yuv420p -threads 1 -g 6 -bf 0 -refs 1 -crf 30 -an -y /tmp/falcon-1080p.mp4
+          ffmpeg -v error -f lavfi -i testsrc2=size=320x180:rate=24 -frames:v 3 -c:v libx264 -profile:v high -pix_fmt yuv420p -threads 1 -an -y /tmp/falcon-high-unsupported.mp4
+          cc -O2 -std=gnu11 -Ikernel -Iworkers -Iworkers/codec_compat -Ibuild/media-codecs/h264 -Ibuild/media-codecs/aac -DUSE_DEFAULT_STDLIB -DESP8266 tests/falcon_highres_avc_test.c kernel/mp4_mjpeg.c workers/falco_avc_aac_decode.c build/media-codecs/h264/*.c build/media-codecs/aac/*.c -o /tmp/falcon-highres-avc-test
+          /tmp/falcon-highres-avc-test /tmp/falcon-720p.mp4 /tmp/falcon-1080p.mp4 /tmp/falcon-high-unsupported.mp4 | tee /tmp/falcon-highres-avc.log
           ffmpeg -v error -f lavfi -i testsrc2=size=160x90:rate=8:duration=2 -f lavfi -i sine=frequency=523:duration=2 -c:v libx264 -profile:v baseline -pix_fmt yuv420p -threads 1 -g 8 -bf 0 -c:a aac -ar 48000 -ac 2 -movflags empty_moov+default_base_moof+frag_keyframe -use_editlist 0 -y /tmp/falcon-muxed.mp4
           ffmpeg -v error -f lavfi -i sine=frequency=523:duration=2 -c:a aac -ar 48000 -ac 2 -movflags empty_moov+default_base_moof+frag_keyframe -frag_duration 500000 -use_editlist 0 -y /tmp/falcon-frag-audio.mp4
           cc -O2 -std=gnu11 -Ikernel tests/falco_source_buffer_test.c kernel/falco_source_buffer.c -o /tmp/falcon-source-buffer-test
@@ -213,7 +223,7 @@ jobs:
           mkdir -p build
           find /usr/share/ca-certificates/mozilla -type f -name '*.crt' -print0 | sort -z | xargs -0 cat > build/mozilla-roots.pem
           test -s build/mozilla-roots.pem
-          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=1 ENABLE_NATIVE_MARKET=1 ENABLE_FALCO_IMAGE=1 ENABLE_FALCO_JS=1 EXTRA_CFLAGS="-DFALCON_BUILD112 -DFALCON_QEMU_BROWSER_TEST" TLS_CA_BUNDLE="$PWD/build/mozilla-roots.pem" 2>&1 | tee actions-compile.log
+          make -j"$jobs" iso CC="$compiler" ENABLE_BOOT_GLB="$WITH_INTRO" ENABLE_BEARSSL=1 ENABLE_NATIVE_MARKET=1 ENABLE_FALCO_IMAGE=1 ENABLE_FALCO_JS=1 EXTRA_CFLAGS="-DFALCON_BUILD113 -DFALCON_QEMU_BROWSER_TEST" TLS_CA_BUNDLE="$PWD/build/mozilla-roots.pem" 2>&1 | tee actions-compile.log
           if [[ "$FAST_ISO" != 1 ]]; then
           python3 tools/patch_quickjs_sources.py build/quickjs-ng
           cc -std=gnu11 -O2 -DNDEBUG -D_GNU_SOURCE -Ibuild/quickjs-ng workers/falco_quickjs_port.c build/quickjs-ng/quickjs.c build/quickjs-ng/dtoa.c build/quickjs-ng/libregexp.c build/quickjs-ng/libunicode.c -lm -pthread -o /tmp/falco-quickjs-reference
@@ -223,7 +233,7 @@ jobs:
           cc -std=gnu11 -O2 -Ikernel tests/falco_miniweb_test.c kernel/falco_miniweb.c kernel/falco_js.c kernel/falco_layout.c -o /tmp/falco-css-test
           /tmp/falco-css-test
           fi
-          python3 -c 'import subprocess; a=dict((row[2],int(row[0],16)) for line in subprocess.check_output(["nm","build/falcon.elf"],text=True).splitlines() if len(row:=line.split())==3); size=a["__falcon_kernel_end"]-a["__falcon_kernel_base"]; print("KERNEL RESERVED BYTES",size,"FREE BYTES",192*1024*1024-size); assert size<=192*1024*1024'
+          python3 -c 'import subprocess; a=dict((row[2],int(row[0],16)) for line in subprocess.check_output(["nm","build/falcon.elf"],text=True).splitlines() if len(row:=line.split())==3); size=a["__falcon_kernel_end"]-a["__falcon_kernel_base"]; print("KERNEL RESERVED BYTES",size,"FREE BYTES",224*1024*1024-size); assert size<=224*1024*1024'
           test -s build/tls_roots.o
           nm build/falcon.elf | grep -E ' [Tt] native_https_get_preview$' > build/native-https-symbol.txt
           test -s build/native-https-symbol.txt

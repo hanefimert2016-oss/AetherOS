@@ -53,8 +53,8 @@ static bool video(reader*r,box mdia,box mdat,fmp4_movie*out){
  out->codec=avc?FMP4_AVC:FMP4_MJPEG;out->config_size=0;
  if(avc&&!avc_config(r,sample,out))return false;
  u32 wh;if(!get(r,sample,24,&wh))return false;u32 w=wh>>16,hgt=wh&65535u;
- if(!w||w>320||!hgt||hgt>180)return false;
- if(!find(r,stbl,FCC('s','t','t','s'),&ts)||!get(r,ts,4,&entries)||entries!=1||!table(r,ts,8,8,1)||!get(r,ts,8,&samples)||!get(r,ts,12,&delta)||!delta||scale%delta||scale/delta<1||scale/delta>24||!samples||samples>FMP4_MAX_SAMPLES)return false;
+ if(!w||w>(avc?FAVC_MAX_W:320u)||!hgt||hgt>(avc?FAVC_MAX_H:180u))return false;
+ if(!find(r,stbl,FCC('s','t','t','s'),&ts)||!get(r,ts,4,&entries)||entries!=1||!table(r,ts,8,8,1)||!get(r,ts,8,&samples)||!get(r,ts,12,&delta)||!delta||scale%delta||scale/delta<1||scale/delta>(avc?FAVC_MAX_FPS:24u)||!samples||samples>FMP4_MAX_SAMPLES)return false;
  if(!find(r,stbl,FCC('s','t','s','z'),&sz)||!get(r,sz,4,&def)||!get(r,sz,8,&entries)||entries!=samples||!table(r,sz,12,def?0:4,def?0:samples))return false;
  if(!find(r,stbl,FCC('s','t','s','c'),&sc)||!get(r,sc,4,&run_count)||!run_count||run_count>samples||!table(r,sc,8,12,run_count))return false;
  bool wide=false;if(!find(r,stbl,FCC('s','t','c','o'),&co)){if(!find(r,stbl,FCC('c','o','6','4'),&co))return false;wide=true;}
@@ -71,7 +71,7 @@ static bool video(reader*r,box mdia,box mdat,fmp4_movie*out){
   if(!get(r,co,offset,&at)||at<previous_end||at>mdat.end||per>samples-idx)return false;
   for(u32 j=0;j<per;j++){
    u32 n=def;u8 sig[3];if(!n&&!get(r,sz,12+idx*4,&n))return false;
-   if(n<4||n>FMP4_MAX_JPEG||n>mdat.end-at)return false;
+   if(n<4||n>(avc?FMP4_MAX_AVC_SAMPLE:FMP4_MAX_JPEG)||n>mdat.end-at)return false;
    if(!avc&&(!bytes(r,at,sig,3)||sig[0]!=255||sig[1]!=216||sig[2]!=255))return false;
    out->sample[idx++]=(fmp4_sample){at,n};at+=n;
   }
@@ -116,7 +116,7 @@ static bool fragment_init(reader*r,box moov,fmp4_movie*m,frag_state*f){
     !next(r,sd.start+8,sd.end,&sample)||sample.end!=sd.end||sample.end-sample.start<78||
     sample.type!=FCC('a','v','c','1')||!get(r,sample,24,&wh))return false;
  m->w=wh>>16;m->h=wh&65535u;m->codec=FMP4_AVC;m->config_size=0;m->count=0;
- if(!m->w||m->w>320||!m->h||m->h>180||!avc_config(r,sample,m))return false;
+ if(!m->w||m->w>FAVC_MAX_W||!m->h||m->h>FAVC_MAX_H||!avc_config(r,sample,m))return false;
  if(!find(r,moov,FCC('m','v','e','x'),&mvex)||!find(r,mvex,FCC('t','r','e','x'),&trex)||
     !get(r,trex,0,&flags)||flags||trex.end-trex.start!=24||
     !get(r,trex,4,&entry)||entry!=f->track||!get(r,trex,8,&desc)||desc!=1||
@@ -160,7 +160,7 @@ static bool fragment_append(reader*r,u32 moof_start,box moof,box mdat,fmp4_movie
   if((flags&0x200u)&&!take(r,trun,&pos,&n))return false;
   if((flags&0x400u)&&!take(r,trun,&pos,&sf))return false;
   if((flags&0x800u)&&(!take(r,trun,&pos,&cts)||cts))return false;
-  if(!d||!n||n>FMP4_MAX_JPEG||n>mdat.end-at||f->scale%d||f->scale/d<1||f->scale/d>24||
+  if(!d||!n||n>FMP4_MAX_AVC_SAMPLE||n>mdat.end-at||f->scale%d||f->scale/d<1||f->scale/d>FAVC_MAX_FPS||
      (delta&&d!=delta)||timestamp>~(u64)0-d)return false;
   delta=d;
   /* Validate every length-prefixed NAL, and require a real IDR in a declared
@@ -209,8 +209,8 @@ bool fmp4_parse(fmp4_read_fn fn,void*ctx,u32 length,fmp4_movie*out){
  * no untrusted decoder in the kernel; the worker checks actual SPS/profile. */
 bool fmp4_avc_group(const fmp4_movie*m,fmp4_read_fn read,void*ctx,u32 id,u8*out,u32 cap,u32*size,u32*target){
  if(!m||m->codec!=FMP4_AVC||!read||!out||!size||!target||id>=m->count||!m->config_size||m->config_size>sizeof m->config||m->config_size>cap)return false;
- u32 first=id;while(first&&!m->sync[first]){if(id-first>=31u)return false;first--;}
- if(!m->sync[first]||id-first>31u)return false;
+ u32 first=id;while(first&&!m->sync[first]){if(id-first>=FAVC_MAX_GOP)return false;first--;}
+ if(!m->sync[first]||id-first>FAVC_MAX_GOP)return false;
  u32 at=m->config_size;for(u32 j=0;j<at;j++)out[j]=m->config[j];
  for(u32 i=first;i<=id;i++){
   fmp4_sample sample=m->sample[i];if(sample.bytes>cap-at||!read(ctx,sample.at,out+at,sample.bytes))return false;

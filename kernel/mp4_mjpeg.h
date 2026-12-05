@@ -1,7 +1,9 @@
 #ifndef FALCON_MP4_MJPEG_H
 #define FALCON_MP4_MJPEG_H
 #include "falcon.h"
-#define FMP4_MAX_SAMPLES 4096u
+#include "../workers/falco_avc_aac_abi.h"
+#define FMP4_MAX_SAMPLES 16384u
+#define FMP4_MAX_AVC_SAMPLE (512u*1024u)
 #define FMP4_MAX_JPEG 96000u
 typedef bool (*fmp4_read_fn)(void*,u32,u8*,u32);
 typedef struct{u32 at,bytes;} fmp4_sample;

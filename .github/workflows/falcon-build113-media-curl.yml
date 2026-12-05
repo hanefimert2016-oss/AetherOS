@@ -1,0 +1,13 @@
+name: FalconOS Build 113 high-resolution native media and terminal HTTPS
+on:
+  push:
+    branches: [ci/build113-media-curl]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-build-and-test:
+    uses: ./.github/workflows/build-falconos-uefi-iso.yml
+    with:
+      with_intro: true
+      fast_iso: false

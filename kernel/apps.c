@@ -1533,6 +1533,7 @@ static void sh_copy_bounded(char *dst,i32 cap,const char *src){
 
 /* Run a single command (already tokenised). Output goes to `out` (cap
  * `cap`). Returns exit status (0 == success). */
+static i32 curl_command(i32 argc,char argv[][64],char*out,i32 cap);
 static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
 {
     if (argc == 0) return 0;
@@ -1569,6 +1570,7 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
             "Apps: open falco search prg pkg\n"
             "System: lspci hwcheck hwinfo wifiinfo audioinfo netcards pcmtest soundtest\n"
             "Storage: lsblk df free update check\n"
+            "Network: dns ping curl wget (verified HTTPS)\n"
             "Tip: man <command> | F2 Apps | F12 Power");
         return 0;
     }
@@ -1639,6 +1641,7 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
                 "update check | install | auto | status | channel stable/beta/alpha; QEMU host bridge.");
             return 0;
         }
+        if(k_strcmp(argv[1],"curl")==0||k_strcmp(argv[1],"wget")==0){sh_copy_bounded(out,cap,"curl URL | curl -O URL | curl -o NAME URL | wget URL; HTTPS GET only; saved in Downloads");return 0;}
         if (k_strcmp(argv[1], "video") == 0) {
             k_strcpy(out, "video: launches Video app. Keys: Space play/pause, <-/-> seek, Tab next clip.");
             return 0;
@@ -1880,6 +1883,7 @@ static i32 sh_run_argv(i32 argc, char argv[][64], char *out, i32 cap)
         }
         return 0;
     }
+    if(k_strcmp(cmd,"curl")==0 || k_strcmp(cmd,"wget")==0)return curl_command(argc,argv,out,cap);
     if(k_strcmp(cmd,"https")==0 || k_strcmp(cmd,"http")==0) {
         if(argc<3 || cap<128 || cap>4096) {
             k_strcpy(out,"usage: https <hostname> <path> (TLS verified) | http <hostname> <path> (plaintext)");
@@ -4453,7 +4457,11 @@ static void browser_page_from_http(void){
  * guest VM NAT, then validated as an inert FAPP/1 script BEFORE saving.
  * Download NEVER runs the package; user must double-click it in Files. */
 static char app_download_http[FH_RAW];
-static struct {char path[SHFS_PATH];u32 size;bool used;u8 data[FH_BODY];} web_ram[4];
+/* Four committed RAM entries share a bounded 8 MiB pool, rather than four
+ * independently oversized buffers. Never expose partial or overwritten files. */
+static u8 web_ram_pool[FH_BROWSER_BODY];
+static u32 web_ram_used;
+static struct {char path[SHFS_PATH];u32 size;bool used;u8*data;} web_ram[4];
 static bool web_downloads;static i32 web_dl_cursor,web_dl_scroll;
 static i32 web_download_list(i32,char*,u32*,const char**);
 static bool browser_download_requested;
@@ -4461,6 +4469,7 @@ static bool browser_download_requested;
 typedef struct{char path[56];u32 expected,received;bool opened,small;} web_stream_t;
 static bool web_stream_start(u32 length,void*context){
     web_stream_t*s=context;
+    s->expected=length;
     if(length<=FH_BODY&&!media_suffix(s->path,".fvid")&&!media_suffix(s->path,".wav")&&!media_suffix(s->path,".mp3")&&!media_suffix(s->path,".mp4")&&!media_suffix(s->path,".aac")){s->small=true;return false;} /* fall back to small-file pipeline */
     s->expected=length;s->received=0;s->opened=lfs_begin(s->path,length);return s->opened;
 }
@@ -4481,35 +4490,80 @@ static bool web_stream_write(const u8*p,u32 n,void*context){
             i32 filled=(i32)((u64)s->received*360u/s->expected);if(filled)gfx_round_rect(w/2-180,h/2+8,filled,13,5,0x20c1d9u);gfx_present();}
     }return true;
 }
-static bool browser_download_text(const char *host,const char *path){
-    (void)host;char dest[SHFS_PATH];
-    if(!download_path_for_url(path,false,dest)){k_strcpy(browser_status,"Invalid or unsafe download filename");return false;}
-    if(shfs_lookup(dest)||jfs_lookup_size(dest,0)||lfs_exists(dest)){k_strcpy(browser_status,"File already exists");return false;}
-    for(u32 i=0;i<4;i++)if(web_ram[i].used&&k_strcmp(web_ram[i].path,dest)==0){k_strcpy(browser_status,"File already exists");return false;}
+static bool verified_file_download(const char*url,const char*dest,char*status,i32 status_cap){
+    if(shfs_lookup(dest)||jfs_lookup_size(dest,0)||lfs_exists(dest)){sh_copy_bounded(status,status_cap,"File already exists");return false;}
+    for(u32 i=0;i<4;i++)if(web_ram[i].used&&!k_strcmp(web_ram[i].path,dest)){sh_copy_bounded(status,status_cap,"File already exists");return false;}
     if(lfs_ready()){
         web_stream_t stream={0};k_strcpy(stream.path,dest);
-        bool ok=native_https_stream(browser_request,web_stream_start,web_stream_write,&stream);
+        bool ok=native_https_stream(url,web_stream_start,web_stream_write,&stream);
         if(stream.opened){
-            if(ok&&lfs_finish()){k_strcpy(browser_status,"Large HTTPS file committed to disk | F9 Downloads");return true;}
-            lfs_abort();k_strcpy(browser_status,ok?"Disk commit failed":native_https_status());return false;
+            if(ok&&stream.received==stream.expected&&lfs_finish()){sh_copy_bounded(status,status_cap,"Large HTTPS file committed to disk | F9 Downloads");return true;}
+            lfs_abort();sh_copy_bounded(status,status_cap,ok?"Disk commit failed":native_https_status());return false;
         }
-        if(stream.expected>FH_BODY){k_strcpy(browser_status,"Large file needs sufficient free dedicated FalconFS disk");return false;}
+        if(stream.expected>FH_BROWSER_BODY){sh_copy_bounded(status,status_cap,"Large file needs sufficient free dedicated FalconFS disk");return false;}
     }
-    if(!native_https_follow(browser_request,app_download_http,sizeof app_download_http,false)){k_strcpy(browser_status,native_https_status());return false;}
-    u32 total=native_https_response_size(),at=0;
-    while(at+3<total && !(app_download_http[at]=='\r'&&app_download_http[at+1]=='\n'&&app_download_http[at+2]=='\r'&&app_download_http[at+3]=='\n'))at++;
-    if(at+3>=total){k_strcpy(browser_status,"Incomplete file response");return false;}
-    at+=4;u32 bytes=total-at;
-    if(bytes>FH_BODY){k_strcpy(browser_status,"File exceeds 128 KiB");return false;}
+    /* No disk? Up to 8 MiB total of completed authenticated RAM downloads.
+     * Reuse the browser's transient resource buffer only during synchronous
+     * explicit download; active page and playing media buffers are separate. */
+    if(!native_https_browser_follow(url,browser_asset_response,sizeof browser_asset_response)){
+        sh_copy_bounded(status,status_cap,native_https_status());return false;
+    }
+    u32 total=native_https_response_size();fh_info info={0};
+    if(total>=sizeof browser_asset_response||fh_browser_parse(browser_asset_response,total,&info)!=FH_DONE||
+       info.head>total||info.len!=total-info.head){sh_copy_bounded(status,status_cap,"Incomplete file response");return false;}
+    u32 bytes=info.len;const char*body=browser_asset_response+info.head;
     bool text=bytes<SHFS_FBYTES;
-    for(u32 i=0;text&&i<bytes;i++){u8 c=(u8)app_download_http[at+i];if(!c||c==127u||(c<32u&&c!='\n'&&c!='\t'))text=false;}
+    for(u32 i=0;text&&i<bytes;i++){u8 c=(u8)body[i];if(!c||c==127u||(c<32u&&c!='\n'&&c!='\t'))text=false;}
     if(text){
         (void)shfs_mkdir_abs("/home/falcon/Downloads");shfs_ent_t*file=shfs_open_w_abs(dest,false);
-        if(file){k_memcpy(file->data,app_download_http+at,bytes);file->data[bytes]=0;file->len=bytes;k_strcpy(browser_status,pfs_mounted()&&pfs_flush_all()?"HTTPS file saved to disk | F9 Downloads":"HTTPS file saved in RAM | F9 Downloads");return true;}
+        if(file){k_memcpy(file->data,body,bytes);file->data[bytes]=0;file->len=bytes;sh_copy_bounded(status,status_cap,pfs_mounted()&&pfs_flush_all()?"HTTPS file saved to disk | F9 Downloads":"HTTPS file saved in RAM | F9 Downloads");return true;}
     }
-    if(jfs_ready()&&jfs_write(dest,(const u8*)app_download_http+at,bytes)){k_strcpy(browser_status,"HTTPS binary file saved to JFS disk | F9 Downloads");return true;}
-    for(u32 i=0;i<4;i++)if(!web_ram[i].used){k_strcpy(web_ram[i].path,dest);web_ram[i].size=bytes;k_memcpy(web_ram[i].data,app_download_http+at,bytes);web_ram[i].used=true;k_strcpy(browser_status,"HTTPS binary file saved in RAM only | F9 Downloads");return true;}
-    k_strcpy(browser_status,"No free download storage");return false;
+    if(bytes<=FH_BODY&&jfs_ready()&&jfs_write(dest,(const u8*)body,bytes)){sh_copy_bounded(status,status_cap,"HTTPS binary file saved to JFS disk | F9 Downloads");return true;}
+    if(bytes<=sizeof web_ram_pool-web_ram_used)for(u32 i=0;i<4;i++)if(!web_ram[i].used){
+        k_strcpy(web_ram[i].path,dest);web_ram[i].size=bytes;web_ram[i].data=web_ram_pool+web_ram_used;
+        k_memcpy(web_ram[i].data,body,bytes);web_ram_used+=bytes;web_ram[i].used=true;
+        sh_copy_bounded(status,status_cap,"HTTPS binary saved in RAM (not persistent) | F9 Downloads");return true;
+    }
+    sh_copy_bounded(status,status_cap,"RAM download pool full (8 MiB / four files); dedicated FalconFS disk required");return false;
+}
+static bool browser_download_text(const char*host,const char*path){
+    (void)host;char dest[SHFS_PATH];
+    if(!download_path_for_url(path,false,dest)){k_strcpy(browser_status,"Invalid or unsafe download filename");return false;}
+    return verified_file_download(browser_request,dest,browser_status,sizeof browser_status);
+}
+/* Native curl-compatible subset. GET only, no unsafe TLS override,
+ * credentials, shell expansion of response bytes or automatic execution. */
+static i32 curl_command(i32 argc,char argv[][64],char*out,i32 cap){
+    const char*url=0,*name=0;bool save=!k_strcmp(argv[0],"wget");
+    if(argc==2&&k_strcmp(argv[1],"--help")&&k_strcmp(argv[1],"-h"))url=argv[1];
+    else if(!save&&argc==3&&!k_strcmp(argv[1],"-O")){save=true;url=argv[2];}
+    else if(!save&&argc==4&&!k_strcmp(argv[1],"-o")){save=true;name=argv[2];url=argv[3];}
+    if(!url||!*url){sh_copy_bounded(out,cap,"Usage: curl URL | curl -O URL | curl -o NAME URL | wget URL (HTTPS GET only)");return argc==2&&(!k_strcmp(argv[1],"--help")||!k_strcmp(argv[1],"-h"))?0:1;}
+    char host[201],path[FH_PATH];
+    if(!fh_split(url,host,path)){sh_copy_bounded(out,cap,"curl: HTTPS URL required; no unsafe redirect or TLS bypass");return 1;}
+    if(browser_busy){sh_copy_bounded(out,cap,"curl: browser network operation busy");return 1;}
+    if(save){
+        char dest[SHFS_PATH];
+        if(name){u32 n=k_strlen(name);if(!n||n>32){sh_copy_bounded(out,cap,"curl: filename must be 1-32 safe ASCII characters");return 1;}
+            for(u32 i=0;i<n;i++){char c=name[i];if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='-'||c=='_')){sh_copy_bounded(out,cap,"curl: unsafe filename");return 1;}}
+        }
+        if(!download_path_for_url(name?name:path,false,dest)||download_is_fapp_url(path)||download_is_fapp_url(dest)){
+            sh_copy_bounded(out,cap,"curl: invalid filename; use Falco for .app.pkg packages");return 1;
+        }
+        return verified_file_download(url,dest,out,cap)?0:1;
+    }
+    if(!native_https_browser_follow(url,browser_asset_response,sizeof browser_asset_response)){
+        sh_copy_bounded(out,cap,native_https_status());return 1;
+    }
+    u32 total=native_https_response_size();fh_info info={0};
+    if(total>=sizeof browser_asset_response||fh_browser_parse(browser_asset_response,total,&info)!=FH_DONE||info.head>total||info.len!=total-info.head){
+        sh_copy_bounded(out,cap,"curl: invalid HTTP response");return 1;
+    }
+    const char*body=browser_asset_response+info.head;
+    for(u32 i=0;i<info.len;i++){u8 c=(u8)body[i];if(!c||c==127u||(c<32u&&c!='\n'&&c!='\r'&&c!='\t')){sh_copy_bounded(out,cap,"curl: binary response; use curl -O URL");return 1;}}
+    if(cap<=0)return 1;
+    if(info.len>=(u32)cap){sh_copy_bounded(out,cap,"curl: response exceeds Terminal output; use curl -O URL");return 1;}
+    k_memcpy(out,body,info.len);out[info.len]=0;return 0;
 }
 static bool falco_pkg_download(const char *host,const char *path){
     char destination[SHFS_PATH];
@@ -4586,7 +4640,7 @@ static u32 browser_media_detect(const u8*p,u32 n){
 static bool browser_media_fetch(const char*url,u32 want){
 #ifdef FALCON_BEARSSL
     if(browser_host_gateway){k_strcpy(browser_status,"Media requires native verified TLS");return false;}
-    media_reset();browser_phase="Loading complete HTTPS media (up to 4 MiB)";
+    media_reset();browser_phase="Loading complete HTTPS media (up to 8 MiB)";
     if(!native_https_browser_follow(url,web_media,sizeof web_media)){
         k_strcpy(browser_status,native_https_status());return false;
     }
@@ -4605,7 +4659,7 @@ static bool browser_media_fetch(const char*url,u32 want){
     web_media_at=info.head;web_media_size=info.len;web_media_owner=SET.active_user;
     if(!media_open_path(web_media_path,false)){
         web_media_size=0;web_media_owner=-1;web_media_path[0]=0;
-        k_strcpy(browser_status,"Media received, but decoder rejected its codec or structure");return false;
+        sh_copy_bounded(browser_status,sizeof browser_status,files_action_status?files_action_status:"Media received, but decoder rejected codec or structure");return false;
     }
     browser_tls_verified=true;k_strcpy(browser_status,"Verified HTTPS media opened in Falcon Media");
     const char*tag="FALCO:HTTPS-MEDIA-OPEN\n";while(*tag)outb(0xe9,(u8)*tag++);
@@ -5518,7 +5572,7 @@ static void render_browser(i32 wx,i32 wy,i32 ww,i32 wh,u32 frame){
 /* Native file-backed media. No simulated playback or executable codecs. */
 static char media_video_path[SHFS_PATH],media_audio_path[SHFS_PATH];
 static fvid_info media_video;static fwav_info media_audio;
-static u8 media_frame[FVID_MAX_W*FVID_MAX_H*2u],media_samples[96000],media_header[4096];
+static u8 media_frame[FAVC_MAX_PIXELS*2u],media_samples[FAVC_INPUT],media_header[4096];
 static u32 media_frame_id=0xffffffffu,media_epoch,media_pause,media_audio_pos;
 static bool media_video_play,media_background,media_audio_play,media_audio_wait,media_mp3,mp3_decoded,media_mp4,media_loop;
 static char media_photo_path[SHFS_PATH];
@@ -5722,11 +5776,18 @@ static bool media_open_path(const char*p,bool wallpaper){
    k_strcpy(media_video_path,p);media_audio_path[0]=0;media_frame_id=0;media_video_play=true;media_owner=SET.active_user;
    media_message="Fragmented AVC + AAC | hardware audio clock";files_action_status="Native synchronized media opened";apps_open(12);return true;
   }
-  if(!fmp4_parse(media_mp4_read,(void*)p,len,&mp4_movie)||!media_mp4_frame(p,0)){files_action_status="MP4/fMP4 needs MJPEG or H264 Baseline, 1-24fps, <=320x180";return false;}
+  if(!fmp4_parse(media_mp4_read,(void*)p,len,&mp4_movie)){files_action_status="MP4: needs H264 Baseline <=1920x1080/60fps, or MJPEG <=320x180/24fps";return false;}
+  if(!media_mp4_frame(p,0)){files_action_status="MP4: decoder rejected frame, GOP or private RAM limit";return false;}
   media_mp4=true;media_video=(fvid_info){mp4_movie.w,mp4_movie.h,mp4_movie.fps,mp4_movie.count,0};
   k_strcpy(media_video_path,p);media_frame_id=0;media_epoch=pit_ms();media_pause=0;media_video_play=true;media_background=wallpaper;media_owner=SET.active_user;
   media_message=mp4_movie.codec==FMP4_AVC?"MP4/fMP4 H264 Baseline | bounded GOP | silent video":"MP4 Motion JPEG | silent native video";files_action_status=wallpaper?"MP4 video wallpaper enabled":"Native MP4 opened";
-  if(!wallpaper)apps_open(12);return true;
+  if(!wallpaper)apps_open(12);
+#ifdef FALCON_QEMU_BROWSER_TEST
+  if(!k_strcmp(p,"/home/falcon/hdtest.mp4")&&mp4_movie.w==1920u&&mp4_movie.h==1080u&&mp4_movie.fps==60u){
+    const char*t="\nMEDIA:HD-OPEN\n";while(*t)outb(0xe9,(u8)*t++);
+  }
+#endif
+  return true;
  }
 #endif
  if(media_suffix(p,".fvid")){
@@ -5944,6 +6005,7 @@ static void render_video(i32 x,i32 y,i32 w,i32 h,u32 frame){
 }
 #ifdef FALCON_QEMU_BROWSER_TEST
 #include "media_test_fixture.h"
+#include "media-hd-fixture.inc"
 /* Actual binary local fixtures, never included in non-test builds. */
 static bool media_test_seed(void){
  u32 a,b,c,d;
@@ -5960,6 +6022,11 @@ static bool media_test_seed(void){
  k_memcpy(f->data,header,sizeof header);
  for(u32 j=0;j<8;j++)for(u32 k=0;k<16u*12u;k++){u32 p=24+(j*16u*12u+k)*2u;f->data[p]=(char)colors[j/2];f->data[p+1]=(char)(colors[j/2]>>8);}
  f->len=24+8*16*12*2;f->data[f->len]=0;
+ /* Generated real AVC Baseline 1080p frame; same normal file-open path. */
+ if(shfs_lookup("/home/falcon/hdtest.mp4"))return false;
+ f=shfs_open_w_abs("/home/falcon/hdtest.mp4",false);if(!f)return false;
+ if(sizeof media_fixture_hd>=sizeof f->data)return false;
+ k_memcpy(f->data,media_fixture_hd,sizeof media_fixture_hd);f->len=sizeof media_fixture_hd;f->data[f->len]=0;
  const char*t="\nMEDIA:FIXTURES-READY\n";while(*t)outb(0xe9,(u8)*t++);return true;
 }
 #endif

@@ -269,10 +269,12 @@ bool fh_split(const char*u,char*host,char*path){
     if(!u||!host||!path)return false;u32 n=(u32)k_strlen(u);
     if(n<9||n>=FH_URL||!eqn(u,"https://",8))return false;
     u32 j=8,h=0;
-    while(u[j]&&u[j]!='/'&&u[j]!='?'&&u[j]!='#'){
+    while(u[j]&&u[j]!='/'&&u[j]!='?'&&u[j]!='#'&&u[j]!=':'){
         char c=low(u[j++]);if(h>=200||!((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-'||c=='.'))return false;host[h++]=c;
     }
     if(!h||host[0]=='.'||host[h-1]=='.')return false;host[h]=0;
+    /* Explicit standard HTTPS port is equivalent to the default port. */
+    if(u[j]==':'){if(n-j<4||!eqn(u+j,":443",4)||(u[j+4]&&u[j+4]!='/'&&u[j+4]!='?'&&u[j+4]!='#'))return false;j+=4;}
     u32 p=0;if(u[j]!='/')path[p++]='/';
     while(u[j]&&u[j]!='#'){if(p>=FH_PATH-1u||!urlchar(u[j]))return false;path[p++]=u[j++];}
     while(u[j]){if(!urlchar(u[j]))return false;j++;}path[p]=0;return true;

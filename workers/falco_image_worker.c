@@ -90,16 +90,17 @@ size_t strlen(const char*s){size_t n=0;while(s[n])n++;return n;}
 /* Codec-only bounded heap in the disposable worker arena. */
 typedef struct heap_block {size_t bytes;struct heap_block*next,*prev;unsigned free,magic;} heap_block;
 static heap_block*heap;
+static unsigned heap_offset=FI_WORK,heap_bytes=FI_WORK_BYTES;
 void abort(void);
-static void heap_init(void){if(heap)return;heap=(void*)(uintptr_t)(FI_BASE+FI_WORK);heap->bytes=FI_WORK_BYTES-sizeof *heap;heap->next=heap->prev=0;heap->free=1;heap->magic=0x48454150u;}
+static void heap_init(void){if(heap)return;heap=(void*)(uintptr_t)(FI_BASE+heap_offset);heap->bytes=heap_bytes-sizeof *heap;heap->next=heap->prev=0;heap->free=1;heap->magic=0x48454150u;}
 void*malloc(size_t n){
- if(!n)n=1;if(n>FI_WORK_BYTES-64)return NULL;n=(n+15u)&~(size_t)15u;heap_init();
+ if(!n)n=1;if(n>heap_bytes-64)return NULL;n=(n+15u)&~(size_t)15u;heap_init();
  for(heap_block*b=heap;b;b=b->next)if(b->free&&b->bytes>=n){
   if(b->bytes-n>=sizeof *b+16){heap_block*r=(void*)((char*)(b+1)+n);r->bytes=b->bytes-n-sizeof *r;r->free=1;r->magic=0x48454150u;r->prev=b;r->next=b->next;if(r->next)r->next->prev=r;b->next=r;b->bytes=n;}
   b->free=0;return b+1;
  }return NULL;
 }
-static heap_block*heap_check(void*p){uintptr_t v=(uintptr_t)p;if(v<FI_BASE+FI_WORK+sizeof(heap_block)||v>=FI_BASE+FI_WORK+FI_WORK_BYTES||(v&15u))abort();heap_block*b=(heap_block*)p-1;if(b->magic!=0x48454150u||b->free)abort();return b;}
+static heap_block*heap_check(void*p){uintptr_t v=(uintptr_t)p;if(v<FI_BASE+heap_offset+sizeof(heap_block)||v>=FI_BASE+heap_offset+heap_bytes||(v&15u))abort();heap_block*b=(heap_block*)p-1;if(b->magic!=0x48454150u||b->free)abort();return b;}
 static void merge(heap_block*b){heap_block*r=b->next;if(!r||!r->free)return;b->bytes+=sizeof *r+r->bytes;b->next=r->next;if(b->next)b->next->prev=b;r->magic=0;}
 void free(void*p){if(!p)return;heap_block*b=heap_check(p);b->free=1;merge(b);if(b->prev&&b->prev->free)merge(b->prev);}
 void*calloc(size_t a,size_t b){if(b&&a>SIZE_MAX/b)return NULL;size_t n=a*b;void*p=malloc(n);if(p)memset(p,0,n);return p;}
@@ -108,7 +109,11 @@ void abort(void){__asm__ volatile("ud2");__builtin_unreachable();}
 __attribute__((section(".text.entry"),used,noreturn)) void falco_image_entry(void){
     const fm3_request*r=(const fm3_request*)(uintptr_t)(FI_BASE+FI_INPUT);
     if(r->magic==FM3_MAGIC)falco_mp3_decode(r,(const uint8_t*)(r+1),(fm3_result*)(uintptr_t)(FI_BASE+FI_OUTPUT));
-    else if(r->magic==FAVC_MAGIC){const favc_request*q=(const void*)r;falco_avc_decode(q,(const uint8_t*)(q+1),(favc_result*)(uintptr_t)(FI_BASE+FI_OUTPUT));}
+    else if(r->magic==FAVC_MAGIC){
+        const favc_request*q=(const void*)r;unsigned output=FI_OUTPUT;
+        if(favc_large_request(q)){heap_offset=FAVC_LARGE_HEAP;heap_bytes=FAVC_LARGE_HEAP_BYTES;output=FAVC_LARGE_OUTPUT;}
+        falco_avc_decode(q,(const uint8_t*)(q+1),(favc_result*)(uintptr_t)(FI_BASE+output));
+    }
     else if(r->magic==FAAC_MAGIC){const faac_request*q=(const void*)r;falco_aac_decode(q,(const uint8_t*)(q+1),(faac_result*)(uintptr_t)(FI_BASE+FI_OUTPUT));}
     else decode((const fi_input*)(uintptr_t)(FI_BASE+FI_INPUT),(fi_output*)(uintptr_t)(FI_BASE+FI_OUTPUT),(uint8_t*)(uintptr_t)(FI_BASE+FI_WORK));
     __asm__ volatile("mov $2,%%eax; int $0x80; ud2":::"rax","memory");

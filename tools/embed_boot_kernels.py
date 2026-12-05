@@ -23,7 +23,7 @@ for i,(elf,raw,expected) in enumerate(variants):
     entry=symbols["long_start"]
     data=(b/raw).read_bytes()
     mem=(end-base+4095)&~4095
-    if not (base==expected and base<=entry<base+len(data)<=end and 0<len(data)<=mem<=192*1024*1024):
+    if not (base==expected and base<=entry<base+len(data)<=end and 0<len(data)<=mem<=224*1024*1024):
         raise ValueError(f"Invalid kernel layout: {elf}: {symbols}, file={len(data)}, memory={mem}")
     name=f"falcon_payload_{i}"
     asm.extend([".balign 16",f".globl {name}",f"{name}:",f'.incbin "{(b/raw).resolve()}"'])

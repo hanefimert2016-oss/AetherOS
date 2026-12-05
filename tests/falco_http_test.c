@@ -19,6 +19,9 @@ int main(void){
     assert(fh_resolve("https://example.com/a/b?old=1","?new=2",url,sizeof url)&&strcmp(url,"https://example.com/a/b?new=2")==0);
     assert(!fh_resolve("https://example.com/","http://bad.example/",url,sizeof url));assert(!fh_resolve("https://example.com/","javascript:alert(1)",url,sizeof url));assert(!fh_split("https://user@example.com/",host,path));
     assert(fh_split("https://example.com/file?q=1#anchor",host,path)&&strcmp(path,"/file?q=1")==0);
+    assert(fh_split("https://example.com:443/file",host,path)&&!strcmp(host,"example.com")&&!strcmp(path,"/file"));
+    assert(fh_resolve("https://example.com/a","https://cdn.example.com:443/b",url,sizeof url)&&!strcmp(url,"https://cdn.example.com/b"));
+    assert(!fh_split("https://example.com:80/file",host,path));assert(!fh_split("https://example.com:4430/file",host,path));
     strcpy(data,"HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n<p>hello</p>");n=(u32)strlen(data);
     assert(fh_parse(data,n,&i)==FH_MORE);
     assert(!fh_finish_tls_close(data,&n,sizeof data,false));

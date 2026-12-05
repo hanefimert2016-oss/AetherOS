@@ -161,9 +161,13 @@ def verify_wifi_skip(monitor,debug,proc,capture,shot,devices=False,media_test=Fa
         check_colors("FalconOS-Video-Frame-0.png",[(248,0,0)],timeout=4)
         wait_marker(b"MEDIA:FRAME 4\n",offset,timeout=25)
         check_colors("FalconOS-Video-Frame-4.png",[(0,0,248)],timeout=4)
+        send_key(monitor,"esc");time.sleep(.5)
+        type_media("video hdtest.mp4");offset=len(debug.read_bytes());send_enter(monitor)
+        wait_marker(b"MEDIA:HD-OPEN\n",offset,timeout=60)
+        check_colors("FalconOS-Video-1080p.png",[(248,0,0)],timeout=30)
         send_key(monitor,"s");time.sleep(.2)
         send_key(monitor,"esc");time.sleep(.35);send_key(monitor,"esc");time.sleep(.35)
-        print("PASS: real local PNG decoded and displayed, and FVID video rendered advancing distinct frames in QEMU")
+        print("PASS: real PNG, advancing FVID frames, and isolated 1920x1080 AVC frame rendered in QEMU")
     if codedium_ui_test:
         # Exercise ordinary keyboard-driven CodeDium template, in-memory
         # package builder and native GUI. The real progress fill must change.
