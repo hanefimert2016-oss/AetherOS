@@ -1,0 +1,64 @@
+name: Package Build 116 source into two ZIPs
+on:
+  push:
+    branches: [share/build116-source]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: share/build116-source
+          fetch-depth: 0
+      - name: Split exact Build 116 source archive and verify both ZIPs
+        env:
+          SOURCE: 6a643d5c22a9feef7ee80312eec7a0e0580276f4
+        run: |
+          set -euo pipefail
+          git archive --format=zip --prefix=FalconOS-Build116/ "$SOURCE" > "$RUNNER_TEMP/source.zip"
+          mkdir -p shared-source
+          python3 - <<'PY'
+          import os, pathlib, zipfile, hashlib
+          src = pathlib.Path(os.environ["RUNNER_TEMP"])/"source.zip"
+          out = pathlib.Path("shared-source")
+          paths = [out/f"FalconOS-Build116-Part{i}.zip" for i in (1,2)]
+          with zipfile.ZipFile(src) as archive:
+              entries = archive.infolist()
+              groups = [[], []]
+              sizes = [0,0]
+              for item in sorted(entries, key=lambda i: i.compress_size, reverse=True):
+                  i = min(range(2), key=lambda k: sizes[k])
+                  groups[i].append(item)
+                  sizes[i] += item.compress_size + 128 + len(item.filename)
+              for path, group in zip(paths, groups):
+                  with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+                      for item in group:
+                          z.writestr(item, archive.read(item), compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
+              found = {}
+              for path in paths:
+                  with zipfile.ZipFile(path) as z:
+                      assert z.testzip() is None
+                      for item in z.infolist():
+                          assert item.filename not in found
+                          found[item.filename] = (item.CRC, item.file_size, item.external_attr)
+              assert found == {i.filename:(i.CRC,i.file_size,i.external_attr) for i in entries}
+              print("Verified all",len(entries),"archive entries across two independently extractable ZIPs.")
+          with (out/"SHA256SUMS.txt").open("w") as sums:
+              for path in paths:
+                  line = hashlib.sha256(path.read_bytes()).hexdigest()+"  "+path.name
+                  print(line, path.stat().st_size)
+                  sums.write(line+"\n")
+          PY
+      - name: Publish only on the dedicated source-sharing branch
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add shared-source
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Publish two verified Build 116 source ZIP parts"
+          git push origin HEAD:refs/heads/share/build116-source
